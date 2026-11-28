@@ -5271,6 +5271,12 @@ body[data-ds-dark-theme] .rvs-doctor {
   flex: 0 1 auto;
 }
 
+/* Same rule for the connection-pool section: whichever collapsible section is
+   open gets the room, the metric cards keep their natural height. */
+.rvs-monitor-body:has(.rvs-pool.expanded) .rvs-monitor-content {
+  flex: 0 1 auto;
+}
+
 /* The rail title and the scope picker both wanted flex:1; the title yields so
    the picker keeps enough width for its own label at 230px. */
 .rvs-monitor-header .rvs-title {
@@ -6484,6 +6490,176 @@ body[data-ds-dark-theme] .rvs-doctor {
   .rvs-proc-row > :nth-child(6) {
     display: none;
   }
+}
+
+/* === SSH connection-pool section (monitor page) =========================== */
+
+/* Collapsed it is a single header row under the process section; expanded it
+   takes the leftover height (basis:0, so the list scrolls instead of pushing
+   the metric cards off the pane). Same shape as `.rvs-proc`. */
+.rvs-pool {
+  flex: 0 0 auto;
+  border-top: 1px solid var(--rvs-editor-chrome-border, var(--rvs-border));
+  background: var(--rvs-layer3);
+}
+
+.rvs-pool.expanded {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 120px;
+}
+
+.rvs-pool-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  min-height: 26px;
+}
+
+.rvs-pool-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--rvs-fg2);
+  cursor: pointer;
+}
+
+.rvs-pool-title {
+  flex: 0 0 auto;
+  font-weight: 600;
+  font-size: 11px;
+}
+
+/* 台/条/排队 counts: tabular-nums keeps the header from twitching when a
+   channel count changes on its own poll. */
+.rvs-pool-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--rvs-fg3);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rvs-pool-collapsed {
+  padding: 0 8px 5px;
+  color: var(--rvs-fg3);
+  font-size: 10px;
+}
+
+/* The one-line degrade/loading/empty copy. Muted on purpose: "this Host does
+   not report pool statistics" is information, not a failure of the link the
+   metric cards above are already reporting on. */
+.rvs-pool-note {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px 5px;
+  color: var(--rvs-fg3);
+  font-size: 10px;
+}
+
+/* A real request failure is the exception: it keeps the readable server text
+   but colours it, because something IS wrong. */
+.rvs-pool-note.error {
+  color: var(--rvs-danger-text);
+}
+
+.rvs-pool-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.rvs-pool-host {
+  padding: 4px 8px 6px;
+  border-bottom: 1px solid var(--rvs-border);
+}
+
+.rvs-pool-host:last-child {
+  border-bottom: 0;
+}
+
+.rvs-pool-host-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rvs-pool-host-alias {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  font-size: 11px;
+}
+
+/* "排队 N" badge: the same signal the ordering uses, so the first row is the
+   one with a queue and it is obvious WHY it is first. */
+.rvs-pool-queue {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--rvs-danger-text);
+  border-radius: 3px;
+  color: var(--rvs-danger-text);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Name | state column, with the egress line spanning the second column under
+   the shared lane it belongs to. */
+.rvs-pool-lane {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  column-gap: 6px;
+  align-items: baseline;
+  font-size: 10px;
+}
+
+.rvs-pool-lane-name {
+  color: var(--rvs-fg3);
+}
+
+.rvs-pool-lane-state {
+  color: var(--rvs-fg2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A dialled lane is the fact the user came for; an idle one stays dim. */
+.rvs-pool-lane-state.open {
+  color: var(--rvs-fg);
+}
+
+/* Both the shared connection's route and the "files fell back to it" marker sit
+   under the lane they belong to, in the second grid column. */
+.rvs-pool-egress,
+.rvs-pool-fallback {
+  grid-column: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--rvs-fg3);
+}
+
+.rvs-pool-slots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 10px;
+  color: var(--rvs-fg3);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ------------------------------------------------------ Ctrl+P quick open */

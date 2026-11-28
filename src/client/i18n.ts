@@ -1047,6 +1047,27 @@ const zh: Record<string, string> = {
   'proc.expand': '展开进程分区',
   'proc.collapse': '收起进程分区',
   'proc.collapsedHint': '展开以查看远端的进程快照（按 CPU 排序）。',
+  // SSH 连接池分区（监控页）：四类连接、通道数与槽位/排队。
+  // 出口文案复用 connection.egress*（describeEgress/egressTitleLine），这里不另造。
+  'pool.title': 'SSH 连接',
+  'pool.expand': '展开连接分区',
+  'pool.collapse': '收起连接分区',
+  'pool.collapsedHint': '展开以查看每台主机的连接池：共享 / 终端 / 端口转发 / 文件传输四类连接、通道数与排队。',
+  'pool.summary': '{hosts} 台 · {connections} 条连接 · 排队 {queued}',
+  'pool.shared': '共享',
+  'pool.pty': '终端',
+  'pool.forward': '端口转发',
+  'pool.sftp': '文件传输',
+  'pool.laneOpen': '开着',
+  'pool.laneClosed': '未开',
+  'pool.channels': '{channels} 通道',
+  'pool.slots': '共享通道 {active}/{limit} · 排队 {queued}',
+  'pool.sftpSlots': '文件传输通道 {active}/{limit} · 排队 {queued}',
+  'pool.queued': '排队 {queued}',
+  'pool.sftpFallback': '文件操作正共用共享连接（该主机拒绝了专用 SFTP 连接）',
+  'pool.unsupported': '当前 Host 版本不提供连接池统计：升级 dsh-remote-vs 后刷新即可看到。',
+  'pool.loading': '正在读取连接池…',
+  'pool.empty': '还没有主机建立连接。',
 }
 
 const en: Record<string, string> = {
@@ -1966,6 +1987,25 @@ const en: Record<string, string> = {
   'proc.expand': 'Expand processes',
   'proc.collapse': 'Collapse processes',
   'proc.collapsedHint': 'Expand for the remote process snapshot (sorted by CPU).',
+  'pool.title': 'SSH connections',
+  'pool.expand': 'Expand the connection section',
+  'pool.collapse': 'Collapse the connection section',
+  'pool.collapsedHint': 'Expand for the per-host pool: shared / terminals / port forwards / file transfer, channel counts and queues.',
+  'pool.summary': '{hosts} hosts · {connections} connections · {queued} queued',
+  'pool.shared': 'Shared',
+  'pool.pty': 'Terminals',
+  'pool.forward': 'Port forwards',
+  'pool.sftp': 'File transfer',
+  'pool.laneOpen': 'open',
+  'pool.laneClosed': 'closed',
+  'pool.channels': '{channels} ch',
+  'pool.slots': 'Shared channels {active}/{limit} · {queued} queued',
+  'pool.sftpSlots': 'File-transfer channels {active}/{limit} · {queued} queued',
+  'pool.queued': '{queued} queued',
+  'pool.sftpFallback': 'File operations share the main connection (this host refused its own SFTP one)',
+  'pool.unsupported': 'This Host version does not report pool statistics: upgrade dsh-remote-vs and refresh.',
+  'pool.loading': 'Reading the connection pool…',
+  'pool.empty': 'No host has opened a connection yet.',
 }
 
 export type Lang = 'zh' | 'en'

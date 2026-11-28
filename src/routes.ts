@@ -629,6 +629,30 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
         writeJson(res, 200, { connections: pool.status() })
       },
     },
+    // ------------------------------------------------------ pool shape
+    // The live pool per host: the four connection lanes, their open channels and
+    // the two channel budgets. Same contract as `status` (read-only, dial-free) —
+    // it answers "why is this slow" with numbers instead of a hunch, which is
+    // what the monitor page needs.
+    {
+      kind: 'exact',
+      path: REMOTE_API.connections,
+      handler: (req, res) => {
+        if (!isLoopbackRequest(req)) {
+          writeJson(res, 403, { error: 'forbidden: loopback-only' })
+          return
+        }
+        if (req.method !== 'GET') {
+          writeJson(res, 405, { error: `method not allowed: ${req.method}` })
+          return
+        }
+        try {
+          writeJson(res, 200, { hosts: pool.stats() })
+        } catch (error) {
+          writeRouteError(res, error)
+        }
+      },
+    },
     // ------------------------------------------------------------- test
     {
       kind: 'exact',

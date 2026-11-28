@@ -1,0 +1,53 @@
+/**
+ * SSH connection-pool section shown on the monitor page, right under the
+ * process table.
+ *
+ * The pool is where "why is this slow" has an actual answer: one shared TCP
+ * connection per host carries exec/git/monitor traffic, terminals and port
+ * forwards dial their own, file operations ride a third, and each lane has a
+ * channel budget. When a budget is full the work QUEUES — and that is invisible
+ * from the file tree, where a slow listing just looks like a slow remote. So
+ * the page prints the four lanes, their channel counts, the slot occupancy and
+ * the route the shared connection took.
+ *
+ * Cost rules, the same ones the process section above follows:
+ *  - collapsed by default; a collapsed section issues ZERO requests, because a
+ *    closed diagnostic panel must not become the plugin's traffic source;
+ *  - sampling happens only while the section is EXPANDED, the monitor panel is
+ *    the visible view AND the page is in the foreground. There is no second
+ *    throttle: the panel's own interval (and its pause control) is the cadence.
+ *
+ * Degradation: a Host that predates the route answers 404. That is not an error
+ * — the section keeps its header and prints ONE muted line saying so, instead of
+ * an error banner or an empty pool that would read as "nothing is connected".
+ * After it has said that it stops asking: the answer cannot change without an
+ * upgrade and a page reload.
+ */
+import { type ReactNode } from 'react';
+import type { RemoteHostPoolStats, RemoteHostSummary } from '../protocol.ts';
+/** Fallback cadence when the panel has no interval of its own. */
+export declare const POOL_POLL_MS = 5000;
+/** Rounds waiting for a channel on either budget of one host. */
+export declare function queuedOf(host: RemoteHostPoolStats): number;
+/** Channels riding that host's four lanes (the header summary's "N connections"). */
+export declare function channelsOf(host: RemoteHostPoolStats): number;
+/**
+ * Host order: a queue first, then alias.
+ *
+ * The host with work waiting behind a full budget is the one the user is
+ * looking for, so "has a queue" is the only promotion. The rank is a BOOLEAN on
+ * purpose: ranking by the queue DEPTH made rows swap places between polls (a
+ * host draining from 3 queued to 1 slid under a host at 2 — the same two hosts,
+ * a different order, nothing the user could have come to read). Everything else
+ * keeps a fixed order; the number itself is on the row's badge and in the
+ * summary. Aliases compare by code unit, not `localeCompare`: the order must
+ * not depend on the browser's locale.
+ */
+export declare function sortPoolHosts(hosts: readonly RemoteHostPoolStats[]): RemoteHostPoolStats[];
+export declare function ConnectionsSection(props: {
+    t: (key: string) => string;
+    hosts: RemoteHostSummary[];
+    visible: boolean;
+    paused: boolean;
+    intervalMs: number;
+}): ReactNode;

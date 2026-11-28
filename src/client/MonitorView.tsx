@@ -31,6 +31,7 @@ import { useExplorer } from './store.tsx'
 import { optionStyle } from './ui.tsx'
 import { IconButton, IconRefresh, MiniSpinner, Segmented } from './vsc/kit.tsx'
 import { ProcessesSection } from './ProcessesSection.tsx'
+import { ConnectionsSection } from './ConnectionsSection.tsx'
 
 /** Visible-panel poll cadence. The Host's own reuse window is shorter (3 s). */
 export const MONITOR_POLL_MS = 5_000
@@ -637,6 +638,18 @@ export function MonitorView(props: {
           t={t}
           hosts={props.hosts}
           aliases={aliases}
+          visible={props.visible}
+          paused={paused}
+          intervalMs={intervalMs}
+        />
+        {/* Last, and for a reason: the metrics and processes above are what the
+            page was opened for; the pool shape explains WHY they are slow, so it
+            reads as the footnote to both. Two collapsed sections stack at the
+            bottom of the pane; whichever one is expanded takes the leftover
+            height (see `.rvs-monitor-body:has(.rvs-proc.expanded)`). */}
+        <ConnectionsSection
+          t={t}
+          hosts={props.hosts}
           visible={props.visible}
           paused={paused}
           intervalMs={intervalMs}

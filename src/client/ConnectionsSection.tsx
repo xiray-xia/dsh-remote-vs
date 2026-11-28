@@ -1,0 +1,276 @@
+/**
+ * SSH connection-pool section shown on the monitor page, right under the
+ * process table.
+ *
+ * The pool is where "why is this slow" has an actual answer: one shared TCP
+ * connection per host carries exec/git/monitor traffic, terminals and port
+ * forwards dial their own, file operations ride a third, and each lane has a
+ * channel budget. When a budget is full the work QUEUES — and that is invisible
+ * from the file tree, where a slow listing just looks like a slow remote. So
+ * the page prints the four lanes, their channel counts, the slot occupancy and
+ * the route the shared connection took.
+ *
+ * Cost rules, the same ones the process section above follows:
+ *  - collapsed by default; a collapsed section issues ZERO requests, because a
+ *    closed diagnostic panel must not become the plugin's traffic source;
+ *  - sampling happens only while the section is EXPANDED, the monitor panel is
+ *    the visible view AND the page is in the foreground. There is no second
+ *    throttle: the panel's own interval (and its pause control) is the cadence.
+ *
+ * Degradation: a Host that predates the route answers 404. That is not an error
+ * — the section keeps its header and prints ONE muted line saying so, instead of
+ * an error banner or an empty pool that would read as "nothing is connected".
+ * After it has said that it stops asking: the answer cannot change without an
+ * upgrade and a page reload.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import type {
+  RemoteHostPoolStats,
+  RemoteHostSummary,
+  RemotePoolLane,
+  RemotePoolStatsResult,
+} from '../protocol.ts'
+import { api, RemoteApiError } from './api.ts'
+import { egressTitleLine } from './connection.ts'
+import { MiniSpinner } from './vsc/kit.tsx'
+
+/** Fallback cadence when the panel has no interval of its own. */
+export const POOL_POLL_MS = 5_000
+
+/** Rounds waiting for a channel on either budget of one host. */
+export function queuedOf(host: RemoteHostPoolStats): number {
+  return host.slots.queued + (host.sftpSlots?.queued ?? 0)
+}
+
+/** Channels riding that host's four lanes (the header summary's "N connections"). */
+export function channelsOf(host: RemoteHostPoolStats): number {
+  const lanes = host.connections
+  return lanes.shared.channels + lanes.pty.channels + lanes.forward.channels + lanes.sftp.channels
+}
+
+/**
+ * Host order: a queue first, then alias.
+ *
+ * The host with work waiting behind a full budget is the one the user is
+ * looking for, so "has a queue" is the only promotion. The rank is a BOOLEAN on
+ * purpose: ranking by the queue DEPTH made rows swap places between polls (a
+ * host draining from 3 queued to 1 slid under a host at 2 — the same two hosts,
+ * a different order, nothing the user could have come to read). Everything else
+ * keeps a fixed order; the number itself is on the row's badge and in the
+ * summary. Aliases compare by code unit, not `localeCompare`: the order must
+ * not depend on the browser's locale.
+ */
+export function sortPoolHosts(hosts: readonly RemoteHostPoolStats[]): RemoteHostPoolStats[] {
+  return [...hosts].sort((left, right) => {
+    const rank = Number(queuedOf(right) > 0) - Number(queuedOf(left) > 0)
+    if (rank !== 0) return rank
+    return left.alias < right.alias ? -1 : left.alias > right.alias ? 1 : 0
+  })
+}
+
+/**
+ * One of the four connection kinds: its name, dialled-or-not, and how many
+ * channels ride it. `egress` is passed for the shared lane only — it is the
+ * route that connection took, already worded by `connection.ts` — and
+ * `fallback` for the file-transfer lane, which says the files are riding the
+ * shared connection instead of their own.
+ */
+function PoolLane(props: {
+  t: (key: string) => string
+  label: string
+  lane: RemotePoolLane
+  egress?: string | undefined
+  fallback?: string | undefined
+}): ReactNode {
+  const t = props.t
+  return (
+    <div className="rvs-pool-lane">
+      <span className="rvs-pool-lane-name">{props.label}</span>
+      <span className={props.lane.open ? 'rvs-pool-lane-state open' : 'rvs-pool-lane-state'}>
+        {props.lane.open ? t('pool.laneOpen') : t('pool.laneClosed')}
+        {' · '}
+        {t('pool.channels').replace('{channels}', String(props.lane.channels))}
+      </span>
+      {props.egress !== undefined && (
+        <span className="rvs-pool-egress" title={props.egress}>{props.egress}</span>
+      )}
+      {props.fallback !== undefined && (
+        <span className="rvs-pool-fallback" title={props.fallback}>{props.fallback}</span>
+      )}
+    </div>
+  )
+}
+
+/** One host's pool: the four lanes, then its channel budget(s). */
+function PoolHost(props: { t: (key: string) => string; host: RemoteHostPoolStats }): ReactNode {
+  const t = props.t
+  const host = props.host
+  const queued = queuedOf(host)
+  // The live route of the held shared connection, worded once by `connection.ts`
+  // (an absent egress means the shared connection is not dialled — say nothing
+  // rather than guess a route).
+  const egress = host.egress === undefined ? undefined : egressTitleLine({ egress: host.egress }, t)
+  // A host that refused its own SFTP connection still serves files, over the
+  // shared connection. Without this line the "file transfer: closed, 0 channels"
+  // row would read as "files are down", which is the opposite of the truth.
+  const fallback = host.sftpFallback === true ? t('pool.sftpFallback') : undefined
+  return (
+    <div className="rvs-pool-host" role="group" aria-label={host.alias}>
+      <div className="rvs-pool-host-head">
+        <span className="rvs-pool-host-alias" title={host.alias}>{host.alias}</span>
+        {queued > 0 && (
+          <span className="rvs-pool-queue">{t('pool.queued').replace('{queued}', String(queued))}</span>
+        )}
+      </div>
+      <PoolLane t={t} label={t('pool.shared')} lane={host.connections.shared} egress={egress} />
+      <PoolLane t={t} label={t('pool.pty')} lane={host.connections.pty} />
+      <PoolLane t={t} label={t('pool.forward')} lane={host.connections.forward} />
+      <PoolLane t={t} label={t('pool.sftp')} lane={host.connections.sftp} fallback={fallback} />
+      <div className="rvs-pool-slots">
+        {t('pool.slots')
+          .replace('{active}', String(host.slots.active))
+          .replace('{limit}', String(host.slots.limit))
+          .replace('{queued}', String(host.slots.queued))}
+      </div>
+      {host.sftpSlots !== undefined && (
+        <div className="rvs-pool-slots">
+          {t('pool.sftpSlots')
+            .replace('{active}', String(host.sftpSlots.active))
+            .replace('{limit}', String(host.sftpSlots.limit))
+            .replace('{queued}', String(host.sftpSlots.queued))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function ConnectionsSection(props: {
+  t: (key: string) => string
+  hosts: RemoteHostSummary[]
+  visible: boolean
+  paused: boolean
+  intervalMs: number
+}): ReactNode {
+  const t = props.t
+  const [expanded, setExpanded] = useState(false)
+  const [result, setResult] = useState<RemotePoolStatsResult | undefined>(undefined)
+  /** The Host answered 404: the route does not exist in this version. */
+  const [unsupported, setUnsupported] = useState(false)
+  const [error, setError] = useState<string | undefined>(undefined)
+  /** One request at a time: an interval tick cannot open a second channel. */
+  const inFlight = useRef(false)
+  const alive = useRef(true)
+
+  useEffect(() => {
+    alive.current = true
+    return () => { alive.current = false }
+  }, [])
+
+  const load = useCallback(async (): Promise<void> => {
+    if (inFlight.current) return
+    inFlight.current = true
+    try {
+      const next = await api.getPoolStats()
+      if (!alive.current) return
+      // `undefined` is the Host saying "I do not know this route" (404). Keep
+      // the header, say it once, and stop sampling (see the module docstring).
+      if (next === undefined) {
+        setUnsupported(true)
+        return
+      }
+      setResult(next)
+      setError(undefined)
+    } catch (caught) {
+      if (!alive.current) return
+      setError(caught instanceof RemoteApiError ? caught.message : String(caught))
+    } finally {
+      inFlight.current = false
+    }
+  }, [])
+
+  // The ONLY sampling sites: the immediate first sample plus the interval. Same
+  // guards as the process section above — expanded, panel visible, page not
+  // paused — and the tick itself re-checks `document.hidden`, so a background
+  // tab stops asking immediately instead of after the next interval.
+  useEffect(() => {
+    if (!expanded || !props.visible || props.paused || unsupported) return
+    const tick = (): void => {
+      if (document.hidden) return
+      void load()
+    }
+    tick()
+    const timer = window.setInterval(tick, Math.max(2_000, props.intervalMs || POOL_POLL_MS))
+    return () => window.clearInterval(timer)
+  }, [expanded, props.visible, props.paused, unsupported, load, props.intervalMs])
+
+  useEffect(() => {
+    if (!expanded || !props.visible || props.paused || unsupported) return
+    const onVisible = (): void => {
+      if (!document.hidden) void load()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [expanded, props.visible, props.paused, unsupported, load])
+
+  const hosts = useMemo(() => sortPoolHosts(result?.hosts ?? []), [result])
+  const summary = useMemo(() => {
+    if (result === undefined) return undefined
+    return {
+      hosts: hosts.length,
+      connections: hosts.reduce((total, host) => total + channelsOf(host), 0),
+      queued: hosts.reduce((total, host) => total + queuedOf(host), 0),
+    }
+  }, [result, hosts])
+
+  // Nothing to diagnose before the first host exists; the panel's own "no hosts"
+  // banner already explains the empty page.
+  if (props.hosts.length === 0) return null
+
+  const loading = expanded && !unsupported && error === undefined && result === undefined
+
+  return (
+    <section className={expanded ? 'rvs-pool expanded' : 'rvs-pool'} aria-label={t('pool.title')}>
+      <div className="rvs-pool-head">
+        <button
+          type="button"
+          className="rvs-pool-toggle"
+          aria-expanded={expanded}
+          onClick={() => { setExpanded(value => !value) }}
+          title={expanded ? t('pool.collapse') : t('pool.expand')}
+        >
+          <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+        </button>
+        <span className="rvs-pool-title">{t('pool.title')}</span>
+        {summary !== undefined && (
+          // `aria-live` lives HERE, not on the list: the numbers above are one
+          // short sentence whose change is worth announcing (a queue appeared,
+          // a channel was freed), while the table below re-renders every 5 s —
+          // a live region around it makes a screen reader re-read every lane on
+          // each poll.
+          <span className="rvs-pool-summary" aria-live="polite">
+            {t('pool.summary')
+              .replace('{hosts}', String(summary.hosts))
+              .replace('{connections}', String(summary.connections))
+              .replace('{queued}', String(summary.queued))}
+          </span>
+        )}
+      </div>
+      {!expanded && <div className="rvs-pool-collapsed">{t('pool.collapsedHint')}</div>}
+      {expanded && unsupported && <div className="rvs-pool-note">{t('pool.unsupported')}</div>}
+      {expanded && !unsupported && error !== undefined && <div className="rvs-pool-note error">{error}</div>}
+      {loading && (
+        <div className="rvs-pool-note">
+          <MiniSpinner /> {t('pool.loading')}
+        </div>
+      )}
+      {expanded && !unsupported && result !== undefined && hosts.length === 0 && (
+        <div className="rvs-pool-note">{t('pool.empty')}</div>
+      )}
+      {expanded && hosts.length > 0 && (
+        <div className="rvs-pool-list rvs-scroll">
+          {hosts.map(host => <PoolHost key={host.alias} t={t} host={host} />)}
+        </div>
+      )}
+    </section>
+  )
+}

@@ -26,6 +26,7 @@ import {
   type RemoteProcessKillResult,
   type RemoteProcessesResult,
   type RemotePluginMeta,
+  type RemotePoolStatsResult,
   type RemoteProbe,
   type RemoteProxySettingsPatch,
   type RemoteProxySettingsView,
@@ -792,6 +793,23 @@ export const api = {
       if (metrics === undefined) throw new RemoteApiError(502, `no metrics for ${alias}`)
       return metrics
     }),
+  /**
+   * Live SSH pool shape of every host (connections, channels, slot occupancy).
+   *
+   * A purely LOCAL read of the Host's own pool — no remote command rides it, so
+   * the monitor page can poll it while a section is open without spending a
+   * channel. `undefined` means the Host does not know the route (404, an older
+   * plugin): the caller degrades quietly instead of painting an error, the same
+   * rule `proc.hostTooOld` follows for the process panel.
+   */
+  getPoolStats: async (): Promise<RemotePoolStatsResult | undefined> => {
+    try {
+      return await call<RemotePoolStatsResult>(REMOTE_API.connections)
+    } catch (caught) {
+      if (caught instanceof RemoteApiError && caught.status === 404) return undefined
+      throw caught
+    }
+  },
   // -- git (over the exec route; parsed in the browser, no host changes)
   // Timeouts come from the effective setting: status/log on a huge cold tree
   // routinely exceed the old fixed 120 s, and the client deadline used to cut

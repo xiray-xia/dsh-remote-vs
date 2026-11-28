@@ -14,7 +14,15 @@ import { Client, type ClientChannel, type SFTPWrapper } from 'ssh2'
 import type { RemoteStore, ResolvedProxy } from './store.ts'
 import { openProxySocket, ProxyError, type ProxyConfig, type ProxyFailure } from './proxy.ts'
 import { DeadlineError } from './timeouts.ts'
-import type { EgressInfo, RemoteConnectionStatus, RemoteExecResult, RemoteHostEntry } from './protocol.ts'
+import type {
+  EgressInfo,
+  RemoteConnectionStatus,
+  RemoteExecResult,
+  RemoteHostEntry,
+  RemoteHostPoolStats,
+  RemotePoolLane,
+  RemotePoolSlots,
+} from './protocol.ts'
 
 /**
  * The budget-out type lives in `timeouts.ts` (both halves need it); re-exported
@@ -53,6 +61,33 @@ const FORWARD_DEDICATED_BUDGET_MS = (() => {
  * dedicated connection clear it immediately.
  */
 const FORWARD_DEDICATED_BLOCK_MS = 60_000
+
+/**
+ * How long a file operation waits for its DEDICATED SFTP connection before
+ * falling back to the shared one.
+ *
+ * Same argument as {@link FORWARD_DEDICATED_BUDGET_MS}, and it binds harder
+ * here: browsing fires one request per folder open (plus a stat per entry), so a
+ * server that silently DROPS the extra connection would otherwise stall the
+ * explorer for the whole connect watchdog on EVERY click. The dedicated
+ * connection is an optimization; it must never be what the user waits on.
+ *
+ * Override with DSH_REMOTE_VS_SFTP_BUDGET_MS (milliseconds, >= 10).
+ */
+const SFTP_DEDICATED_BUDGET_MS = (() => {
+  const raw = Number(process.env.DSH_REMOTE_VS_SFTP_BUDGET_MS)
+  return Number.isFinite(raw) && raw >= 10 ? raw : 3_000
+})()
+
+/**
+ * How long a refused dedicated SFTP connection is skipped per alias.
+ *
+ * Without it the fallback would be re-dialed by every browse request — the exact
+ * waiting the dedicated budget above just removed. One minute covers a burst of
+ * browsing; `drop(alias)` (host edited/deleted) and a successful dedicated
+ * connection clear it immediately.
+ */
+const SFTP_DEDICATED_BLOCK_MS = 60_000
 
 /**
  * Connection establishment timeout, including authentication.
@@ -133,12 +168,17 @@ const CONTROL_TIMEOUT_MS = 15_000
 const GROUP_KILL_GRACE_MS = 3_000
 
 /**
- * Concurrent channels the pool opens per alias. The server's own `MaxSessions`
- * (10 on the hosts this was measured against) is the real ceiling, and running
- * past it fails the extra channels hard — "open failed / administratively
- * prohibited" — with nobody retrying. Six is chosen to leave room for what is
- * deliberately NOT counted here: PTY terminals, the processes the subprocess
- * runtime owns, and the helper's channel.
+ * Concurrent channels the pool opens per alias on ONE connection. The server's
+ * own `MaxSessions` (10 on the hosts this was measured against) is the real
+ * ceiling, and running past it fails the extra channels hard — "open failed /
+ * administratively prohibited" — with nobody retrying. Six is chosen to leave
+ * room for what is deliberately NOT counted here: PTY terminals, the processes
+ * the subprocess runtime owns, and the helper's channel.
+ *
+ * The budget is PER CONNECTION, and the pool holds up to four connections per
+ * alias (shared, PTY, forward, SFTP): each one gets this same six, because
+ * `MaxSessions` counts channels on a connection and two connections cannot
+ * exhaust each other's allowance.
  */
 const CHANNEL_LIMIT = 6
 
@@ -170,6 +210,16 @@ interface Pooled {
   /** Live users (channels/sessions); idle eviction only fires at zero. */
   held: number
   /**
+   * SSH channels currently open on this connection (see `countChannel`).
+   *
+   * Tracked separately from `held` on purpose: the two happen to agree for the
+   * dedicated PTY/forward/SFTP connections (one hold per channel), but they do
+   * NOT for the shared one — a jump tunnel pins the jump host twice for its
+   * single channel — and `held` would otherwise be reported as a channel count
+   * that is simply wrong. Reported by `stats()`.
+   */
+  channels: number
+  /**
    * The route THIS connection was opened through (set on a successful dial,
    * cleared with the entry). It answers "is this really going through the jump
    * host?" with evidence from the live link instead of the stored config.
@@ -193,8 +243,25 @@ interface BrowseChannel {
   stale: boolean
   /** This channel holds one channel slot and one connection hold. */
   leased: boolean
+  /**
+   * Which connection class the lease sits on: the dedicated SFTP connection, or
+   * the shared one when its dial was refused (the fallback). The slot table and
+   * the hold map follow THIS, so a fallback session is accounted for on the
+   * shared connection it really rides — never on both.
+   */
+  lane: SftpLane
   idle: ReturnType<typeof setTimeout> | undefined
 }
+
+/**
+ * The two connection classes a file operation can ride.
+ *
+ * `sftp` is the dedicated connection (its own TCP link, its own channel budget);
+ * `shared` is the fallback everything used to ride. The distinction is
+ * load-bearing for accounting: hold, slot and health all depend on which one is
+ * really in use.
+ */
+type SftpLane = 'sftp' | 'shared'
 
 /**
  * Connection-level failures the status indicator must show.
@@ -319,6 +386,38 @@ export class RemotePool {
    * stops working because of it — it only loses the isolation.
    */
   private readonly forwardConns = new Map<string, Pooled>()
+  /**
+   * Dedicated connections for FILE operations (one per alias).
+   *
+   * The third instance of the same argument. Browse/read/write/upload/download
+   * used to ride the shared connection, which meant a `git status` burst or a
+   * long exec could sit in front of a directory refresh (SSH offers no
+   * per-channel priority), AND that the six-channel budget of the shared link
+   * was shared with file I/O: six in-flight git/search commands and the explorer
+   * could not open a channel at all. A file operation is exactly the traffic a
+   * user is watching (a folder must open, a save must land), so it gets its own
+   * connection and its own channel budget (`sftpSlots`).
+   *
+   * Cost: one extra handshake per alias that touches files, plus one held TCP
+   * connection while any of its channels is open (the 30-minute idle eviction
+   * applies once the last one ends). `acquireSftp` falls back to the
+   * shared connection when this one cannot be established — a host that refuses
+   * extra connections still serves files, it only loses the isolation.
+   */
+  private readonly sftpConns = new Map<string, Pooled>()
+  /** Aliases whose dedicated-SFTP downgrade was already logged (once per alias). */
+  private readonly sftpFallbackNoted = new Set<string>()
+  /** alias -> timestamp until which the dedicated SFTP connection is skipped. */
+  private readonly sftpBlocked = new Map<string, number>()
+  /**
+   * Aliases whose file operations are DOWNGRADED right now (sticky until a
+   * dedicated connection succeeds again or the host is edited).
+   *
+   * Purely diagnostic: `stats()` reports it so the monitor page can say "these
+   * files are riding the shared connection" instead of leaving the user to
+   * wonder why a browse refresh still queues behind git.
+   */
+  private readonly sftpFallback = new Set<string>()
   /** Aliases whose dedicated-forward downgrade was already logged (once per alias). */
   private readonly forwardFallbackNoted = new Set<string>()
   /** alias -> timestamp until which the dedicated forward connection is skipped. */
@@ -327,8 +426,16 @@ export class RemotePool {
   private readonly hostKeys = new Map<string, string>()
   /** Per-alias `setsid --wait` capability, probed once (see supportsSetsid). */
   private readonly setsidProbes = new Map<string, Promise<boolean>>()
-  /** Per-alias channel slots and the queue waiting for one (see acquireSlot). */
+  /**
+   * Channel slots of the SHARED connection (see acquireSlot), and of the
+   * dedicated SFTP connection.
+   *
+   * Two tables because the budget is per connection (`MaxSessions` counts
+   * channels on one link): a fallback SFTP operation counts against the shared
+   * table — the connection it really rides — and never against both.
+   */
   private readonly slots = new Map<string, Slots>()
+  private readonly sftpSlots = new Map<string, Slots>()
   /** Per-alias BROWSE SFTP session (see withBrowseSftp). */
   private readonly browsed = new Map<string, BrowseChannel>()
   /** Per-alias connection health for the browser's status chip (see status). */
@@ -344,21 +451,34 @@ export class RemotePool {
     // The host entry can change under an alias, so the capability answer goes
     // with the connection; the next exec probes again.
     this.setsidProbes.delete(alias)
-    // All three connections belong to the host: an edit/removal must end all.
+    // All four connections belong to the host: an edit/removal must end all.
     // (A transient error on ONE of them uses `evictFrom` for that map only, so
     // a shared-connection blip does not take live terminals/forwards down with it.)
     this.evictFrom(this.conns, alias)
     this.evictFrom(this.shellConns, alias)
     this.evictFrom(this.forwardConns, alias)
+    this.evictFrom(this.sftpConns, alias)
     // Verdicts about the OLD connection do not survive the host: an edited host
     // (now allowed, or with a new address) must be retried and may be reported.
     this.forwardBlocked.delete(alias)
     this.forwardFallbackNoted.delete(alias)
+    this.sftpBlocked.delete(alias)
+    this.sftpFallbackNoted.delete(alias)
+    this.sftpFallback.delete(alias)
+    // The old connection's channel budget goes with it too: this call ends the
+    // connections, so their in-flight operations can only fail, and a budget row
+    // left behind would make the NEXT connection start out looking busy.
+    this.sftpSlots.delete(alias)
   }
 
   /** Close every pooled connection. */
   dispose(): void {
-    for (const alias of new Set([...this.conns.keys(), ...this.shellConns.keys(), ...this.forwardConns.keys()])) {
+    for (const alias of new Set([
+      ...this.conns.keys(),
+      ...this.shellConns.keys(),
+      ...this.forwardConns.keys(),
+      ...this.sftpConns.keys(),
+    ])) {
       this.drop(alias)
     }
   }
@@ -405,12 +525,14 @@ export class RemotePool {
       return {
         alias,
         state: entry?.state ?? 'idle',
-        // "open" = any of the three connection classes (shared / PTY / forward) is
-        // fully dialed. `connecting` means a DIAL is in flight (the pooled entry
-        // exists before the Client does), so that is not an open connection yet.
+        // "open" = any of the FOUR connection classes (shared / PTY / forward /
+        // SFTP) is fully dialed. `connecting` means a DIAL is in flight (the
+        // pooled entry exists before the Client does), so that is not an open
+        // connection yet.
         open: (pooled !== undefined && pooled.connecting === undefined)
           || (this.shellConns.get(alias)?.connecting === undefined && this.shellConns.has(alias))
-          || (this.forwardConns.get(alias)?.connecting === undefined && this.forwardConns.has(alias)),
+          || (this.forwardConns.get(alias)?.connecting === undefined && this.forwardConns.has(alias))
+          || (this.sftpConns.get(alias)?.connecting === undefined && this.sftpConns.has(alias)),
         ...(entry?.okAt === undefined ? {} : { okAt: entry.okAt }),
         ...(entry?.errorAt === undefined ? {} : { errorAt: entry.errorAt }),
         ...(entry?.error === undefined ? {} : { error: entry.error }),
@@ -421,14 +543,80 @@ export class RemotePool {
   }
 
   /**
+   * Live pool shape per host: connections, channels, and channel-budget
+   * occupancy (see `RemoteHostPoolStats`).
+   *
+   * Same contract as `status()`: read-only and dial-free, so the monitor's poll
+   * reports what the pool already knows instead of creating work. Answers every
+   * alias the store knows PLUS every alias the pool holds something for — a host
+   * removed from the store still has a connection for a moment, and a page that
+   * shows connections must not hide exactly those.
+   */
+  stats(): RemoteHostPoolStats[] {
+    const aliases = new Set<string>([
+      ...this.conns.keys(),
+      ...this.shellConns.keys(),
+      ...this.forwardConns.keys(),
+      ...this.sftpConns.keys(),
+      ...this.health.keys(),
+    ])
+    try {
+      for (const host of this.store.list()) aliases.add(host.alias)
+    } catch {
+      // Unreadable store: answer what the pool knows rather than failing the route.
+    }
+    return [...aliases].sort().map((alias) => {
+      const shared = this.conns.get(alias)
+      const sharedOpen = shared !== undefined && shared.connecting === undefined
+      return {
+        alias,
+        connections: {
+          shared: this.laneOf(this.conns, alias),
+          pty: this.laneOf(this.shellConns, alias),
+          forward: this.laneOf(this.forwardConns, alias),
+          sftp: this.laneOf(this.sftpConns, alias),
+        },
+        slots: this.slotsOf(this.slots.get(alias)),
+        // Absent while the dedicated SFTP connection has never been used: a zero
+        // budget would read as "it exists and is empty", which is a different
+        // statement from "this lane is not in play".
+        ...(this.sftpSlots.has(alias) ? { sftpSlots: this.slotsOf(this.sftpSlots.get(alias)) } : {}),
+        // Only a DIALED shared connection has a route to report (the same rule as
+        // `status()`): a route belongs to the link that took it.
+        ...(sharedOpen && shared.egress !== undefined ? { egress: shared.egress } : {}),
+        ...(this.sftpFallback.has(alias) ? { sftpFallback: true } : {}),
+      }
+    })
+  }
+
+  /** One lane of one host: dialed or not, its open channels, its pinned rounds. */
+  private laneOf(map: Map<string, Pooled>, alias: string): RemotePoolLane {
+    const pooled = map.get(alias)
+    if (pooled === undefined) return { open: false, channels: 0, held: 0 }
+    return {
+      // A dialing entry exists before its Client does (same rule as `status`).
+      open: pooled.connecting === undefined,
+      // A gate seeds a pooled entry by hand, and that literal has no counter
+      // (the map is plain JS at runtime): start it at zero instead of NaN.
+      channels: (pooled.channels as number | undefined) ?? 0,
+      held: pooled.held,
+    }
+  }
+
+  /** One channel budget, as reported (a budget nobody touched is empty, not absent). */
+  private slotsOf(state: Slots | undefined): RemotePoolSlots {
+    return { active: state?.active ?? 0, queued: state?.queue.length ?? 0, limit: CHANNEL_LIMIT }
+  }
+
+  /**
    * The egress of the alias' LIVE connection, whichever class owns it.
    *
-   * All three classes open through the same resolved route, so the first one
-   * that is up answers for the alias; the shared connection is preferred because
-   * it is the one exec/browse (the surface the chip describes) rides.
+   * All four classes open through the same resolved route, so the first one that
+   * is up answers for the alias; the shared connection is preferred because it is
+   * the one exec/browse (the surface the chip describes) rides.
    */
   private liveEgress(alias: string): EgressInfo | undefined {
-    for (const map of [this.conns, this.forwardConns, this.shellConns]) {
+    for (const map of [this.conns, this.forwardConns, this.shellConns, this.sftpConns]) {
       const pooled = map.get(alias)
       if (pooled === undefined || pooled.connecting !== undefined) continue
       if (pooled.egress !== undefined) return pooled.egress
@@ -696,6 +884,7 @@ export class RemotePool {
           } else {
             stream = channel
           }
+          this.countChannel(this.conns, alias, channel)
           channel.on('close', (code: number | null, signalName?: string | null) => {
             // An exit status is the server's proof the child is gone; the close
             // we send ourselves is not.
@@ -808,6 +997,7 @@ export class RemotePool {
         if (dedicated) this.releaseIn(this.shellConns, alias)
         else this.release(alias)
       })
+      this.countChannel(dedicated ? this.shellConns : this.conns, alias, channel)
       this.markOk(alias)
       return channel
     } catch (error) {
@@ -830,6 +1020,7 @@ export class RemotePool {
         })
       })
       channel.once('close', () => this.release(alias))
+      this.countChannel(this.conns, alias, channel)
       this.markOk(alias)
       return channel
     } catch (error) {
@@ -934,6 +1125,7 @@ export class RemotePool {
         if (dedicated) this.releaseIn(this.forwardConns, alias)
         else this.release(alias)
       })
+      this.countChannel(dedicated ? this.forwardConns : this.conns, alias, channel)
       // Only the SHARED path is evidence about the shared link. A dedicated
       // channel that opened says nothing about it (and the dedicated connection's
       // own failures never write health — see `acquireIn`'s `quiet`).
@@ -992,22 +1184,20 @@ export class RemotePool {
 
   /** Run one callback with a fresh SFTP session (closed afterwards). */
   async withSftp<T>(alias: string, fn: (sftp: SFTPWrapper) => Promise<T>, opts: SftpOptions = {}): Promise<T> {
-    // An SFTP session IS a channel, so it takes a slot too: the burst that put
-    // a host at its channel ceiling before was concurrent SFTP listings.
-    await this.acquireSlot(alias)
-    let conn: Client
-    try {
-      conn = await this.acquire(alias)
-    } catch (error) {
-      this.releaseSlot(alias)
-      throw error
-    }
+    // An SFTP session IS a channel, so it takes a slot too — on the budget of the
+    // connection it really rides (the dedicated SFTP one, or the shared one when
+    // that dial was refused). Never both: the slot protects ONE connection's
+    // `MaxSessions` allowance.
+    const lane = await this.acquireSftp(alias)
+    const slots = this.laneSlots(lane.lane)
+    const connMap = this.laneConns(lane.lane)
+    await this.acquireSlot(alias, slots)
     // Hold BEFORE the first await: holding after it leaves a window where the
     // connection has no hold count and is not yet recorded as in use, so the
     // idle timer armed by a concurrent release() could evict it mid-call.
-    this.hold(alias)
+    this.holdIn(connMap, alias)
     try {
-      const sftp = await this.openSession(conn)
+      const sftp = await this.openSession(lane.conn, alias, connMap)
       try {
         const limit = opts.timeoutMs ?? SFTP_OP_TIMEOUT_MS
         const result = limit <= 0
@@ -1026,8 +1216,8 @@ export class RemotePool {
       this.noteOpFailure(alias, error)
       throw error
     } finally {
-      this.release(alias)
-      this.releaseSlot(alias)
+      this.releaseIn(connMap, alias)
+      this.releaseSlot(alias, slots)
     }
   }
 
@@ -1064,30 +1254,38 @@ export class RemotePool {
     const sessions: SFTPWrapper[] = []
     let slots = 0
     let holds = 0
+    /** Which lane the transfer got; undefined until the acquisition succeeded. */
+    let lane: SftpLane | undefined
     /** Set when the callback settles: a late `addChannel` must not leak resources. */
     let closed = false
-    let conn: Client
     try {
+      // ONE lane decision for the whole transfer: every extra channel must ride
+      // the same connection as the first one (a second connection would double
+      // the handshake the transfer exists to amortise), and every session counts
+      // on that connection's own budget.
+      const lease = await this.acquireSftp(alias)
+      lane = lease.lane
+      const slotTable = this.laneSlots(lease.lane)
+      const connMap = this.laneConns(lease.lane)
       // An SFTP session IS a channel, so each one takes a slot: the ceiling this
       // protects is the server's MaxSessions, not our own bookkeeping.
-      await this.acquireSlot(alias)
+      await this.acquireSlot(alias, slotTable)
       slots += 1
-      conn = await this.acquire(alias)
       // Hold BEFORE the first await (same reason as withSftp).
-      this.hold(alias)
+      this.holdIn(connMap, alias)
       holds += 1
-      sessions.push(await this.openSession(conn))
+      sessions.push(await this.openSession(lease.conn, alias, connMap))
       const addChannel = async (): Promise<SFTPWrapper | undefined> => {
         if (closed) return undefined
         // NEVER queue for an optional channel: a busy host would otherwise delay
         // the body of a download that is already streaming by up to
         // CHANNEL_WAIT_MS, which is worse than one channel.
-        if (!this.tryAcquireSlot(alias)) return undefined
+        if (!this.tryAcquireSlot(alias, slotTable)) return undefined
         slots += 1
-        this.hold(alias)
+        this.holdIn(connMap, alias)
         holds += 1
         try {
-          const extra = await this.openSession(conn)
+          const extra = await this.openSession(lease.conn, alias, connMap)
           if (closed) {
             // The transfer settled while this channel was opening; the finally
             // already returned its slot and hold, so close it here.
@@ -1121,8 +1319,12 @@ export class RemotePool {
           // Ignore close errors.
         }
       }
-      for (let i = 0; i < holds; i += 1) this.release(alias)
-      for (let i = 0; i < slots; i += 1) this.releaseSlot(alias)
+      // The lane is decided inside the try; a failed acquisition took nothing, so
+      // there is nothing to give back for it either.
+      if (lane !== undefined) {
+        for (let i = 0; i < holds; i += 1) this.releaseIn(this.laneConns(lane), alias)
+        for (let i = 0; i < slots; i += 1) this.releaseSlot(alias, this.laneSlots(lane))
+      }
     }
   }
 
@@ -1247,8 +1449,11 @@ export class RemotePool {
    * place that can still see the session, and a late one would otherwise leak a
    * server-side channel that no slot or hold accounts for (the caller has long
    * returned its own and moved on).
+   *
+   * `alias`/`map` name the connection the session rides, so the channel it holds
+   * is counted on the right lane (see `countChannel`).
    */
-  private openSession(conn: Client): Promise<SFTPWrapper> {
+  private openSession(conn: Client, alias: string, map: Map<string, Pooled>): Promise<SFTPWrapper> {
     return new Promise<SFTPWrapper>((resolve, reject) => {
       let settled = false
       const timer = setTimeout(() => {
@@ -1269,8 +1474,14 @@ export class RemotePool {
         }
         settled = true
         clearTimeout(timer)
-        if (error !== undefined && error !== null) reject(error)
-        else resolve(session as SFTPWrapper)
+        if (error !== undefined && error !== null) {
+          reject(error)
+          return
+        }
+        // Counted only when it is really handed over: a session that answers
+        // after the deadline is closed above and was never one of ours.
+        this.countChannel(map, alias, session as SFTPWrapper)
+        resolve(session as SFTPWrapper)
       }
       try {
         conn.sftp((error, session) => finish(error, session))
@@ -1326,22 +1537,23 @@ export class RemotePool {
   /**
    * Open the browse session: a channel slot + a connection hold + the SFTP
    * session itself, all released together by evictBrowse().
+   *
+   * The lane is chosen HERE, once per session, and recorded on the state: the
+   * eviction path must give the slot and the hold back to the connection that
+   * actually served the session (dedicated SFTP, or the shared fallback).
    */
   private async openBrowse(alias: string, state: BrowseChannel): Promise<SFTPWrapper> {
-    await this.acquireSlot(alias)
-    let conn: Client
-    try {
-      conn = await this.acquire(alias)
-    } catch (error) {
-      this.releaseSlot(alias)
-      throw error
-    }
+    const lane = await this.acquireSftp(alias)
+    state.lane = lane.lane
+    const slots = this.laneSlots(lane.lane)
+    const connMap = this.laneConns(lane.lane)
+    await this.acquireSlot(alias, slots)
     // Hold before the first await, for the same reason withSftp does: a
     // concurrent release() must not arm idle eviction mid-open.
-    this.hold(alias)
+    this.holdIn(connMap, alias)
     state.leased = true
     try {
-      const sftp = await this.openSession(conn)
+      const sftp = await this.openSession(lane.conn, alias, connMap)
       // The host can be dropped while the session is opening: the slot and hold
       // are already returned and nobody would ever close this channel, so refuse
       // it instead of handing out a session on a dead connection.
@@ -1419,26 +1631,39 @@ export class RemotePool {
     }
     if (state.leased) {
       state.leased = false
-      this.release(alias)
-      this.releaseSlot(alias)
+      // Back to the connection that served it: the dedicated SFTP one, or the
+      // shared fallback (never both — that was the lane decision in openBrowse).
+      this.releaseIn(this.laneConns(state.lane), alias)
+      this.releaseSlot(alias, this.laneSlots(state.lane))
     }
   }
 
   private browseState(alias: string): BrowseChannel {
     const existing = this.browsed.get(alias)
     if (existing !== undefined) return existing
-    const created: BrowseChannel = { session: undefined, opening: undefined, active: 0, stale: false, leased: false, idle: undefined }
+    const created: BrowseChannel = {
+      session: undefined,
+      opening: undefined,
+      active: 0,
+      stale: false,
+      leased: false,
+      lane: 'shared',
+      idle: undefined,
+    }
     this.browsed.set(alias, created)
     return created
   }
 
   /**
-   * Take one channel slot for `alias`, waiting FIFO when the limit is reached.
-   * The wait is bounded: waiting forever behind a peer that never finishes is
-   * worse than a readable error naming the cause and what to do about it.
+   * Take one channel slot for `alias` on the budget `slots` names, waiting FIFO
+   * when the limit is reached. The wait is bounded: waiting forever behind a peer
+   * that never finishes is worse than a readable error naming the cause.
+   *
+   * `slots` defaults to the SHARED connection's budget — the table every caller
+   * meant before the SFTP lane got its own; dedicated-lane callers pass theirs.
    */
-  private async acquireSlot(alias: string): Promise<void> {
-    const state = this.slotState(alias)
+  private async acquireSlot(alias: string, slots: Map<string, Slots> = this.slots): Promise<void> {
+    const state = this.slotState(alias, slots)
     if (state.active < CHANNEL_LIMIT) {
       state.active += 1
       return
@@ -1473,16 +1698,16 @@ export class RemotePool {
    * the attempt on purpose — it has been waiting longer, and stealing its slot
    * would just move the wait.
    */
-  private tryAcquireSlot(alias: string): boolean {
-    const state = this.slotState(alias)
+  private tryAcquireSlot(alias: string, slots: Map<string, Slots> = this.slots): boolean {
+    const state = this.slotState(alias, slots)
     if (state.active >= CHANNEL_LIMIT || state.queue.length > 0) return false
     state.active += 1
     return true
   }
 
-  /** Give a slot back, handing it straight to the longest-waiting operation. */
-  private releaseSlot(alias: string): void {
-    const state = this.slots.get(alias)
+  /** Give a slot back to its budget, handing it straight to the longest waiter. */
+  private releaseSlot(alias: string, slots: Map<string, Slots> = this.slots): void {
+    const state = slots.get(alias)
     if (state === undefined) return
     const waiter = state.queue.shift()
     if (waiter !== undefined) {
@@ -1492,14 +1717,14 @@ export class RemotePool {
       return
     }
     if (state.active > 0) state.active -= 1
-    if (state.active === 0) this.slots.delete(alias)
+    if (state.active === 0) slots.delete(alias)
   }
 
-  private slotState(alias: string): Slots {
-    const existing = this.slots.get(alias)
+  private slotState(alias: string, slots: Map<string, Slots>): Slots {
+    const existing = slots.get(alias)
     if (existing !== undefined) return existing
     const created: Slots = { active: 0, queue: [] }
-    this.slots.set(alias, created)
+    slots.set(alias, created)
     return created
   }
 
@@ -1558,6 +1783,42 @@ export class RemotePool {
     this.releaseIn(this.conns, alias)
   }
 
+  /**
+   * Count one SSH channel that is now open on a pooled connection, and give the
+   * number back when the channel closes.
+   *
+   * `held` is NOT this number (see `Pooled.channels`): a jump tunnel pins the
+   * jump host twice for its single channel, and `stats()` reports both, so the
+   * monitor page never prints a hold count as a channel count. The close listener
+   * mutates the entry OBJECT it was registered on, so a channel that outlives its
+   * entry cannot decrement the counter of a successor entry.
+   *
+   * The entry is looked up when the channel is COUNTED, so a session that answers
+   * pathologically late (after `drop()` and a fresh dial) is charged to the
+   * successor entry and given back when it closes. Accepted: the window needs a
+   * reply that outlives a host edit, the number is diagnostic, and the pair is
+   * still symmetric (one increment, one decrement).
+   */
+  private countChannel(
+    map: Map<string, Pooled>,
+    alias: string,
+    channel: { on?: (event: 'close', listener: () => void) => unknown },
+  ): void {
+    const pooled = map.get(alias)
+    // Nothing to count against, or a stand-in channel that cannot report its own
+    // close: counting THAT would leave a number nothing can ever give back.
+    if (pooled === undefined || typeof channel.on !== 'function') return
+    // A gate seeds a pooled entry by hand, and that literal has no counter (the
+    // map is plain JS at runtime): start it at zero instead of producing NaN.
+    pooled.channels = ((pooled.channels as number | undefined) ?? 0) + 1
+    let counted = true
+    channel.on('close', () => {
+      if (!counted) return
+      counted = false
+      if (pooled.channels > 0) pooled.channels -= 1
+    })
+  }
+
   private releaseIn(map: Map<string, Pooled>, alias: string): void {
     const pooled = map.get(alias)
     if (pooled === undefined) return
@@ -1612,6 +1873,91 @@ export class RemotePool {
     }
   }
 
+  /**
+   * Take the connection a FILE operation should ride: the dedicated SFTP one,
+   * else the shared one (recorded as the fallback).
+   *
+   * Same three-part shape as the PTY/forward precedents, for the same reasons:
+   *
+   * 1. `quiet` on the dial — a dedicated connection is an optional isolation, so
+   *    the server refusing it (MaxStartups, a per-user limit) says nothing about
+   *    the shared link and must not paint the connection chip red.
+   * 2. A short own budget ({@link SFTP_DEDICATED_BUDGET_MS}) — browsing is one
+   *    request per folder, so waiting out the 45 s connect watchdog before falling
+   *    back would freeze the explorer. The abandoned dial keeps running: if it
+   *    eventually succeeds the connection is pooled and the next request uses it.
+   * 3. A cooldown ({@link SFTP_DEDICATED_BLOCK_MS}) — without it every browse
+   *    request would pay that budget again. A success or `drop()` clears it.
+   *
+   * The shared fallback's own dial failure is NOT quiet (it is a real link
+   * failure and `acquire` reports it as one).
+   */
+  private async acquireSftp(alias: string): Promise<{ conn: Client; lane: SftpLane }> {
+    if (!this.sftpCoolingDown(alias)) {
+      const dialing = this.acquireIn(this.sftpConns, alias, true)
+      try {
+        const conn = await withDeadline(
+          dialing,
+          SFTP_DEDICATED_BUDGET_MS,
+          `dedicated file connection to ${alias} did not settle within ${SFTP_DEDICATED_BUDGET_MS / 1000}s`,
+        )
+        // A real dedicated connection clears the downgrade: the host accepts them.
+        this.sftpBlocked.delete(alias)
+        this.sftpFallback.delete(alias)
+        return { conn, lane: 'sftp' }
+      } catch (error) {
+        // The race's loser must never surface as an unhandled rejection: the pool
+        // still owns it (its own success/failure updates the map).
+        void dialing.catch(() => undefined)
+        this.blockSftp(alias, error)
+      }
+    }
+    const conn = await this.acquire(alias)
+    this.sftpFallback.add(alias)
+    return { conn, lane: 'shared' }
+  }
+
+  /** The pooled map behind a lane: the dedicated SFTP connection, or the shared one. */
+  private laneConns(lane: SftpLane): Map<string, Pooled> {
+    return lane === 'sftp' ? this.sftpConns : this.conns
+  }
+
+  /** The channel budget behind a lane: each connection has its own `MaxSessions`. */
+  private laneSlots(lane: SftpLane): Map<string, Slots> {
+    return lane === 'sftp' ? this.sftpSlots : this.slots
+  }
+
+  /**
+   * Is this alias's dedicated SFTP connection in its short cooldown?
+   *
+   * Expired entries are dropped eagerly so the map cannot grow per alias forever.
+   */
+  private sftpCoolingDown(alias: string): boolean {
+    const until = this.sftpBlocked.get(alias)
+    if (until === undefined) return false
+    if (Date.now() >= until) {
+      this.sftpBlocked.delete(alias)
+      return false
+    }
+    return true
+  }
+
+  /** Park the dedicated SFTP connection for one alias and log the downgrade, once. */
+  private blockSftp(alias: string, error: unknown): void {
+    this.sftpBlocked.set(alias, Date.now() + SFTP_DEDICATED_BLOCK_MS)
+    this.sftpFallback.add(alias)
+    this.noteSftpFallback(alias, error)
+  }
+
+  /** Log one alias's file-operation downgrade to the shared connection, once. */
+  private noteSftpFallback(alias: string, error: unknown): void {
+    if (this.sftpFallbackNoted.has(alias)) return
+    this.sftpFallbackNoted.add(alias)
+    const detail = error instanceof Error ? error.message : String(error ?? '')
+    // eslint-disable-next-line no-console
+    console.warn(`[dsh-remote-vs] dedicated file connection to ${alias} failed; using the shared one:`, detail)
+  }
+
   private async acquireIn(map: Map<string, Pooled>, alias: string, quiet = false): Promise<Client> {
     const pooled = map.get(alias)
     if (pooled !== undefined && pooled.connecting !== undefined) return pooled.connecting
@@ -1619,7 +1965,14 @@ export class RemotePool {
       pooled.lastUse = Date.now()
       return pooled.conn
     }
-    const entry: Pooled = { conn: undefined as unknown as Client, timer: undefined, lastUse: Date.now(), connecting: undefined, held: 0 }
+    const entry: Pooled = {
+      conn: undefined as unknown as Client,
+      timer: undefined,
+      lastUse: Date.now(),
+      connecting: undefined,
+      held: 0,
+      channels: 0,
+    }
     map.set(alias, entry)
     /**
      * The entry object IS the ownership token: `drop()` deletes it and a later

@@ -33,6 +33,8 @@ export declare const REMOTE_API: {
     readonly viewSettings: "/api/dsh-remote/view-settings";
     /** Profile-wide proxy default (per-host overrides live on the host rows). */
     readonly proxySettings: "/api/dsh-remote/proxy-settings";
+    /** Live SSH pool shape per host: connections, channels, slot occupancy. */
+    readonly connections: "/api/dsh-remote/connections";
     /** Current working directory of one live session (click resolution helper). */
     readonly sessionCwd: "/api/dsh-remote/session-cwd";
     /** What one live session changed on its remote host (the review panel). */
@@ -304,6 +306,71 @@ export interface RemoteConnectionStatus {
      * nothing is dialed). Carries `problem` when the configuration is unusable.
      */
     configured?: EgressInfo;
+}
+/** One pool connection kind: whether it is dialed, and how many channels ride it. */
+export interface RemotePoolLane {
+    /**
+     * The connection is fully dialed. A dial still in flight is NOT open (the pool
+     * creates its bookkeeping entry before the Client exists), and every lane is
+     * always present: a kind that is not dialed reports `false` here with zero
+     * channels and zero rounds, so "not in use" is a value, not a missing field.
+     */
+    open: boolean;
+    /** Channels currently open on this connection (exec sessions, SFTP sessions, PTY, tunnels). */
+    channels: number;
+    /** Rounds currently pinned to it (an operation in flight keeps the connection alive). */
+    held: number;
+}
+/** Channel-slot occupancy of one budget: what is running and what is waiting behind it. */
+export interface RemotePoolSlots {
+    /** Operations holding a channel right now. */
+    active: number;
+    /** Operations queued for one (they fail after a bounded wait). */
+    queued: number;
+    /** How many may run at once. */
+    limit: number;
+}
+/**
+ * Live SSH pool shape of one host.
+ *
+ * Read-only diagnostics for the monitor page: "why is this slow" is usually one
+ * of three answers — too few connections (everything shares one TCP), the channel
+ * budget is full, or a queue has built up behind a stalled operation. Each is a
+ * number here, so the page can show the answer instead of a hunch.
+ */
+export interface RemoteHostPoolStats {
+    alias: string;
+    /** The four connection classes the pool can hold for one host. */
+    connections: {
+        /** Everything that is not isolated: exec, git, monitor, helper, agent tools. */
+        shared: RemotePoolLane;
+        /** Interactive terminals (their own connection). */
+        pty: RemotePoolLane;
+        /** Local port forwards (their own connection). */
+        forward: RemotePoolLane;
+        /** File operations: browse, read, write, upload, download (their own connection). */
+        sftp: RemotePoolLane;
+    };
+    /** Channel budget of the shared connection (exec sessions, plus SFTP that fell back). */
+    slots: RemotePoolSlots;
+    /** Channel budget of the dedicated SFTP connection (absent while it is not used). */
+    sftpSlots?: RemotePoolSlots;
+    /** Route the shared connection was opened through, when it is open. */
+    egress?: EgressInfo;
+    /**
+     * File operations are riding the SHARED connection right now, because the host
+     * refused one of its own.
+     *
+     * Sticky until a dedicated connection succeeds again or the host is edited. It
+     * is diagnostic, not an error: the files still work, they just lost the
+     * isolation (and a browse refresh can queue behind exec again), which is
+     * exactly the thing a user staring at the monitor page cannot see otherwise.
+     */
+    sftpFallback?: boolean;
+}
+/** Response of {@link REMOTE_API.connections}. */
+export interface RemotePoolStatsResult {
+    hosts: RemoteHostPoolStats[];
 }
 /** Remote OS probe outcome. */
 export interface RemoteProbe {

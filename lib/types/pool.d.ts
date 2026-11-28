@@ -1,7 +1,7 @@
 import { type ClientChannel, type SFTPWrapper } from 'ssh2';
 import type { RemoteStore } from './store.ts';
 import { DeadlineError } from './timeouts.ts';
-import type { RemoteConnectionStatus, RemoteExecResult } from './protocol.ts';
+import type { RemoteConnectionStatus, RemoteExecResult, RemoteHostPoolStats } from './protocol.ts';
 /**
  * The budget-out type lives in `timeouts.ts` (both halves need it); re-exported
  * here because existing callers and the browse gate import it from the pool.
@@ -82,6 +82,38 @@ export declare class RemotePool {
      * stops working because of it — it only loses the isolation.
      */
     private readonly forwardConns;
+    /**
+     * Dedicated connections for FILE operations (one per alias).
+     *
+     * The third instance of the same argument. Browse/read/write/upload/download
+     * used to ride the shared connection, which meant a `git status` burst or a
+     * long exec could sit in front of a directory refresh (SSH offers no
+     * per-channel priority), AND that the six-channel budget of the shared link
+     * was shared with file I/O: six in-flight git/search commands and the explorer
+     * could not open a channel at all. A file operation is exactly the traffic a
+     * user is watching (a folder must open, a save must land), so it gets its own
+     * connection and its own channel budget (`sftpSlots`).
+     *
+     * Cost: one extra handshake per alias that touches files, plus one held TCP
+     * connection while any of its channels is open (the 30-minute idle eviction
+     * applies once the last one ends). `acquireSftp` falls back to the
+     * shared connection when this one cannot be established — a host that refuses
+     * extra connections still serves files, it only loses the isolation.
+     */
+    private readonly sftpConns;
+    /** Aliases whose dedicated-SFTP downgrade was already logged (once per alias). */
+    private readonly sftpFallbackNoted;
+    /** alias -> timestamp until which the dedicated SFTP connection is skipped. */
+    private readonly sftpBlocked;
+    /**
+     * Aliases whose file operations are DOWNGRADED right now (sticky until a
+     * dedicated connection succeeds again or the host is edited).
+     *
+     * Purely diagnostic: `stats()` reports it so the monitor page can say "these
+     * files are riding the shared connection" instead of leaving the user to
+     * wonder why a browse refresh still queues behind git.
+     */
+    private readonly sftpFallback;
     /** Aliases whose dedicated-forward downgrade was already logged (once per alias). */
     private readonly forwardFallbackNoted;
     /** alias -> timestamp until which the dedicated forward connection is skipped. */
@@ -90,8 +122,16 @@ export declare class RemotePool {
     private readonly hostKeys;
     /** Per-alias `setsid --wait` capability, probed once (see supportsSetsid). */
     private readonly setsidProbes;
-    /** Per-alias channel slots and the queue waiting for one (see acquireSlot). */
+    /**
+     * Channel slots of the SHARED connection (see acquireSlot), and of the
+     * dedicated SFTP connection.
+     *
+     * Two tables because the budget is per connection (`MaxSessions` counts
+     * channels on one link): a fallback SFTP operation counts against the shared
+     * table — the connection it really rides — and never against both.
+     */
     private readonly slots;
+    private readonly sftpSlots;
     /** Per-alias BROWSE SFTP session (see withBrowseSftp). */
     private readonly browsed;
     /** Per-alias connection health for the browser's status chip (see status). */
@@ -118,11 +158,26 @@ export declare class RemotePool {
      */
     status(): RemoteConnectionStatus[];
     /**
+     * Live pool shape per host: connections, channels, and channel-budget
+     * occupancy (see `RemoteHostPoolStats`).
+     *
+     * Same contract as `status()`: read-only and dial-free, so the monitor's poll
+     * reports what the pool already knows instead of creating work. Answers every
+     * alias the store knows PLUS every alias the pool holds something for — a host
+     * removed from the store still has a connection for a moment, and a page that
+     * shows connections must not hide exactly those.
+     */
+    stats(): RemoteHostPoolStats[];
+    /** One lane of one host: dialed or not, its open channels, its pinned rounds. */
+    private laneOf;
+    /** One channel budget, as reported (a budget nobody touched is empty, not absent). */
+    private slotsOf;
+    /**
      * The egress of the alias' LIVE connection, whichever class owns it.
      *
-     * All three classes open through the same resolved route, so the first one
-     * that is up answers for the alias; the shared connection is preferred because
-     * it is the one exec/browse (the surface the chip describes) rides.
+     * All four classes open through the same resolved route, so the first one that
+     * is up answers for the alias; the shared connection is preferred because it is
+     * the one exec/browse (the surface the chip describes) rides.
      */
     private liveEgress;
     /**
@@ -285,6 +340,9 @@ export declare class RemotePool {
      * place that can still see the session, and a late one would otherwise leak a
      * server-side channel that no slot or hold accounts for (the caller has long
      * returned its own and moved on).
+     *
+     * `alias`/`map` name the connection the session rides, so the channel it holds
+     * is counted on the right lane (see `countChannel`).
      */
     private openSession;
     /**
@@ -298,6 +356,10 @@ export declare class RemotePool {
     /**
      * Open the browse session: a channel slot + a connection hold + the SFTP
      * session itself, all released together by evictBrowse().
+     *
+     * The lane is chosen HERE, once per session, and recorded on the state: the
+     * eviction path must give the slot and the hold back to the connection that
+     * actually served the session (dedicated SFTP, or the shared fallback).
      */
     private openBrowse;
     /** One completed browse operation: idle-close the channel when it is unused. */
@@ -314,9 +376,12 @@ export declare class RemotePool {
     private evictBrowse;
     private browseState;
     /**
-     * Take one channel slot for `alias`, waiting FIFO when the limit is reached.
-     * The wait is bounded: waiting forever behind a peer that never finishes is
-     * worse than a readable error naming the cause and what to do about it.
+     * Take one channel slot for `alias` on the budget `slots` names, waiting FIFO
+     * when the limit is reached. The wait is bounded: waiting forever behind a peer
+     * that never finishes is worse than a readable error naming the cause.
+     *
+     * `slots` defaults to the SHARED connection's budget — the table every caller
+     * meant before the SFTP lane got its own; dedicated-lane callers pass theirs.
      */
     private acquireSlot;
     /**
@@ -330,7 +395,7 @@ export declare class RemotePool {
      * would just move the wait.
      */
     private tryAcquireSlot;
-    /** Give a slot back, handing it straight to the longest-waiting operation. */
+    /** Give a slot back to its budget, handing it straight to the longest waiter. */
     private releaseSlot;
     private slotState;
     /**
@@ -359,6 +424,23 @@ export declare class RemotePool {
     private hold;
     private holdIn;
     private release;
+    /**
+     * Count one SSH channel that is now open on a pooled connection, and give the
+     * number back when the channel closes.
+     *
+     * `held` is NOT this number (see `Pooled.channels`): a jump tunnel pins the
+     * jump host twice for its single channel, and `stats()` reports both, so the
+     * monitor page never prints a hold count as a channel count. The close listener
+     * mutates the entry OBJECT it was registered on, so a channel that outlives its
+     * entry cannot decrement the counter of a successor entry.
+     *
+     * The entry is looked up when the channel is COUNTED, so a session that answers
+     * pathologically late (after `drop()` and a fresh dial) is charged to the
+     * successor entry and given back when it closes. Accepted: the window needs a
+     * reply that outlives a host edit, the number is diagnostic, and the pair is
+     * still symmetric (one increment, one decrement).
+     */
+    private countChannel;
     private releaseIn;
     private acquire;
     /** `acquire` for the dedicated PTY connection map. */
@@ -380,6 +462,40 @@ export declare class RemotePool {
      * `acquireIn`.
      */
     private acquireForward;
+    /**
+     * Take the connection a FILE operation should ride: the dedicated SFTP one,
+     * else the shared one (recorded as the fallback).
+     *
+     * Same three-part shape as the PTY/forward precedents, for the same reasons:
+     *
+     * 1. `quiet` on the dial — a dedicated connection is an optional isolation, so
+     *    the server refusing it (MaxStartups, a per-user limit) says nothing about
+     *    the shared link and must not paint the connection chip red.
+     * 2. A short own budget ({@link SFTP_DEDICATED_BUDGET_MS}) — browsing is one
+     *    request per folder, so waiting out the 45 s connect watchdog before falling
+     *    back would freeze the explorer. The abandoned dial keeps running: if it
+     *    eventually succeeds the connection is pooled and the next request uses it.
+     * 3. A cooldown ({@link SFTP_DEDICATED_BLOCK_MS}) — without it every browse
+     *    request would pay that budget again. A success or `drop()` clears it.
+     *
+     * The shared fallback's own dial failure is NOT quiet (it is a real link
+     * failure and `acquire` reports it as one).
+     */
+    private acquireSftp;
+    /** The pooled map behind a lane: the dedicated SFTP connection, or the shared one. */
+    private laneConns;
+    /** The channel budget behind a lane: each connection has its own `MaxSessions`. */
+    private laneSlots;
+    /**
+     * Is this alias's dedicated SFTP connection in its short cooldown?
+     *
+     * Expired entries are dropped eagerly so the map cannot grow per alias forever.
+     */
+    private sftpCoolingDown;
+    /** Park the dedicated SFTP connection for one alias and log the downgrade, once. */
+    private blockSftp;
+    /** Log one alias's file-operation downgrade to the shared connection, once. */
+    private noteSftpFallback;
     private acquireIn;
     /** Evict ONE alias from ONE map (host removal drops both maps explicitly). */
     private evictFrom;
