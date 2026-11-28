@@ -183,11 +183,34 @@ const GROUP_KILL_GRACE_MS = 3_000
 const CHANNEL_LIMIT = 6
 
 /**
+ * Concurrent NETWORK verbs (`git fetch` / `pull` / `push` / `sync`) per alias.
+ *
+ * They ride the SHARED connection (no fifth link: the traffic is not the problem,
+ * the HOLD TIME is) but get their own budget, because their timeout is measured
+ * in minutes — 20 by default. On the exec budget one stuck push pinned one of six
+ * slots for the whole budget, and a couple of them filled the table: status
+ * refreshes, the process panel, the monitor and every agent tool then queued 30 s
+ * and failed with "host is busy". With a separate table that can no longer happen.
+ *
+ * Two is enough for the real concurrency (a push and a pull side by side; `sync`
+ * runs its steps sequentially), and the total stays at 6 + 2 = 8 channels per
+ * connection — under the measured `MaxSessions` of 10. A third verb waits, and
+ * says so in its own words (see `budgetOf`).
+ */
+const NET_CHANNEL_LIMIT = 2
+
+/**
  * How long an operation waits for a channel slot before failing. Bounded on
  * purpose: queueing forever behind a peer that never finishes is worse than a
  * readable error that tells the user to retry.
+ *
+ * Override with DSH_REMOTE_VS_CHANNEL_WAIT_MS (milliseconds, >= 10) so a gate can
+ * assert the "busy" message without waiting the production 30 s.
  */
-const CHANNEL_WAIT_MS = 30_000
+const CHANNEL_WAIT_MS = (() => {
+  const raw = Number(process.env.DSH_REMOTE_VS_CHANNEL_WAIT_MS)
+  return Number.isFinite(raw) && raw >= 10 ? raw : 30_000
+})()
 
 /**
  * Idle time after which the shared BROWSE SFTP session is closed.
@@ -313,6 +336,16 @@ export interface ExecOptions {
    * recurse into the machinery that dispatched them.
    */
   bare?: boolean
+  /**
+   * Which channel budget this command spends. Omitted means the shared exec
+   * budget — every caller that predates the split keeps that behaviour.
+   *
+   * `'network'` is for `git fetch/pull/push/sync` only: those can hold a channel
+   * for the whole network timeout (20 minutes by default), so they get
+   * {@link NET_CHANNEL_LIMIT} slots of their own instead of eating the six the
+   * rest of the app (status polls, monitor, agent tools) depends on.
+   */
+  lane?: 'exec' | 'network'
 }
 
 export interface ShellOptions {
@@ -436,6 +469,16 @@ export class RemotePool {
    */
   private readonly slots = new Map<string, Slots>()
   private readonly sftpSlots = new Map<string, Slots>()
+  /**
+   * Channel budget of the NETWORK verbs (see {@link NET_CHANNEL_LIMIT}).
+   *
+   * A third table on the SHARED connection: unlike the SFTP lane this is not about
+   * isolating bytes, it is about isolating TIME. A `git push` holds its channel
+   * for minutes, and the failure mode it caused — a full exec table, so every
+   * status refresh answered "host is busy" after 30 s — came from the two kinds
+   * sharing one ceiling.
+   */
+  private readonly netSlots = new Map<string, Slots>()
   /** Per-alias BROWSE SFTP session (see withBrowseSftp). */
   private readonly browsed = new Map<string, BrowseChannel>()
   /** Per-alias connection health for the browser's status chip (see status). */
@@ -469,6 +512,7 @@ export class RemotePool {
     // connections, so their in-flight operations can only fail, and a budget row
     // left behind would make the NEXT connection start out looking busy.
     this.sftpSlots.delete(alias)
+    this.netSlots.delete(alias)
   }
 
   /** Close every pooled connection. */
@@ -581,6 +625,10 @@ export class RemotePool {
         // budget would read as "it exists and is empty", which is a different
         // statement from "this lane is not in play".
         ...(this.sftpSlots.has(alias) ? { sftpSlots: this.slotsOf(this.sftpSlots.get(alias)) } : {}),
+        // Same rule for the network lane: no network verb running and none queued
+        // means there is no row (a queued verb implies a live row, because a waiter
+        // is only enqueued behind a full table).
+        ...(this.netSlots.has(alias) ? { netSlots: this.slotsOf(this.netSlots.get(alias), NET_CHANNEL_LIMIT) } : {}),
         // Only a DIALED shared connection has a route to report (the same rule as
         // `status()`): a route belongs to the link that took it.
         ...(sharedOpen && shared.egress !== undefined ? { egress: shared.egress } : {}),
@@ -604,8 +652,8 @@ export class RemotePool {
   }
 
   /** One channel budget, as reported (a budget nobody touched is empty, not absent). */
-  private slotsOf(state: Slots | undefined): RemotePoolSlots {
-    return { active: state?.active ?? 0, queued: state?.queue.length ?? 0, limit: CHANNEL_LIMIT }
+  private slotsOf(state: Slots | undefined, limit = CHANNEL_LIMIT): RemotePoolSlots {
+    return { active: state?.active ?? 0, queued: state?.queue.length ?? 0, limit }
   }
 
   /**
@@ -724,12 +772,18 @@ export class RemotePool {
    * of queueing. The pool's own housekeeping (`bare`: the setsid probe and the
    * group kill) is exempt — a kill that waits behind user traffic would be a
    * worse bug than the one it fixes.
+   *
+   * `opts.lane` picks the budget: network verbs (`git fetch/pull/push/sync`) have
+   * their own small one, so a 20-minute push cannot starve the six exec slots.
+   * Acquisition and release read the SAME table — a mismatch would leak a slot on
+   * one budget and double-count on the other.
    */
   async exec(alias: string, command: string, opts: ExecOptions = {}): Promise<RemoteExecResult> {
     if (opts.bare === true) return this.runExec(alias, command, opts)
     const started = Date.now()
+    const slots = this.execBudget(opts.lane)
     try {
-      await this.acquireSlot(alias)
+      await this.acquireSlot(alias, slots)
     } catch (error) {
       return {
         success: false, exitCode: null, timedOut: false, stdout: '', stderr: '',
@@ -749,8 +803,13 @@ export class RemotePool {
       else if (result.success || result.exitCode !== null) this.markOk(alias)
       return result
     } finally {
-      this.releaseSlot(alias)
+      this.releaseSlot(alias, slots)
     }
+  }
+
+  /** The channel budget an exec spends, by lane (see `ExecOptions.lane`). */
+  private execBudget(lane: ExecOptions['lane']): Map<string, Slots> {
+    return lane === 'network' ? this.netSlots : this.slots
   }
 
   /** The exec body, run while the caller already holds a channel slot. */
@@ -1659,12 +1718,13 @@ export class RemotePool {
    * when the limit is reached. The wait is bounded: waiting forever behind a peer
    * that never finishes is worse than a readable error naming the cause.
    *
-   * `slots` defaults to the SHARED connection's budget — the table every caller
-   * meant before the SFTP lane got its own; dedicated-lane callers pass theirs.
+   * `slots` defaults to the SHARED connection's exec budget — the table every
+   * caller meant before the lanes existed; dedicated-lane callers pass theirs.
    */
   private async acquireSlot(alias: string, slots: Map<string, Slots> = this.slots): Promise<void> {
+    const { limit, noun } = this.budgetOf(slots)
     const state = this.slotState(alias, slots)
-    if (state.active < CHANNEL_LIMIT) {
+    if (state.active < limit) {
       state.active += 1
       return
     }
@@ -1679,13 +1739,27 @@ export class RemotePool {
         const index = state.queue.indexOf(waiter)
         if (index >= 0) state.queue.splice(index, 1)
         reject(new Error(
-          `remote host ${alias} is busy: ${CHANNEL_LIMIT} operations already hold channels `
+          `remote host ${alias} is busy: ${limit} ${noun} already hold channels `
           + `(this one waited ${CHANNEL_WAIT_MS / 1000}s — retry once the earlier work finishes)`,
         ))
       }, CHANNEL_WAIT_MS)
       waiter.timer.unref?.()
       state.queue.push(waiter)
     })
+  }
+
+  /**
+   * The ceiling and the wording of one budget.
+   *
+   * The TABLE is the budget's identity: a caller that hands in a table gets that
+   * budget's own ceiling AND its own nouns, so a full network lane says "2
+   * network operations already hold channels" instead of borrowing the exec
+   * sentence — a user reading "6 operations" about a two-slot lane would look for
+   * five operations that do not exist. A new budget is described here, once.
+   */
+  private budgetOf(slots: Map<string, Slots>): { limit: number; noun: string } {
+    if (slots === this.netSlots) return { limit: NET_CHANNEL_LIMIT, noun: 'network operations' }
+    return { limit: CHANNEL_LIMIT, noun: 'operations' }
   }
 
   /**
@@ -1699,8 +1773,9 @@ export class RemotePool {
    * would just move the wait.
    */
   private tryAcquireSlot(alias: string, slots: Map<string, Slots> = this.slots): boolean {
+    const { limit } = this.budgetOf(slots)
     const state = this.slotState(alias, slots)
-    if (state.active >= CHANNEL_LIMIT || state.queue.length > 0) return false
+    if (state.active >= limit || state.queue.length > 0) return false
     state.active += 1
     return true
   }

@@ -724,6 +724,7 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           alias?: unknown
           command?: unknown
           timeoutMs?: unknown
+          network?: unknown
         }>(req, res, { objectOnly: true })
         if (!read.ok) return
         const body = read.body
@@ -732,6 +733,14 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           return
         }
         const timeoutMs = clampExecTimeout(body.timeoutMs)
+        /**
+         * Only a strict `true` asks for the NETWORK-verb channel budget
+         * (`git fetch/pull/push/sync`): those hold a channel for the whole network
+         * timeout (20 minutes), so they must not eat the exec slots. Anything
+         * else — a string, a truthy object, an older client sending nothing —
+         * keeps the exec budget, i.e. the pre-existing behaviour.
+         */
+        const lane = body.network === true ? { lane: 'network' as const } : {}
         /** The client closed the request: its response is never read. */
         let clientGone = false
         /** The client asked to stop: kill the remote even if the read is still opening. */
@@ -764,6 +773,7 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
         try {
           const result = await pool.exec(body.alias, body.command, {
             ...(timeoutMs === undefined ? {} : { timeoutMs }),
+            ...lane,
             onCancel: (handle) => {
               cancel = handle
               if (cancelRequested && !cancelSent) {
@@ -798,6 +808,7 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           alias?: unknown
           command?: unknown
           timeoutMs?: unknown
+          network?: unknown
         }>(req, res, { objectOnly: true })
         if (!read.ok) return
         const body = read.body
@@ -806,6 +817,9 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           return
         }
         const timeoutMs = clampExecTimeout(body.timeoutMs)
+        // Same strict-`true` rule as the unary route: the streaming arm exists FOR
+        // the network verbs, and it must not spend the exec budget either.
+        const lane = body.network === true ? { lane: 'network' as const } : {}
         res.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',
           'Cache-Control': 'no-cache, no-transform',
@@ -886,6 +900,7 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
         try {
           const result = await pool.exec(body.alias, body.command, {
             ...(timeoutMs === undefined ? {} : { timeoutMs }),
+            ...lane,
             onData: (stream, text) => {
               if (outputClosed || sent >= FORWARD_CAP) return
               sent += Buffer.byteLength(text, 'utf8')

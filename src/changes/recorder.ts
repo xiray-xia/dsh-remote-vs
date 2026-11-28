@@ -41,6 +41,7 @@ import type { RemotePool } from '../pool.ts'
 import type { RemoteWorlds, WorldRoute } from '../p2/worlds.ts'
 import {
   excludeDirNames,
+  isUntrackedDirectoryPath,
   parseReads,
   parseStatusZ,
   parseUntrackedZ,
@@ -50,11 +51,25 @@ import {
   trackedStatusCommand,
   UNTRACKED_EXCLUDED_DIRECTORIES,
   untrackedCommand,
+  untrackedExpandCommand,
   type ChangeStatus,
   type ReadResult,
   type StatusEntry,
 } from './status.ts'
 import { diffText, filePatch, hunkPatch, type TextHunk } from './text-diff.ts'
+
+/**
+ * How many collapsed directories one untracked scan will expand.
+ *
+ * The fast walk (`--directory`) answers in one command no matter how many
+ * untracked directories there are; expanding each one is another `git ls-files`
+ * on the SAME shared connection, so the count has to be bounded. Twenty is the
+ * budget that keeps a normal monorepo complete (a session creates a handful of
+ * directories) while a checkout full of un-ignored build output stops early and
+ * says so (`truncated`), instead of turning one background scan into hundreds of
+ * exec channels.
+ */
+export const UNTRACKED_EXPAND_DIRS = 20
 
 /** The two facts a turn boundary needs from a Session, kept cordis-free. */
 export interface LedgerTarget {
@@ -362,6 +377,16 @@ interface Ledger {
   tracked: StatusEntry[]
   /** Latest untracked scan; undefined until the first one lands. */
   untracked: StatusEntry[] | undefined
+  /**
+   * The latest untracked list is INCOMPLETE on purpose.
+   *
+   * Set when the expansion of `--directory` entries hit its bounds — more
+   * directories than {@link UNTRACKED_EXPAND_DIRS}, the file cap, the scan's
+   * deadline, or a failed expansion. Folded into the published `truncated` flag
+   * so the panel says "the list is short" instead of presenting a bounded answer
+   * as the whole truth.
+   */
+  untrackedTruncated: boolean
   /** When the last untracked scan STARTED, for the cadence. */
   untrackedAt: number
   /** How long the last completed untracked scan took, for the cadence. */
@@ -964,6 +989,7 @@ export class SessionChanges {
     ledger.adoptedSubdir = false
     ledger.tracked = []
     ledger.untracked = undefined
+    ledger.untrackedTruncated = false
     ledger.untrackedAt = 0
     ledger.untrackedMs = undefined
     // The self-heal window describes THIS tree's scan cost; another root may be
@@ -1069,6 +1095,7 @@ export class SessionChanges {
       subdir: '',
       tracked: [],
       untracked: undefined,
+      untrackedTruncated: false,
       untrackedAt: 0,
       untrackedMs: undefined,
       scanMs: undefined,
@@ -1172,7 +1199,11 @@ export class SessionChanges {
     const entries = [...merged.values()].sort((left, right) => left.path.localeCompare(right.path))
     const cap = this.deps.maxFiles ?? 500
     const listed = entries.slice(0, cap)
-    const truncated = entries.length > cap
+    // The untracked list can be short for a reason of its own: its expansion phase
+    // is bounded (`UNTRACKED_EXPAND_DIRS`/cap/deadline). Reporting that as
+    // `truncated` keeps the panel honest — a bounded answer presented as complete
+    // would read as "the session created nothing else".
+    const truncated = entries.length > cap || ledger.untrackedTruncated
 
     if (!ledger.baselineTaken) {
       // First observation: everything dirty RIGHT NOW predates this ledger, so
@@ -1769,6 +1800,11 @@ export class SessionChanges {
    * runs twice at once, and only runs again after {@link untrackedCadence}. A
    * repository that cannot answer inside {@link untrackedBudget} is written off
    * for the session (`untrackedGivenUp`) rather than retried every turn.
+   *
+   * Two phases since the scan learned `--directory`: one fast walk that collapses
+   * untracked directories (`build/` instead of 3000 paths) and then a BOUNDED
+   * expansion of the collapsed entries, because the panel's contract is a list of
+   * FILES. A walk that already answered with files expands nothing at all.
    */
   private async kickUntracked(ledger: Ledger): Promise<void> {
     if (ledger.disposed || ledger.untrackedGivenUp || ledger.untrackedJob !== undefined) return
@@ -1778,14 +1814,23 @@ export class SessionChanges {
     // merge the previous tree's names into the new one.
     const root = ledger.root
     ledger.untrackedAt = Date.now()
+    // One deadline for BOTH phases: the bound that matters is how long this scan
+    // holds an exec channel on the shared connection, not how long one command of
+    // it takes.
+    const deadline = ledger.untrackedAt + this.untrackedBudget()
     const job = (async () => {
       const started = Date.now()
-      const scan = await this.run(ledger.alias, untrackedCommand(root, this.excludedDirs()), this.untrackedBudget())
-      ledger.untrackedMs = Date.now() - started
+      const excluded = this.excludedDirs()
+      const scan = await this.run(ledger.alias, untrackedCommand(root, excluded), Math.max(1, deadline - Date.now()))
       if (ledger.disposed) return
       if (ledger.root !== root) return
       if (!scan.ok) {
+        ledger.untrackedMs = Date.now() - started
         ledger.untrackedGivenUp = true
+        // A walk that failed says nothing about HOW COMPLETE the previous one
+        // was: leaving the old verdict behind would keep the panel claiming a
+        // partial list it can no longer justify.
+        ledger.untrackedTruncated = false
         // Keep WHY: the panel can show it, and its absence would make a dead
         // capability look like "this session created no files".
         ledger.untrackedFailure = scan.reason
@@ -1793,7 +1838,14 @@ export class SessionChanges {
         return
       }
       ledger.untrackedFailure = undefined
-      ledger.untracked = parseUntrackedZ(scan.stdout)
+      const expanded = await this.expandUntracked(ledger, root, parseUntrackedZ(scan.stdout), excluded, deadline)
+      if (ledger.disposed) return
+      if (ledger.root !== root) return
+      // The cadence backs off on what the scan COSTS, and both phases are that
+      // cost — a fast walk followed by twenty expansions is not a 0.2s scan.
+      ledger.untrackedMs = Date.now() - started
+      ledger.untracked = expanded.entries
+      ledger.untrackedTruncated = expanded.truncated
       await this.absorbPreExisting(ledger)
       // A completed scan is worth one more publish: it is the only source of
       // "a file appeared" rows — and of the per-turn delta that must include
@@ -1803,6 +1855,75 @@ export class SessionChanges {
       .catch(error => this.warn(`untracked scan failed: ${messageOf(error)}`))
       .finally(() => { ledger.untrackedJob = undefined })
     ledger.untrackedJob = job
+  }
+
+  /**
+   * Turn the fast walk's collapsed directories back into files, within bounds.
+   *
+   * Bounded THREE ways, because every expansion is another `git ls-files` on the
+   * same shared connection and the scan runs in the background where nobody is
+   * watching:
+   *
+   *  - at most {@link UNTRACKED_EXPAND_DIRS} directories, sorted first so the
+   *    choice is deterministic (a rescan of an unchanged tree expands the same
+   *    ones, and the gate can pin exactly which);
+   *  - the same file cap the panel lists (`maxFiles`, 500 by default), so one
+   *    huge directory cannot push the list past what is displayable;
+   *  - the fast walk's own deadline: when it runs out the phase stops.
+   *
+   * Hitting any of them — or an expansion that fails — marks the result
+   * `truncated` instead of returning a short list silently. A failed expansion is
+   * NOT `untrackedGivenUp`: the fast walk answered, so new-file detection still
+   * works; only part of it is missing.
+   *
+   * @returns the file entries (walk files + expanded ones) and whether the list
+   *   is incomplete.
+   */
+  private async expandUntracked(
+    ledger: Ledger,
+    root: string,
+    walked: readonly StatusEntry[],
+    excludeDirs: readonly string[],
+    deadline: number,
+  ): Promise<{ entries: StatusEntry[]; truncated: boolean }> {
+    const entries = walked.filter(entry => !isUntrackedDirectoryPath(entry.path))
+    const dirs = walked
+      .filter(entry => isUntrackedDirectoryPath(entry.path))
+      .map(entry => entry.path.replace(/\/+$/, ''))
+      .filter(path => path !== '')
+      .sort()
+    // Nothing collapsed (no untracked directory at all): the walk's answer IS the
+    // answer, and this costs zero extra commands.
+    if (dirs.length === 0) return { entries, truncated: false }
+
+    // ONE command for every directory (see `untrackedExpandCommand`): a directory
+    // that only holds ignored or nothing at all then costs nothing, and cannot
+    // push a real directory out of the budget below.
+    const cap = this.deps.maxFiles ?? 500
+    let truncated = dirs.length > UNTRACKED_EXPAND_DIRS
+    const pending = dirs.slice(0, UNTRACKED_EXPAND_DIRS)
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) {
+      this.warn(`untracked expansion ran out of its budget before asking about ${pending.length} directories`)
+      return { entries, truncated: true }
+    }
+    const result = await this.run(ledger.alias, untrackedExpandCommand(root, pending, excludeDirs), remaining)
+    if (ledger.disposed || ledger.root !== root) return { entries, truncated: true }
+    if (!result.ok) {
+      this.warn(`expanding ${pending.length} untracked directories failed (${result.reason}); new files under them are not listed`)
+      return { entries, truncated: true }
+    }
+    const seen = new Set(entries.map(entry => entry.path))
+    for (const entry of parseUntrackedZ(result.stdout)) {
+      if (seen.has(entry.path)) continue
+      seen.add(entry.path)
+      entries.push(entry)
+      if (entries.length >= cap) {
+        truncated = true
+        break
+      }
+    }
+    return { entries, truncated }
   }
 
   /**
@@ -1948,19 +2069,24 @@ export class SessionChanges {
     return this.budget(this.deps.timeouts().gitMs, 5_000, 60_000)
   }
 
-  /** The untracked scan gets its own, more generous budget. */
   /**
-   * The untracked scan gets its own, much more generous budget.
+   * The untracked scan gets its own, more generous budget — one minute.
    *
-   * Three minutes is a deliberate choice for a monorepo: the walk is proportional
-   * to the whole checkout, not to the session, and the reference AOSP tree has
-   * been measured past a minute cold. Waiting is acceptable here because the
-   * scan runs in the background and the tracked changes are already on screen;
-   * giving up early is not, because the files a session creates with a shell
-   * command are visible ONLY through this scan.
+   * The walk is proportional to the whole checkout, not to the session, so it
+   * cannot use the ordinary git budget. It used to be three minutes; that ceiling
+   * was set before the scan learned `--directory`, when a monorepo's answer really
+   * could take that long. Now the fast walk collapses whole directories, so a
+   * minute is already several times the useful wait, and every second past it is
+   * spent holding an exec channel on the SHARED connection while the tree is
+   * still being walked for nothing. Past a minute the honest answer is "this host
+   * cannot enumerate new files quickly enough" — `untrackedFailure` says so and the
+   * panel offers a retry, which is the same contract as before, just cut shorter.
+   *
+   * The floor (10s) is untouched: a small repository must never be cut off by a
+   * tiny configured `gitMs`.
    */
   private untrackedBudget(): number {
-    return this.deps.untrackedBudgetMs ?? this.budget(this.deps.timeouts().gitMs, 10_000, 180_000)
+    return this.deps.untrackedBudgetMs ?? this.budget(this.deps.timeouts().gitMs, 10_000, 60_000)
   }
 
   /**

@@ -37,9 +37,15 @@ import { MiniSpinner } from './vsc/kit.tsx'
 /** Fallback cadence when the panel has no interval of its own. */
 export const POOL_POLL_MS = 5_000
 
-/** Rounds waiting for a channel on either budget of one host. */
+/**
+ * Rounds waiting for a channel on ANY budget of one host.
+ *
+ * All three budgets are queues the user can be stuck behind, so the badge, the
+ * summary and the "a queue sorts first" rank count them together; which budget
+ * is full is the per-line detail below the lanes.
+ */
 export function queuedOf(host: RemoteHostPoolStats): number {
-  return host.slots.queued + (host.sftpSlots?.queued ?? 0)
+  return host.slots.queued + (host.sftpSlots?.queued ?? 0) + (host.netSlots?.queued ?? 0)
 }
 
 /** Channels riding that host's four lanes (the header summary's "N connections"). */
@@ -150,6 +156,18 @@ function PoolHost(props: { t: (key: string) => string; host: RemoteHostPoolStats
             .replace('{active}', String(host.sftpSlots.active))
             .replace('{limit}', String(host.sftpSlots.limit))
             .replace('{queued}', String(host.sftpSlots.queued))}
+        </div>
+      )}
+      {/* Network verbs (git fetch/pull/push) hold a channel for the whole network
+          timeout, so they have their own small budget; the line only appears while
+          one is running, which is also when the shared budget is NOT the thing
+          holding them up. */}
+      {host.netSlots !== undefined && (
+        <div className="rvs-pool-slots">
+          {t('pool.netSlots')
+            .replace('{active}', String(host.netSlots.active))
+            .replace('{limit}', String(host.netSlots.limit))
+            .replace('{queued}', String(host.netSlots.queued))}
         </div>
       )}
     </div>

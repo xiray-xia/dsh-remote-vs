@@ -387,6 +387,14 @@ export interface RemoteHostPoolStats {
   slots: RemotePoolSlots
   /** Channel budget of the dedicated SFTP connection (absent while it is not used). */
   sftpSlots?: RemotePoolSlots
+  /**
+   * Channel budget of the NETWORK-verb lane (git fetch/pull/push/sync).
+   *
+   * These verbs can hold a channel for the whole network timeout (20 minutes by
+   * default), so they get their own small budget instead of eating the shared
+   * exec slots. Absent while no network verb is running and none is queued.
+   */
+  netSlots?: RemotePoolSlots
   /** Route the shared connection was opened through, when it is open. */
   egress?: EgressInfo
   /**

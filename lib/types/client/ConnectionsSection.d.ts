@@ -27,7 +27,13 @@ import { type ReactNode } from 'react';
 import type { RemoteHostPoolStats, RemoteHostSummary } from '../protocol.ts';
 /** Fallback cadence when the panel has no interval of its own. */
 export declare const POOL_POLL_MS = 5000;
-/** Rounds waiting for a channel on either budget of one host. */
+/**
+ * Rounds waiting for a channel on ANY budget of one host.
+ *
+ * All three budgets are queues the user can be stuck behind, so the badge, the
+ * summary and the "a queue sorts first" rank count them together; which budget
+ * is full is the per-line detail below the lanes.
+ */
 export declare function queuedOf(host: RemoteHostPoolStats): number;
 /** Channels riding that host's four lanes (the header summary's "N connections"). */
 export declare function channelsOf(host: RemoteHostPoolStats): number;

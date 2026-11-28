@@ -387,6 +387,12 @@ change?". Its data comes from the plugin's own change ledger (`/api/dsh-remote/c
 `workspaceChanges` — the latter cannot see a routed session at all (the probe measured 58 remote sessions
 with zero change events).
 
+- **How new files are found**: the untracked scan first runs a cheap `git ls-files --others --directory`
+  (an untracked directory is reported once instead of being walked file by file, which is what made this step
+  expensive on a monorepo), then expands only the reported directories **within bounds** (one batched command for all of them, so a directory holding nothing visible costs no round trip; at most 20 directories,
+  the same 500-row cap, one 60-second budget shared with the walk). Hitting any limit — or an expansion failing —
+  marks the list **incomplete** and says so in the panel instead of silently listing fewer files; with no
+  untracked directory it runs **no extra command at all**.
 - **The panel**: one row per file (file-type icon + relative path + `+a −b` on the right), aligned left and
   right with the composer card; click the header to collapse/expand, `⟳` forces an immediate rescan. With no
   changes it says "this session has not changed any file yet"; when it cannot compute, it states the

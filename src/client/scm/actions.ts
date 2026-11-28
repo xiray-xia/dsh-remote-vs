@@ -66,7 +66,7 @@ import {
   unstageCommand,
 } from '../../git-ops.ts'
 import { parseBlamePorcelain, parseFileHistory, type BlameLine, type FileHistoryCommit } from '../blame-model.ts'
-import { api, gitTimeoutMs, type RequestOptions } from '../api.ts'
+import { api, gitTimeoutMs, type ExecLane, type RequestOptions } from '../api.ts'
 import { isRequestAbort } from '../request-gate.ts'
 import { appendExecOutput, networkBudgetMs, networkCommands, type PushTarget } from '../exec-output.ts'
 import { timeoutSeconds } from '../../timeouts.ts'
@@ -125,6 +125,15 @@ function failureOf(result: RemoteExecResult, timeoutMs: number): GitOpError {
 export interface RunOptions {
   background?: boolean
   signal?: AbortSignal
+  /**
+   * This command is a NETWORK verb (`git fetch/pull/push/sync`): the host puts it
+   * on its own small channel budget instead of the shared exec one, because it can
+   * hold that channel for the whole 20-minute network timeout.
+   *
+   * Deliberately NOT part of {@link RequestOptions}: that bag drives the local
+   * request gate and the fetch, while this is a body field the host's pool reads.
+   */
+  network?: boolean
 }
 
 /** Map {@link RunOptions} onto the HTTP layer's {@link RequestOptions}. */
@@ -135,6 +144,11 @@ function requestOptionsOf(options: RunOptions): RequestOptions {
   }
 }
 
+/** The channel lane an option set asks for (see `RunOptions.network`). */
+function laneOf(options: RunOptions): ExecLane | undefined {
+  return options.network === true ? 'network' : undefined
+}
+
 /** Run one command, raising a readable error on a non-zero exit. */
 async function run(
   alias: string,
@@ -142,7 +156,7 @@ async function run(
   timeoutMs = normalTimeoutMs(),
   options: RunOptions = {},
 ): Promise<RemoteExecResult> {
-  const result = await api.exec(alias, command, timeoutMs, requestOptionsOf(options))
+  const result = await api.exec(alias, command, timeoutMs, requestOptionsOf(options), laneOf(options))
   if (result.success) return result
   throw failureOf(result, timeoutMs)
 }
@@ -155,7 +169,7 @@ async function tryRun(
   options: RunOptions = {},
 ): Promise<string> {
   try {
-    const result = await api.exec(alias, command, timeoutMs, requestOptionsOf(options))
+    const result = await api.exec(alias, command, timeoutMs, requestOptionsOf(options), laneOf(options))
     return result.success ? result.stdout : ''
   } catch (error) {
     // A cancelled command is not "no answer": swallowing it would let the
@@ -570,13 +584,20 @@ export async function lastCommitMessage(alias: string, root: string): Promise<st
   return (await tryRun(alias, headMessageCommand(root), 30_000)).trim()
 }
 
-/** fetch / pull / push / sync. */
+/**
+ * fetch / pull / push / sync.
+ *
+ * Every branch here is a NETWORK verb (`{ network: true }`): each one can hold a
+ * channel for `networkBudgetMs`, so it must spend the host's small network budget
+ * rather than one of the six exec slots the rest of the app polls on.
+ */
 export async function syncRepo(alias: string, root: string, kind: 'fetch' | 'pull' | 'push' | 'sync'): Promise<string> {
-  if (kind === 'fetch') return (await run(alias, fetchCommand(root), longTimeoutMs())).stdout
-  if (kind === 'pull') return (await run(alias, pullCommand(root), longTimeoutMs())).stdout
-  if (kind === 'push') return (await run(alias, pushCommand(root), longTimeoutMs())).stdout
-  const pulled = (await run(alias, pullCommand(root), longTimeoutMs())).stdout
-  const pushed = (await run(alias, pushCommand(root), longTimeoutMs())).stdout
+  const network = { network: true } as const
+  if (kind === 'fetch') return (await run(alias, fetchCommand(root), longTimeoutMs(), network)).stdout
+  if (kind === 'pull') return (await run(alias, pullCommand(root), longTimeoutMs(), network)).stdout
+  if (kind === 'push') return (await run(alias, pushCommand(root), longTimeoutMs(), network)).stdout
+  const pulled = (await run(alias, pullCommand(root), longTimeoutMs(), network)).stdout
+  const pushed = (await run(alias, pushCommand(root), longTimeoutMs(), network)).stdout
   return `${pulled}\n${pushed}`.trim()
 }
 
@@ -585,7 +606,9 @@ export async function syncRepo(alias: string, root: string, kind: 'fetch' | 'pul
  * `HEAD:refs/for/<branch>`). Same timeout budget as the other network verbs.
  */
 export async function pushWithRefspec(alias: string, root: string, remote: string, refspec: string): Promise<string> {
-  const out = await run(alias, pushRefspecCommand(root, remote, refspec), longTimeoutMs())
+  // A refspec push is the review-upload path (Gerrit): same network verb, same
+  // 20-minute budget, so it must not sit in an exec slot either.
+  const out = await run(alias, pushRefspecCommand(root, remote, refspec), longTimeoutMs(), { network: true })
   return `${out.stdout}\n${out.stderr}`.trim()
 }
 
@@ -613,6 +636,10 @@ export async function streamNetworkVerb(
   let result: RemoteExecResult | undefined
   for (const command of networkCommands(root, kind, push)) {
     result = await api.execStream(alias, command, timeoutMs, {
+      // A network verb for the HOST as well: its channel comes from the small
+      // network budget, so a push that hangs for its whole 20-minute budget
+      // cannot starve status refreshes / the monitor / the agent tools.
+      network: true,
       ...(handlers.signal === undefined ? {} : { signal: handlers.signal }),
       onData: (stream, text) => {
         output = appendExecOutput(output, text)
@@ -642,7 +669,11 @@ export async function branchOp(
     case 'delete': return (await run(alias, deleteBranchCommand(root, op.name, op.force), 60_000)).stdout
     case 'rename': return (await run(alias, renameBranchCommand(root, op.from, op.to), 60_000)).stdout
     case 'merge': return (await run(alias, mergeCommand(root, op.ref), longTimeoutMs())).stdout
-    case 'publish': return (await run(alias, publishBranchCommand(root, op.name, op.remote), longTimeoutMs())).stdout
+    // `publish` is `git push --set-upstream`: a network verb, so it spends the
+    // network budget instead of an exec slot (the other branch verbs are local).
+    case 'publish': {
+      return (await run(alias, publishBranchCommand(root, op.name, op.remote), longTimeoutMs(), { network: true })).stdout
+    }
     default: return ''
   }
 }

@@ -229,13 +229,24 @@ export function excludeDirNames(dirs: readonly string[] | undefined): string[] {
 /**
  * New files git is not tracking yet (the ones a session usually creates).
  *
+ * `--directory` is the load-bearing flag. Without it git descends into every
+ * untracked directory and prints one path per FILE: measured on the reference
+ * monorepo that is 11.25s warm, and on a cold AOSP checkout past a minute. With
+ * it, an untracked directory is reported ONCE as `dir/` (trailing slash) and git
+ * stops descending — a build tree or an un-ignored dependency tree costs one
+ * record instead of thousands of `stat`s. The scan still has to walk the tracked
+ * part of the tree, but the expensive half is exactly the part that is skipped.
+ *
+ * The semantic cost is that the answer now names directories; the caller expands
+ * the ones it still wants files for with {@link untrackedExpandCommand}, within
+ * bounds of its own (see `UNTRACKED_EXPAND_DIRS` in `recorder.ts`). A file that
+ * git reports directly is already the final answer.
+ *
  * The exclusions are pushed down as pathspecs (`:(exclude)out`) rather than
  * filtered after the fact, so those paths never cross the wire and never enter
  * the 500-row cap. Measured on a tree with 3000 build outputs + 300 sources:
  * 3300 records / 61.5 KB unfiltered versus 300 records / 6.8 KB with two
- * exclusions — the walk itself costs the same either way (git still descends
- * those directories), so the win is wire bytes, parse time and the read budget,
- * not scan latency.
+ * exclusions.
  *
  * @param root - remote absolute POSIX directory (the session cwd).
  * @param excludeDirs - directory names to leave out (see {@link excludeDirNames}).
@@ -244,7 +255,51 @@ export function excludeDirNames(dirs: readonly string[] | undefined): string[] {
 export function untrackedCommand(root: string, excludeDirs: readonly string[] = []): string {
   const excludes = excludeDirNames(excludeDirs).map(name => shq(`:(exclude)${name}`))
   const pathspec = ['--', '.', ...excludes].join(' ')
-  return [cdLine(root), `git ls-files --others --exclude-standard -z ${pathspec}`].join('\n')
+  return [cdLine(root), `git ls-files --others --exclude-standard -z --directory ${pathspec}`].join('\n')
+}
+
+/**
+ * Whether a `--directory` record names a collapsed DIRECTORY.
+ *
+ * git marks one with a trailing slash; a record without it is a file, which is
+ * already the final answer and must not be expanded again.
+ */
+export function isUntrackedDirectoryPath(path: string): boolean {
+  return path.endsWith('/')
+}
+
+/**
+ * List the files inside EVERY directory a {@link untrackedCommand} walk
+ * collapsed, in ONE command.
+ *
+ * Same walk, same exclusions, minus `--directory`: the caller gets file paths
+ * again. One command for all of them on purpose — git also collapses directories
+ * that hold nothing but IGNORED files (`build/` full of gitignored output) and
+ * empty ones, so a per-directory loop would spend a whole round trip (and one of
+ * the expansion slots) proving that such a directory has no visible file inside.
+ * Batched, an empty directory costs nothing and cannot push a real one out of
+ * the slot budget.
+ *
+ * Every directory comes from git's own output, but each still crosses a shell, so
+ * each goes through {@link shq} — a directory named `it's a 目录` is one quoted
+ * argument, never a second command or a flag.
+ *
+ * The trailing slash the fast walk adds is dropped: the pathspec names the
+ * directory either way, and a bare path keeps this builder from ever emitting
+ * `-- ''` (which would mean "the whole repository").
+ *
+ * @param root - remote absolute POSIX directory (the session cwd).
+ * @param dirs - collapsed directories from {@link untrackedCommand}, with or
+ *   without their trailing slashes.
+ * @param excludeDirs - the same exclusions the fast walk used (nested build
+ *   output inside a collapsed directory must stay out too).
+ */
+export function untrackedExpandCommand(root: string, dirs: readonly string[], excludeDirs: readonly string[] = []): string {
+  const targets = dirs.map(dir => dir.replace(/\/+$/, '')).filter(dir => dir !== '')
+  if (targets.length === 0) throw new Error('untracked expand needs at least one directory path')
+  const excludes = excludeDirNames(excludeDirs).map(name => shq(`:(exclude)${name}`))
+  const pathspec = [...targets.map(dir => shq(dir)), ...excludes].join(' ')
+  return [cdLine(root), `git ls-files --others --exclude-standard -z -- ${pathspec}`].join('\n')
 }
 
 /**

@@ -32,6 +32,18 @@
 import type { RemoteChangesDiff, RemoteChangesSummary, RemoteTimeouts } from '../protocol.ts';
 import type { RemotePool } from '../pool.ts';
 import type { RemoteWorlds } from '../p2/worlds.ts';
+/**
+ * How many collapsed directories one untracked scan will expand.
+ *
+ * The fast walk (`--directory`) answers in one command no matter how many
+ * untracked directories there are; expanding each one is another `git ls-files`
+ * on the SAME shared connection, so the count has to be bounded. Twenty is the
+ * budget that keeps a normal monorepo complete (a session creates a handful of
+ * directories) while a checkout full of un-ignored build output stops early and
+ * says so (`truncated`), instead of turning one background scan into hundreds of
+ * exec channels.
+ */
+export declare const UNTRACKED_EXPAND_DIRS = 20;
 /** The two facts a turn boundary needs from a Session, kept cordis-free. */
 export interface LedgerTarget {
     sessionId: string;
@@ -343,8 +355,36 @@ export declare class SessionChanges {
      * runs twice at once, and only runs again after {@link untrackedCadence}. A
      * repository that cannot answer inside {@link untrackedBudget} is written off
      * for the session (`untrackedGivenUp`) rather than retried every turn.
+     *
+     * Two phases since the scan learned `--directory`: one fast walk that collapses
+     * untracked directories (`build/` instead of 3000 paths) and then a BOUNDED
+     * expansion of the collapsed entries, because the panel's contract is a list of
+     * FILES. A walk that already answered with files expands nothing at all.
      */
     private kickUntracked;
+    /**
+     * Turn the fast walk's collapsed directories back into files, within bounds.
+     *
+     * Bounded THREE ways, because every expansion is another `git ls-files` on the
+     * same shared connection and the scan runs in the background where nobody is
+     * watching:
+     *
+     *  - at most {@link UNTRACKED_EXPAND_DIRS} directories, sorted first so the
+     *    choice is deterministic (a rescan of an unchanged tree expands the same
+     *    ones, and the gate can pin exactly which);
+     *  - the same file cap the panel lists (`maxFiles`, 500 by default), so one
+     *    huge directory cannot push the list past what is displayable;
+     *  - the fast walk's own deadline: when it runs out the phase stops.
+     *
+     * Hitting any of them — or an expansion that fails — marks the result
+     * `truncated` instead of returning a short list silently. A failed expansion is
+     * NOT `untrackedGivenUp`: the fast walk answered, so new-file detection still
+     * works; only part of it is missing.
+     *
+     * @returns the file entries (walk files + expanded ones) and whether the list
+     *   is incomplete.
+     */
+    private expandUntracked;
     /**
      * How long before the untracked scan may run again.
      *
@@ -386,16 +426,21 @@ export declare class SessionChanges {
     private reasonOf;
     /** One exec's budget: the git setting, clamped so a hung host cannot pile up work. */
     private execBudget;
-    /** The untracked scan gets its own, more generous budget. */
     /**
-     * The untracked scan gets its own, much more generous budget.
+     * The untracked scan gets its own, more generous budget — one minute.
      *
-     * Three minutes is a deliberate choice for a monorepo: the walk is proportional
-     * to the whole checkout, not to the session, and the reference AOSP tree has
-     * been measured past a minute cold. Waiting is acceptable here because the
-     * scan runs in the background and the tracked changes are already on screen;
-     * giving up early is not, because the files a session creates with a shell
-     * command are visible ONLY through this scan.
+     * The walk is proportional to the whole checkout, not to the session, so it
+     * cannot use the ordinary git budget. It used to be three minutes; that ceiling
+     * was set before the scan learned `--directory`, when a monorepo's answer really
+     * could take that long. Now the fast walk collapses whole directories, so a
+     * minute is already several times the useful wait, and every second past it is
+     * spent holding an exec channel on the SHARED connection while the tree is
+     * still being walked for nothing. Past a minute the honest answer is "this host
+     * cannot enumerate new files quickly enough" — `untrackedFailure` says so and the
+     * panel offers a retry, which is the same contract as before, just cut shorter.
+     *
+     * The floor (10s) is untouched: a small repository must never be cut off by a
+     * tiny configured `gitMs`.
      */
     private untrackedBudget;
     /**

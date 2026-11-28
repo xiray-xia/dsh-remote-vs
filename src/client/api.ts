@@ -502,6 +502,15 @@ function afterRemoteWrite<T>(value: T): T {
   return value
 }
 
+/**
+ * Which HOST channel budget a command spends (see `api.exec`).
+ *
+ * `network` is the small budget reserved for `git fetch/pull/push/sync`: those
+ * hold a channel for the whole network timeout, and on the shared exec budget one
+ * stuck push used to starve every status refresh, the monitor and the agent tools.
+ */
+export type ExecLane = 'exec' | 'network'
+
 export const api = {
   // -- hosts
   getHosts: () => call<{ hosts: RemoteHostSummary[] }>(REMOTE_API.hosts).then(r => r.hosts),
@@ -555,9 +564,25 @@ export const api = {
    * One remote command (`/exec`), foreground unless `opts.background` asks for
    * the git channel. Reads the SCM panel builds stay foreground; the
    * repository-wide walks pass `{ background: true }` (see `scm/actions.ts`).
+   *
+   * `lane` picks the HOST's channel budget, and it is a separate argument on
+   * purpose: `opts` is scheduling (request gate, abort) and never reaches the
+   * body, while this one is a body field the pool reads. `'network'` is for
+   * `git fetch/pull/push/sync` only — those can hold a channel for 20 minutes and
+   * must not spend the slots every other command waits on. Omitted means the
+   * shared exec budget, i.e. what all existing callers get.
    */
-  exec: (alias: string, command: string, timeoutMs?: number, opts?: RequestOptions) =>
-    post<RemoteExecResult>(REMOTE_API.exec, timeoutMs === undefined ? { alias, command } : { alias, command, timeoutMs }, opts)
+  exec: (alias: string, command: string, timeoutMs?: number, opts?: RequestOptions, lane?: ExecLane) =>
+    post<RemoteExecResult>(
+      REMOTE_API.exec,
+      {
+        alias,
+        command,
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        ...(lane === 'network' ? { network: true } : {}),
+      },
+      opts,
+    )
       .then((result) => {
         // A worktree-changing git verb (discard / checkout / stash apply …) runs
         // through here rather than `fileOp`, so it is the one place an index
@@ -572,12 +597,21 @@ export const api = {
    * command runs, and the promise settles on the `exit` frame. An aborted
    * `signal` cancels the remote process group on the host side (the route acts
    * on the closed response), so a cancel button can actually stop a push.
+   *
+   * `network: true` marks the command as a NETWORK verb for the host's budget
+   * (`git fetch/pull/push/sync`), exactly like `api.exec`'s fifth argument: it is
+   * a body field, kept in this handlers bag because that bag IS the options
+   * object this call already has (a fifth positional would read as `timeoutMs`).
    */
   execStream: async (
     alias: string,
     command: string,
     timeoutMs: number,
-    handlers: { onData?: (stream: 'out' | 'err', text: string) => void; signal?: AbortSignal },
+    handlers: {
+      onData?: (stream: 'out' | 'err', text: string) => void
+      signal?: AbortSignal
+      network?: boolean
+    },
   ): Promise<RemoteExecResult> => {
     // A USER-initiated verb (fetch/pull/push, its own live panel), so it is
     // foreground — but only the RESPONSE ESTABLISHMENT is claimed: the SSE body
@@ -587,7 +621,12 @@ export const api = {
     const response = await requestGate.runForeground(() => fetch(REMOTE_API.execStream, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ alias, command, timeoutMs }),
+      body: JSON.stringify({
+        alias,
+        command,
+        timeoutMs,
+        ...(handlers.network === true ? { network: true } : {}),
+      }),
       ...(handlers.signal === undefined ? {} : { signal: handlers.signal }),
     }))
     if (!response.ok || response.body === null) {

@@ -34,6 +34,15 @@ export declare function joinRemote(dir: string, rel: string): string;
 export interface RunOptions {
     background?: boolean;
     signal?: AbortSignal;
+    /**
+     * This command is a NETWORK verb (`git fetch/pull/push/sync`): the host puts it
+     * on its own small channel budget instead of the shared exec one, because it can
+     * hold that channel for the whole 20-minute network timeout.
+     *
+     * Deliberately NOT part of {@link RequestOptions}: that bag drives the local
+     * request gate and the fetch, while this is a body field the host's pool reads.
+     */
+    network?: boolean;
 }
 /** The repository that encloses a workspace directory (undefined when none). */
 export declare function resolveRepoRoot(alias: string, workspaceRoot: string): Promise<string | undefined>;
@@ -202,7 +211,13 @@ export declare function applyHunk(alias: string, root: string, patch: string, mo
 export declare function commitAll(alias: string, root: string, message: string, amend?: boolean): Promise<string>;
 /** Last commit message (drives the amend flow). */
 export declare function lastCommitMessage(alias: string, root: string): Promise<string>;
-/** fetch / pull / push / sync. */
+/**
+ * fetch / pull / push / sync.
+ *
+ * Every branch here is a NETWORK verb (`{ network: true }`): each one can hold a
+ * channel for `networkBudgetMs`, so it must spend the host's small network budget
+ * rather than one of the six exec slots the rest of the app polls on.
+ */
 export declare function syncRepo(alias: string, root: string, kind: 'fetch' | 'pull' | 'push' | 'sync'): Promise<string>;
 /**
  * Push to an explicit remote with an explicit refspec (Gerrit review flow:
