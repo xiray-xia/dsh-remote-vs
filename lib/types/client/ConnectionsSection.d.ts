@@ -32,7 +32,12 @@ export declare function queuedOf(host: RemoteHostPoolStats): number;
 /** Channels riding that host's four lanes (the header summary's "N connections"). */
 export declare function channelsOf(host: RemoteHostPoolStats): number;
 /**
- * Host order: a queue first, then alias.
+ * Host order: the CURRENT host first, then a queue, then alias.
+ *
+ * The current host is the one the workspace is bound to, so its numbers are the
+ * answer to "why is what I am doing slow" — it belongs at the top even when it
+ * has nothing queued. Everything below keeps the rules this list was built on:
+ * a queued host outranks an idle one, and the rest is alias order.
  *
  * The host with work waiting behind a full budget is the one the user is
  * looking for, so "has a queue" is the only promotion. The rank is a BOOLEAN on
@@ -43,11 +48,13 @@ export declare function channelsOf(host: RemoteHostPoolStats): number;
  * summary. Aliases compare by code unit, not `localeCompare`: the order must
  * not depend on the browser's locale.
  */
-export declare function sortPoolHosts(hosts: readonly RemoteHostPoolStats[]): RemoteHostPoolStats[];
+export declare function sortPoolHosts(hosts: readonly RemoteHostPoolStats[], currentAlias?: string): RemoteHostPoolStats[];
 export declare function ConnectionsSection(props: {
     t: (key: string) => string;
     hosts: RemoteHostSummary[];
     visible: boolean;
     paused: boolean;
     intervalMs: number;
+    /** Alias of the host this workspace is bound to (sorted first). */
+    currentAlias?: string;
 }): ReactNode;

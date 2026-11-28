@@ -49,7 +49,12 @@ export function channelsOf(host: RemoteHostPoolStats): number {
 }
 
 /**
- * Host order: a queue first, then alias.
+ * Host order: the CURRENT host first, then a queue, then alias.
+ *
+ * The current host is the one the workspace is bound to, so its numbers are the
+ * answer to "why is what I am doing slow" — it belongs at the top even when it
+ * has nothing queued. Everything below keeps the rules this list was built on:
+ * a queued host outranks an idle one, and the rest is alias order.
  *
  * The host with work waiting behind a full budget is the one the user is
  * looking for, so "has a queue" is the only promotion. The rank is a BOOLEAN on
@@ -60,8 +65,15 @@ export function channelsOf(host: RemoteHostPoolStats): number {
  * summary. Aliases compare by code unit, not `localeCompare`: the order must
  * not depend on the browser's locale.
  */
-export function sortPoolHosts(hosts: readonly RemoteHostPoolStats[]): RemoteHostPoolStats[] {
+export function sortPoolHosts(
+  hosts: readonly RemoteHostPoolStats[],
+  currentAlias = '',
+): RemoteHostPoolStats[] {
   return [...hosts].sort((left, right) => {
+    // `currentAlias` is '' when no workspace is bound: nothing matches, so no
+    // host is promoted by identity (an alias is never the empty string).
+    const current = Number(right.alias === currentAlias) - Number(left.alias === currentAlias)
+    if (current !== 0) return current
     const rank = Number(queuedOf(right) > 0) - Number(queuedOf(left) > 0)
     if (rank !== 0) return rank
     return left.alias < right.alias ? -1 : left.alias > right.alias ? 1 : 0
@@ -150,6 +162,8 @@ export function ConnectionsSection(props: {
   visible: boolean
   paused: boolean
   intervalMs: number
+  /** Alias of the host this workspace is bound to (sorted first). */
+  currentAlias?: string
 }): ReactNode {
   const t = props.t
   const [expanded, setExpanded] = useState(false)
@@ -212,7 +226,11 @@ export function ConnectionsSection(props: {
     return () => document.removeEventListener('visibilitychange', onVisible)
   }, [expanded, props.visible, props.paused, unsupported, load])
 
-  const hosts = useMemo(() => sortPoolHosts(result?.hosts ?? []), [result])
+  const currentAlias = props.currentAlias ?? ''
+  const hosts = useMemo(
+    () => sortPoolHosts(result?.hosts ?? [], currentAlias),
+    [result, currentAlias],
+  )
   const summary = useMemo(() => {
     if (result === undefined) return undefined
     return {

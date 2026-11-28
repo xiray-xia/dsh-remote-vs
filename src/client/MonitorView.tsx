@@ -653,6 +653,7 @@ export function MonitorView(props: {
           visible={props.visible}
           paused={paused}
           intervalMs={intervalMs}
+          currentAlias={currentAlias}
         />
       </div>
     </div>
