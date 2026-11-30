@@ -105,10 +105,10 @@ export declare class RemotePool {
      * The third instance of the same argument. Browse/read/write/upload/download
      * used to ride the shared connection, which meant a `git status` burst or a
      * long exec could sit in front of a directory refresh (SSH offers no
-     * per-channel priority), AND that the six-channel budget of the shared link
-     * was shared with file I/O: six in-flight git/search commands and the explorer
-     * could not open a channel at all. A file operation is exactly the traffic a
-     * user is watching (a folder must open, a save must land), so it gets its own
+     * per-channel priority), AND that the shared link's channel budget was shared
+     * with file I/O: a few in-flight git/search commands and the explorer could not
+     * open a channel at all. A file operation is exactly the traffic a user is
+     * watching (a folder must open, a save must land), so it gets its own
      * connection and its own channel budget (`sftpSlots`).
      *
      * Cost: one extra handshake per alias that touches files, plus one held TCP
