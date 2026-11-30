@@ -382,6 +382,16 @@ export interface RemoteHostPoolStats {
     forward: RemotePoolLane
     /** File operations: browse, read, write, upload, download (their own connection). */
     sftp: RemotePoolLane
+    /**
+     * The SSH helper (p2 transport: the file/Git fast path).
+     *
+     * Optional because the helper dials from `p2/worlds.ts`, not from the pool: a
+     * Host that cannot report it (or has no helper deployed) omits the key rather
+     * than claiming "closed". When present, `channels` is the helper's own session
+     * and `held` counts the RPC calls in flight — a helper that is saturated shows
+     * up here instead of looking like an idle connection.
+     */
+    helper?: RemotePoolLane
   }
   /** Channel budget of the shared connection (exec sessions, plus SFTP that fell back). */
   slots: RemotePoolSlots

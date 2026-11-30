@@ -431,6 +431,23 @@ export interface ShellOptions {
   rows?: number
 }
 
+/**
+ * The transport one configured route hands to an ssh2 dial (see `openRoutedSocket`).
+ *
+ * `sock` is absent for a direct route, where ssh2 dials the target itself. When it
+ * IS present ssh2 must be given `{ sock }` and NOT `host`/`port`: supplying both
+ * lets ssh2 choose between "dial this host myself" and "ride the tunnel", and the
+ * choice is an implementation detail, not a feature.
+ *
+ * `release` is idempotent and is the OWNER's to call — a proxy socket has to be
+ * destroyed and a jump-host tunnel has to close its channel and give the jump
+ * host's hold back, or the next dial finds a pinned connection.
+ */
+export interface RoutedDial {
+  sock?: Duplex
+  release: () => void
+}
+
 export interface SftpOptions {
   /**
    * Wall-clock cap for the callback body. `0` disables it for an operation that
@@ -2256,36 +2273,32 @@ export class RemotePool {
   }
 
   /**
-   * Open one SSH connection, through whatever route the store resolves.
+   * Open the transport `alias`'s configured route requires, WITHOUT dialing SSH.
    *
-   * Three routes, and only the first is the pre-proxy code path:
-   * - `direct`: unchanged (`host` / `port` in the connect config);
-   * - `proxy`: the proxy module builds the tunnel and ssh2 rides the returned
-   *   socket (`sock`), so `host`/`port` are deliberately omitted (ssh2 ignores
-   *   them when `sock` is present);
-   * - `jump`: the tunnel is a `direct-tcpip` channel on the JUMP host's pooled
-   *   connection, held for as long as the client lives. Its close/error handlers
-   *   close that channel and give the hold back — a leak here would pin the jump
-   *   host's connection forever.
+   * This is the part of {@link dial} that turns a `ResolvedProxy` decision into a
+   * socket: nothing for a direct route, a tunnel socket for a proxy, and a
+   * `direct-tcpip` channel riding the jump host's pooled connection for a jump.
+   * Extracted so a SECOND ssh2 dialer — p2's helper transport, which owns its own
+   * `Client` — takes exactly the same route instead of a bare direct connection
+   * (otherwise a host reachable only through a proxy or jump host answers exec and
+   * SFTP but fails every file/Git fast path).
    *
-   * Every failure is a DIAL failure, so it keeps the existing `markError`
-   * semantics; only the message is layered, so the user can tell which hop broke:
-   * `proxy auth failed: …`, `proxy refused: …`, `jump host "x" failed: …`.
+   * `route` may be passed in when the caller has already resolved it and needs the
+   * decision for its own purposes (`dial` reports the egress it settled on): the
+   * default resolves it from the store.
    *
-   * `report` receives the route this dial ACTUALLY settled on, once and only on
-   * success — a caller that asked "did this go through the jump host?" must not
-   * be answered from a configuration that may have changed since. It is a
-   * callback rather than a wider return type so the seam keeps returning the
-   * `Client` the existing callers (and gates) hand around.
+   * The returned `release` is IDEMPOTENT and belongs to the caller: it tears down
+   * the tunnel (destroys the proxy socket / closes the channel and gives the jump
+   * host's hold back). It must be called exactly once by whoever owns the socket —
+   * on failure, on close, and on dispose. A direct route has nothing to release,
+   * so it gets a no-op.
    */
-  private async dial(alias: string, report?: (egress: EgressInfo) => void): Promise<Client> {
+  private async openRoute(alias: string, route: ResolvedProxy = this.store.resolveProxy(alias)): Promise<RoutedDial> {
     const host: RemoteHostEntry = this.store.require(alias)
     /** The socket ssh2 will ride, when a proxy/jump built one. */
     let sock: Duplex | undefined
     /** Runs once: tears the tunnel down (close the channel, release the jump). */
     let releaseTunnel: (() => void) | undefined
-    const route = this.store.resolveProxy(alias)
-    const egress = egressOf(route, host)
     if (route.kind === 'proxy') {
       try {
         sock = await openProxySocket(route.proxy, host.host, host.port)
@@ -2333,6 +2346,65 @@ export class RemotePool {
       // A channel is a duplex stream: ssh2 never learns it is not a raw socket.
       sock = channel as unknown as Duplex
     }
+    return {
+      ...(sock === undefined ? {} : { sock }),
+      // A direct route has nothing to tear down; every other one does.
+      release: releaseTunnel ?? (() => {}),
+    }
+  }
+
+  /**
+   * The routed transport for `alias`, for a caller that dials its OWN ssh2 client.
+   *
+   * Same decision, same error layering (`proxy auth failed: …`, `jump host "x"
+   * failed: …`), same socket as a pooled connection would ride — p2's helper
+   * transport uses this so "reachable only through the jump host" stops meaning
+   * "exec works, files do not".
+   *
+   * **The caller owns the result**: when `sock` is set, ssh2 must be given `{ sock }`
+   * and NOT `host`/`port` (both together let ssh2 choose between dialing the target
+   * itself and riding the tunnel). `release` must be called exactly once — on
+   * failure, on the connection's close, and on dispose — or the jump host's hold
+   * leaks and the proxy socket stays open.
+   */
+  async openRoutedSocket(alias: string): Promise<RoutedDial> {
+    return this.openRoute(alias)
+  }
+
+  /**
+   * Open one SSH connection, through whatever route the store resolves.
+   *
+   * Three routes, and only the first is the pre-proxy code path:
+   * - `direct`: unchanged (`host` / `port` in the connect config);
+   * - `proxy`: the proxy module builds the tunnel and ssh2 rides the returned
+   *   socket (`sock`), so `host`/`port` are deliberately omitted (ssh2 ignores
+   *   them when `sock` is present);
+   * - `jump`: the tunnel is a `direct-tcpip` channel on the JUMP host's pooled
+   *   connection, held for as long as the client lives. Its close/error handlers
+   *   close that channel and give the hold back — a leak here would pin the jump
+   *   host's connection forever.
+   *
+   * Every failure is a DIAL failure, so it keeps the existing `markError`
+   * semantics; only the message is layered, so the user can tell which hop broke:
+   * `proxy auth failed: …`, `proxy refused: …`, `jump host "x" failed: …`.
+   *
+   * `report` receives the route this dial ACTUALLY settled on, once and only on
+   * success — a caller that asked "did this go through the jump host?" must not
+   * be answered from a configuration that may have changed since. It is a
+   * callback rather than a wider return type so the seam keeps returning the
+   * `Client` the existing callers (and gates) hand around.
+   */
+  private async dial(alias: string, report?: (egress: EgressInfo) => void): Promise<Client> {
+    const host: RemoteHostEntry = this.store.require(alias)
+    const route = this.store.resolveProxy(alias)
+    const egress = egressOf(route, host)
+    /**
+     * The transport this connection rides. Resolved with the SAME route the egress
+     * was computed from, so the reported hop and the socket can never disagree —
+     * and `openRoute` builds it exactly the way this method used to inline
+     * (proxy tunnel socket / jump-host `direct-tcpip` channel / nothing at all).
+     */
+    const routed = await this.openRoute(alias, route)
     return new Promise<Client>((resolve, reject) => {
       const conn = this.makeClient()
       let settled = false
@@ -2346,7 +2418,7 @@ export class RemotePool {
         } catch {
           // Ignore.
         }
-        releaseTunnel?.()
+        routed.release()
         reject(explainAuthError(host, error))
       }
       conn.on('ready', () => {
@@ -2367,10 +2439,8 @@ export class RemotePool {
       conn.on('close', () => fail(new Error('connection closed during SSH handshake')))
       // The tunnel belongs to the connection: however the client ends, the channel
       // and the jump host's hold go with it (idempotent; `fail` may have run).
-      if (releaseTunnel !== undefined) {
-        conn.once('close', () => releaseTunnel?.())
-        conn.once('error', () => releaseTunnel?.())
-      }
+      conn.once('close', () => routed.release())
+      conn.once('error', () => routed.release())
       // Last resort: the library reports nothing at all (neither ready, nor
       // error, nor close). `readyTimeout` cannot cover it because ssh2 clears
       // that timer as soon as the socket closes without emitting an error.
@@ -2412,7 +2482,9 @@ export class RemotePool {
         return true
       }
       try {
-        const transport = sock === undefined ? { host: host.host, port: host.port } : { sock }
+        const transport = routed.sock === undefined
+          ? { host: host.host, port: host.port }
+          : { sock: routed.sock }
         if (host.auth.kind === 'key') {
           const keyPath = host.auth.keyPath as string
           conn.connect({

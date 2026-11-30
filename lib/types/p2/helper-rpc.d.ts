@@ -1,5 +1,13 @@
+/**
+ * Helper RPC over an ssh2 exec channel: the Windows-native transport for the
+ * official helper wire protocol. Speaks stdio RPC (SshRpcPeer + official
+ * schemas) to the deployed `dsh-ssh-helper` binary — no OpenSSH CLI, no POSIX
+ * gates. One connection per host alias; heartbeats keep the helper lease alive.
+ */
+import { Client } from 'ssh2';
 import { z } from 'zod';
 import type { RemoteHostEntry } from '../protocol.ts';
+import type { RoutedDial } from '../pool.ts';
 export interface RpcDialOpts {
     entry: RemoteHostEntry;
     /** Absolute remote path of the helper executable. */
@@ -9,6 +17,26 @@ export interface RpcDialOpts {
     /** Remote default workspace for the hello handshake. */
     workspace: string;
     leaseMs?: number;
+    /**
+     * The HOST's routed transport for this alias (proxy tunnel / jump-host channel),
+     * optional so a caller without a pool still dials directly.
+     *
+     * Without it this transport is a BARE direct connection: a host reachable only
+     * through a proxy or jump host would answer exec/SFTP (the pool honours the
+     * route) and fail every file/Git fast path — the "some features work, some do
+     * not" report. The pool supplies it via `openRoutedSocket`; the returned
+     * `release` is called here (once) on failure, close, reconnect and dispose.
+     */
+    openSocket?: () => Promise<RoutedDial>;
+    /**
+     * The ssh2 client factory.
+     *
+     * A seam, not a preference — the same one `RemotePool.makeClient` has: the only
+     * way a self-check can observe what this transport hands ssh2 (`{sock}` with no
+     * `host`/`port` for a routed dial, the reverse for a direct one) without a real
+     * server. Production never overrides it.
+     */
+    makeClient?: () => Client;
 }
 export interface RpcHello {
     protocol: number;
@@ -63,6 +91,17 @@ export declare class RpcConnection {
      * grow host memory.
      */
     private stderrTail;
+    /**
+     * Teardown of the ROUTED transport this attempt rides (proxy socket / jump-host
+     * tunnel), or undefined for a direct dial.
+     *
+     * It lives on the instance because the release has to outlive the handshake: the
+     * tunnel must stay open exactly as long as the SSH connection rides it, so the
+     * call belongs in `teardownTransport` (dispose, reconnect, failed open) rather
+     * than in the dial promise. The pool's release is idempotent, so calling it from
+     * a failure path AND from the teardown is safe.
+     */
+    private releaseRoute;
     /** Per-connection in-flight cap; see MAX_IN_FLIGHT. */
     private readonly gate;
     constructor(opts: RpcDialOpts);
@@ -70,6 +109,15 @@ export declare class RpcConnection {
     get alive(): boolean;
     /** Whatever the helper last wrote to stderr — empty when it said nothing. */
     get diagnostics(): string;
+    /**
+     * How many helper calls are in flight right now.
+     *
+     * Read-only diagnostics for the monitor: the helper caps itself at its own
+     * gate, so a saturated helper shows up as a number here instead of looking
+     * like an idle connection. It is NOT a queue — a call waits inside the gate
+     * before it counts, so this number never exceeds the gate's ceiling.
+     */
+    get inFlight(): number;
     get ready(): Promise<RpcHello>;
     /** Send one helper operation (mirrors SshConnection.request for fs-ssh). */
     request<T>(method: string, params: unknown, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T>;

@@ -1,3 +1,4 @@
+import type { Duplex } from 'node:stream';
 import { type ClientChannel, type SFTPWrapper } from 'ssh2';
 import type { RemoteStore } from './store.ts';
 import { DeadlineError } from './timeouts.ts';
@@ -48,6 +49,22 @@ export interface ExecOptions {
 export interface ShellOptions {
     cols?: number;
     rows?: number;
+}
+/**
+ * The transport one configured route hands to an ssh2 dial (see `openRoutedSocket`).
+ *
+ * `sock` is absent for a direct route, where ssh2 dials the target itself. When it
+ * IS present ssh2 must be given `{ sock }` and NOT `host`/`port`: supplying both
+ * lets ssh2 choose between "dial this host myself" and "ride the tunnel", and the
+ * choice is an implementation detail, not a feature.
+ *
+ * `release` is idempotent and is the OWNER's to call — a proxy socket has to be
+ * destroyed and a jump-host tunnel has to close its channel and give the jump
+ * host's hold back, or the next dial finds a pinned connection.
+ */
+export interface RoutedDial {
+    sock?: Duplex;
+    release: () => void;
 }
 export interface SftpOptions {
     /**
@@ -573,6 +590,43 @@ export declare class RemotePool {
      * overrides it.
      */
     private makeClient;
+    /**
+     * Open the transport `alias`'s configured route requires, WITHOUT dialing SSH.
+     *
+     * This is the part of {@link dial} that turns a `ResolvedProxy` decision into a
+     * socket: nothing for a direct route, a tunnel socket for a proxy, and a
+     * `direct-tcpip` channel riding the jump host's pooled connection for a jump.
+     * Extracted so a SECOND ssh2 dialer — p2's helper transport, which owns its own
+     * `Client` — takes exactly the same route instead of a bare direct connection
+     * (otherwise a host reachable only through a proxy or jump host answers exec and
+     * SFTP but fails every file/Git fast path).
+     *
+     * `route` may be passed in when the caller has already resolved it and needs the
+     * decision for its own purposes (`dial` reports the egress it settled on): the
+     * default resolves it from the store.
+     *
+     * The returned `release` is IDEMPOTENT and belongs to the caller: it tears down
+     * the tunnel (destroys the proxy socket / closes the channel and gives the jump
+     * host's hold back). It must be called exactly once by whoever owns the socket —
+     * on failure, on close, and on dispose. A direct route has nothing to release,
+     * so it gets a no-op.
+     */
+    private openRoute;
+    /**
+     * The routed transport for `alias`, for a caller that dials its OWN ssh2 client.
+     *
+     * Same decision, same error layering (`proxy auth failed: …`, `jump host "x"
+     * failed: …`), same socket as a pooled connection would ride — p2's helper
+     * transport uses this so "reachable only through the jump host" stops meaning
+     * "exec works, files do not".
+     *
+     * **The caller owns the result**: when `sock` is set, ssh2 must be given `{ sock }`
+     * and NOT `host`/`port` (both together let ssh2 choose between dialing the target
+     * itself and riding the tunnel). `release` must be called exactly once — on
+     * failure, on the connection's close, and on dispose — or the jump host's hold
+     * leaks and the proxy socket stays open.
+     */
+    openRoutedSocket(alias: string): Promise<RoutedDial>;
     /**
      * Open one SSH connection, through whatever route the store resolves.
      *

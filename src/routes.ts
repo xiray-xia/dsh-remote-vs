@@ -656,7 +656,7 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
     {
       kind: 'exact',
       path: REMOTE_API.connections,
-      handler: (req, res) => {
+      handler: async (req, res) => {
         if (!isLoopbackRequest(req)) {
           writeJson(res, 403, { error: 'forbidden: loopback-only' })
           return
@@ -666,7 +666,18 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           return
         }
         try {
-          writeJson(res, 200, { hosts: pool.stats() })
+          const hosts = pool.stats()
+          // The helper owns the fifth lane but dials outside the pool, so its
+          // record is merged in here. A host without one keeps the key absent —
+          // "cannot say" must not read as "closed". `helperLane` never dials
+          // (see its docstring), so a monitor poll cannot bring a helper up.
+          await Promise.all(hosts.map(async host => {
+            // One host whose record misbehaves must not cost the whole page its
+            // data: the diagnostic value of the other hosts is the point.
+            const lane = await worlds.helperLane(host.alias).catch(() => undefined)
+            if (lane !== undefined) host.connections.helper = lane
+          }))
+          writeJson(res, 200, { hosts })
         } catch (error) {
           writeRouteError(res, error)
         }

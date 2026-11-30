@@ -82,6 +82,17 @@ const DIAL_IMMEDIATE_RETRIES = 2
 
 export class RemoteWorlds {
   private readonly rpcs = new Map<string, Promise<RpcConnection>>()
+  /**
+   * Aliases whose helper connection is still being dialed.
+   *
+   * `rpcs` holds the PROMISE, so a caller that awaits it waits for the whole
+   * dial (up to `CONNECT_READY_TIMEOUT_MS`, 45 s through a proxy or a jump host).
+   * The monitor polls `helperLane` every few seconds and must never inherit that
+   * wait — the route is read-only and would report the previous sample for the
+   * whole dial, or hold the client's single-flight guard. A name in this set is
+   * therefore "cannot say yet", which the client already renders as no row.
+   */
+  private readonly dialingRpc = new Map<string, Promise<RpcConnection>>()
   private readonly fsViews = new Map<string, Promise<FsView>>()
   private readonly fsReady = new Map<string, FsView>()
   private readonly procs = new Map<string, SshProcRuntime>()
@@ -471,6 +482,30 @@ export class RemoteWorlds {
     }
   }
 
+  /**
+   * The helper connection of one alias, for the monitor's fifth lane.
+   *
+   * The helper dials its OWN SSH connection (see `RpcConnection`), so the pool
+   * cannot report it — this is the only place that knows. Read-only by
+   * contract: it awaits a record that already exists and never starts a dial, a
+   * deploy or a reconnect, because the monitor polls this every few seconds and
+   * a diagnostic must not be able to bring a helper up (or keep a dead one
+   * alive). `undefined` means "cannot say": no record, a record still dialing, or
+   * a record the router is about to replace — the client then omits the row
+   * rather than claiming the helper is closed.
+   */
+  async helperLane(alias: string): Promise<{ open: boolean; channels: number; held: number } | undefined> {
+    // A record that is still dialing is not an answer: awaiting it would make the
+    // monitor wait out the handshake (45 s worst case) for a read-only poll.
+    if (this.dialingRpc.has(alias)) return undefined
+    const pending = this.rpcs.get(alias)
+    if (pending === undefined) return undefined
+    const conn = await pending.catch(() => undefined)
+    if (conn === undefined || !conn.alive) return undefined
+    // One channel is the whole helper transport (exec + JSON-RPC frames).
+    return { open: true, channels: 1, held: conn.inFlight }
+  }
+
   /** Drop one host's RPC + fs view + proc runtime (call after host update/delete). */
   async dropHost(alias: string): Promise<void> {
     this.fsReady.delete(alias)
@@ -635,11 +670,18 @@ export class RemoteWorlds {
     if (pending === undefined) {
       pending = this.createRpc(alias)
       this.rpcs.set(alias, pending)
+      this.dialingRpc.set(alias, pending)
       void pending.then(
         () => {
+          // Identity guard: a host edit (`dropHost`) can start a SECOND dial while
+          // this one settles, and an unconditional delete would clear the new
+          // dial's mark — `helperLane` would then wait out that dial and the
+          // monitor would freeze for it, the exact thing this set prevents.
+          if (this.dialingRpc.get(alias) === pending) this.dialingRpc.delete(alias)
           this.dialFailures.delete(alias)
         },
         (error: unknown) => {
+          if (this.dialingRpc.get(alias) === pending) this.dialingRpc.delete(alias)
           if (this.rpcs.get(alias) === pending) this.rpcs.delete(alias)
           this.noteDialFailure(alias, error)
         },
@@ -803,6 +845,12 @@ export class RemoteWorlds {
       helperHash: helper.sha256,
       workspace: home,
       leaseMs: 60000,
+      // The helper dials its OWN ssh2 client, so it must be handed the route the
+      // pool would take (proxy tunnel / jump-host channel): without it a host
+      // reachable only through a hop answers exec and SFTP but fails every
+      // file/Git path that rides the helper. The pool owns the decision and the
+      // error layering; this transport releases the transport when it tears down.
+      openSocket: () => this.deps.pool.openRoutedSocket(alias),
     })
     try {
       await conn.ready

@@ -48,10 +48,18 @@ export function queuedOf(host: RemoteHostPoolStats): number {
   return host.slots.queued + (host.sftpSlots?.queued ?? 0) + (host.netSlots?.queued ?? 0) + (host.gitSlots?.queued ?? 0)
 }
 
-/** Channels riding that host's four lanes (the header summary's "N connections"). */
+/**
+ * Channels riding that host's lanes (the header summary's "N connections").
+ *
+ * The helper counts too: it is its own SSH connection with one channel, and a
+ * summary that said "0 connections" while a helper session was up would be the
+ * one number on the page that lies. Its lane is absent when the Host cannot
+ * report it, and then it contributes nothing.
+ */
 export function channelsOf(host: RemoteHostPoolStats): number {
   const lanes = host.connections
   return lanes.shared.channels + lanes.pty.channels + lanes.forward.channels + lanes.sftp.channels
+    + (lanes.helper?.channels ?? 0)
 }
 
 /**
@@ -87,11 +95,12 @@ export function sortPoolHosts(
 }
 
 /**
- * One of the four connection kinds: its name, dialled-or-not, and how many
- * channels ride it. `egress` is passed for the shared lane only — it is the
- * route that connection took, already worded by `connection.ts` — and
- * `fallback` for the file-transfer lane, which says the files are riding the
- * shared connection instead of their own.
+ * One connection kind: its name, dialled-or-not, and how many channels ride it.
+ * `egress` is passed for the shared lane only — it is the route that connection
+ * took, already worded by `connection.ts` — `fallback` for the file-transfer
+ * lane, which says the files are riding the shared connection instead of their
+ * own, and `inFlight` for the helper lane, whose `held` counts RPC calls inside
+ * the connection rather than a queue (so it is a clause, not a budget line).
  */
 function PoolLane(props: {
   t: (key: string) => string
@@ -99,6 +108,7 @@ function PoolLane(props: {
   lane: RemotePoolLane
   egress?: string | undefined
   fallback?: string | undefined
+  inFlight?: string | undefined
 }): ReactNode {
   const t = props.t
   return (
@@ -108,6 +118,7 @@ function PoolLane(props: {
         {props.lane.open ? t('pool.laneOpen') : t('pool.laneClosed')}
         {' · '}
         {t('pool.channels').replace('{channels}', String(props.lane.channels))}
+        {props.inFlight !== undefined && (<>{' · '}{props.inFlight}</>)}
       </span>
       {props.egress !== undefined && (
         <span className="rvs-pool-egress" title={props.egress}>{props.egress}</span>
@@ -132,6 +143,23 @@ function PoolHost(props: { t: (key: string) => string; host: RemoteHostPoolStats
   // shared connection. Without this line the "file transfer: closed, 0 channels"
   // row would read as "files are down", which is the opposite of the truth.
   const fallback = host.sftpFallback === true ? t('pool.sftpFallback') : undefined
+  /**
+   * The SSH helper (the p2 transport: the file/Git fast path).
+   *
+   * It dials from `p2/worlds.ts`, not from the pool, so the key is OPTIONAL — a
+   * Host that cannot report it omits it rather than claiming "closed" — and its
+   * `held` counts RPC calls IN FLIGHT, not work waiting for a channel. That
+   * difference is load-bearing in two places:
+   *  - it is a clause on the row (`3 calls in flight`), never a budget line: the
+   *    helper has no channel limit to compare `active/limit` against;
+   *  - it is NOT part of `queuedOf`, so a busy helper never paints a queue badge,
+   *    never promotes its host in the ordering and never inflates the summary's
+   *    queue count. A saturated helper is busy, not blocked.
+   */
+  const helper = host.connections.helper
+  const helperInFlight = helper === undefined || helper.held <= 0
+    ? undefined
+    : t('pool.helperInFlight').replace('{count}', String(helper.held))
   return (
     <div className="rvs-pool-host" role="group" aria-label={host.alias}>
       <div className="rvs-pool-host-head">
@@ -144,6 +172,12 @@ function PoolHost(props: { t: (key: string) => string; host: RemoteHostPoolStats
       <PoolLane t={t} label={t('pool.pty')} lane={host.connections.pty} />
       <PoolLane t={t} label={t('pool.forward')} lane={host.connections.forward} />
       <PoolLane t={t} label={t('pool.sftp')} lane={host.connections.sftp} fallback={fallback} />
+      {/* Fifth, and after the four pool lanes on purpose: the pool owns those,
+          the p2 layer owns this one, and an absent key means "no helper to
+          report" rather than "closed". */}
+      {helper !== undefined && (
+        <PoolLane t={t} label={t('pool.helper')} lane={helper} inFlight={helperInFlight} />
+      )}
       <div className="rvs-pool-slots">
         {t('pool.slots')
           .replace('{active}', String(host.slots.active))

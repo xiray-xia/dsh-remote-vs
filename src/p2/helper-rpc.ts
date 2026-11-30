@@ -10,6 +10,7 @@ import { SshRpcPeer, SSH_PROTOCOL_VERSION } from '@deepseek-ai/dsh-ssh/protocol'
 import { helloSchema } from '@deepseek-ai/dsh-ssh/schemas'
 import { z } from 'zod'
 import type { RemoteHostEntry } from '../protocol.ts'
+import type { RoutedDial } from '../pool.ts'
 import { InFlightGate } from './in-flight-gate.ts'
 
 export interface RpcDialOpts {
@@ -21,6 +22,26 @@ export interface RpcDialOpts {
   /** Remote default workspace for the hello handshake. */
   workspace: string
   leaseMs?: number
+  /**
+   * The HOST's routed transport for this alias (proxy tunnel / jump-host channel),
+   * optional so a caller without a pool still dials directly.
+   *
+   * Without it this transport is a BARE direct connection: a host reachable only
+   * through a proxy or jump host would answer exec/SFTP (the pool honours the
+   * route) and fail every file/Git fast path — the "some features work, some do
+   * not" report. The pool supplies it via `openRoutedSocket`; the returned
+   * `release` is called here (once) on failure, close, reconnect and dispose.
+   */
+  openSocket?: () => Promise<RoutedDial>
+  /**
+   * The ssh2 client factory.
+   *
+   * A seam, not a preference — the same one `RemotePool.makeClient` has: the only
+   * way a self-check can observe what this transport hands ssh2 (`{sock}` with no
+   * `host`/`port` for a routed dial, the reverse for a direct one) without a real
+   * server. Production never overrides it.
+   */
+  makeClient?: () => Client
 }
 
 export interface RpcHello {
@@ -174,6 +195,17 @@ export class RpcConnection {
    * grow host memory.
    */
   private stderrTail = ''
+  /**
+   * Teardown of the ROUTED transport this attempt rides (proxy socket / jump-host
+   * tunnel), or undefined for a direct dial.
+   *
+   * It lives on the instance because the release has to outlive the handshake: the
+   * tunnel must stay open exactly as long as the SSH connection rides it, so the
+   * call belongs in `teardownTransport` (dispose, reconnect, failed open) rather
+   * than in the dial promise. The pool's release is idempotent, so calling it from
+   * a failure path AND from the teardown is safe.
+   */
+  private releaseRoute: (() => void) | undefined
   /** Per-connection in-flight cap; see MAX_IN_FLIGHT. */
   private readonly gate = new InFlightGate(MAX_IN_FLIGHT)
 
@@ -187,6 +219,18 @@ export class RpcConnection {
   /** Whatever the helper last wrote to stderr — empty when it said nothing. */
   get diagnostics(): string {
     return this.stderrTail.trim()
+  }
+
+  /**
+   * How many helper calls are in flight right now.
+   *
+   * Read-only diagnostics for the monitor: the helper caps itself at its own
+   * gate, so a saturated helper shows up as a number here instead of looking
+   * like an idle connection. It is NOT a queue — a call waits inside the gate
+   * before it counts, so this number never exceeds the gate's ceiling.
+   */
+  get inFlight(): number {
+    return this.gate.inFlight
   }
 
   get ready(): Promise<RpcHello> {
@@ -327,10 +371,17 @@ export class RpcConnection {
     this.channel = undefined
     this.conn = undefined
     this.stderrTail = ''
+    // LAST: give the tunnel back after the connection riding it is closed (for a
+    // jump host this closes the channel and releases the hold; for a proxy it
+    // destroys the socket). Idempotent on the pool side, so a failure path that
+    // already released is fine.
+    const release = this.releaseRoute
+    this.releaseRoute = undefined
+    release?.()
   }
 
   private async open(): Promise<RpcHello> {
-    const conn = new Client()
+    const conn = this.opts.makeClient?.() ?? new Client()
     this.conn = conn
     try {
       const hello = await this.dialAndHello(conn)
@@ -362,6 +413,19 @@ export class RpcConnection {
     // teardown is about a link nobody owns any more; the callbacks below compare
     // against the live value before touching `dead`/`stderrTail`.
     const generation = this.generation
+    /**
+     * The route the HOST resolves for this alias — a proxy tunnel socket or a
+     * jump-host channel — or nothing for a direct connection. It is acquired
+     * BEFORE the handshake so a route failure surfaces as itself (`proxy auth
+     * failed: …` / `jump host "x" failed: …`) instead of as a mysterious
+     * connection timeout.
+     *
+     * The release is stashed for `teardownTransport`, which runs on every way this
+     * attempt can end (ready-then-lost, failed open, reconnect, dispose). If the
+     * acquisition itself throws there is nothing to release.
+     */
+    const routed = this.opts.openSocket === undefined ? undefined : await this.opts.openSocket()
+    if (routed !== undefined) this.releaseRoute = routed.release
     await new Promise<void>((resolve, reject) => {
       let settled = false
       conn.on('ready', () => {
@@ -390,10 +454,15 @@ export class RpcConnection {
         if (generation === this.generation) this.invalidate(new Error('ssh connection closed'))
       })
       try {
+        // `{ sock }` and NOT `host`/`port`: a routed transport is the socket ssh2
+        // must ride, and passing both would let ssh2 pick between dialing the
+        // target itself and riding the tunnel (the same rule `pool.dial` follows).
+        const transport = routed?.sock === undefined
+          ? { host: entry.host, port: entry.port }
+          : { sock: routed.sock }
         if (entry.auth.kind === 'key') {
           conn.connect({
-            host: entry.host,
-            port: entry.port,
+            ...transport,
             username: entry.user,
             privateKey: readFileSync(entry.auth.keyPath as string),
             passphrase: entry.auth.passphrase,
@@ -403,8 +472,7 @@ export class RpcConnection {
           })
         } else {
           conn.connect({
-            host: entry.host,
-            port: entry.port,
+            ...transport,
             username: entry.user,
             password: entry.auth.password,
             readyTimeout: CONNECT_READY_TIMEOUT_MS,

@@ -35,7 +35,14 @@ export declare const POOL_POLL_MS = 5000;
  * is full is the per-line detail below the lanes.
  */
 export declare function queuedOf(host: RemoteHostPoolStats): number;
-/** Channels riding that host's four lanes (the header summary's "N connections"). */
+/**
+ * Channels riding that host's lanes (the header summary's "N connections").
+ *
+ * The helper counts too: it is its own SSH connection with one channel, and a
+ * summary that said "0 connections" while a helper session was up would be the
+ * one number on the page that lies. Its lane is absent when the Host cannot
+ * report it, and then it contributes nothing.
+ */
 export declare function channelsOf(host: RemoteHostPoolStats): number;
 /**
  * Host order: the CURRENT host first, then a queue, then alias.

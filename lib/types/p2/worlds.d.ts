@@ -36,6 +36,17 @@ export declare class RemoteWorlds {
     private readonly ctx;
     private readonly deps;
     private readonly rpcs;
+    /**
+     * Aliases whose helper connection is still being dialed.
+     *
+     * `rpcs` holds the PROMISE, so a caller that awaits it waits for the whole
+     * dial (up to `CONNECT_READY_TIMEOUT_MS`, 45 s through a proxy or a jump host).
+     * The monitor polls `helperLane` every few seconds and must never inherit that
+     * wait — the route is read-only and would report the previous sample for the
+     * whole dial, or hold the client's single-flight guard. A name in this set is
+     * therefore "cannot say yet", which the client already renders as no row.
+     */
+    private readonly dialingRpc;
     private readonly fsViews;
     private readonly fsReady;
     private readonly procs;
@@ -162,6 +173,23 @@ export declare class RemoteWorlds {
     sweepSpillRoot(alias: string, home: string, ttlDays: number): Promise<void>;
     /** Remove one session's spill directory when it is older than the TTL (best effort). */
     sweepSpillDir(alias: string, dir: string, ttlDays: number): Promise<void>;
+    /**
+     * The helper connection of one alias, for the monitor's fifth lane.
+     *
+     * The helper dials its OWN SSH connection (see `RpcConnection`), so the pool
+     * cannot report it — this is the only place that knows. Read-only by
+     * contract: it awaits a record that already exists and never starts a dial, a
+     * deploy or a reconnect, because the monitor polls this every few seconds and
+     * a diagnostic must not be able to bring a helper up (or keep a dead one
+     * alive). `undefined` means "cannot say": no record, a record still dialing, or
+     * a record the router is about to replace — the client then omits the row
+     * rather than claiming the helper is closed.
+     */
+    helperLane(alias: string): Promise<{
+        open: boolean;
+        channels: number;
+        held: number;
+    } | undefined>;
     /** Drop one host's RPC + fs view + proc runtime (call after host update/delete). */
     dropHost(alias: string): Promise<void>;
     dispose(): Promise<void>;
