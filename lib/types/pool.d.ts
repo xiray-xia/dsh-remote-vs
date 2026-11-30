@@ -31,12 +31,19 @@ export interface ExecOptions {
      * Which channel budget this command spends. Omitted means the shared exec
      * budget — every caller that predates the split keeps that behaviour.
      *
-     * `'network'` is for `git fetch/pull/push/sync` only: those can hold a channel
-     * for the whole network timeout (20 minutes by default), so they get
-     * {@link NET_CHANNEL_LIMIT} slots of their own instead of eating the six the
-     * rest of the app (status polls, monitor, agent tools) depends on.
+     * `'network'` is for `git fetch/pull/push/sync`: those can hold a channel for
+     * the whole network timeout (20 minutes by default), so they get
+     * {@link NET_CHANNEL_LIMIT} slots of their own instead of eating the exec slots
+     * the rest of the app (status polls, monitor, agent tools) depends on.
+     *
+     * `'git'` is for GIT COMMANDS — the repository reads (`git status/diff/log`, the
+     * session ledger's scans) AND the local writes the SCM panel runs (`commit`,
+     * `stage`, `discard`, branch verbs, `merge`): a big tree's `git status` is
+     * allowed 300 s, so these get {@link GIT_CHANNEL_LIMIT} slots — otherwise one
+     * slow command parks an exec slot for minutes and the monitor/process panel/
+     * agent tools queue behind it.
      */
-    lane?: 'exec' | 'network';
+    lane?: 'exec' | 'network' | 'git';
 }
 export interface ShellOptions {
     cols?: number;
@@ -152,6 +159,15 @@ export declare class RemotePool {
      * sharing one ceiling.
      */
     private readonly netSlots;
+    /**
+     * Channel budget of the GIT COMMANDS (see {@link GIT_CHANNEL_LIMIT}).
+     *
+     * A fourth table on the SHARED connection, for the same reason as the network
+     * one — hold TIME, not traffic: a `git status` on a big tree may run for
+     * minutes, and a git command must not be the reason a monitor sample or an agent
+     * tool waits.
+     */
+    private readonly gitSlots;
     /** Per-alias BROWSE SFTP session (see withBrowseSftp). */
     private readonly browsed;
     /** Per-alias connection health for the browser's status chip (see status). */
@@ -255,7 +271,7 @@ export declare class RemotePool {
      * worse bug than the one it fixes.
      *
      * `opts.lane` picks the budget: network verbs (`git fetch/pull/push/sync`) have
-     * their own small one, so a 20-minute push cannot starve the six exec slots.
+     * their own small one, so a 20-minute push cannot starve the exec slots.
      * Acquisition and release read the SAME table — a mismatch would leak a slot on
      * one budget and double-count on the other.
      */
@@ -266,7 +282,18 @@ export declare class RemotePool {
     private runExec;
     /** Open an interactive PTY shell. The caller owns the channel lifecycle. */
     shell(alias: string, opts?: ShellOptions): Promise<ClientChannel>;
-    /** Open one exec channel. The caller owns the channel lifecycle. */
+    /**
+     * Open one exec channel. The caller owns the channel lifecycle.
+     *
+     * This channel spends an EXEC SLOT (same budget as `runExec`): it is a real
+     * `conn.exec` session on the shared connection, so `MaxSessions` counts it
+     * whether the pool does or not. The subprocess runtime opens these for every
+     * command it runs (`p2/ssh-proc.ts`) and can have several in flight, which used
+     * to be the one way to push the shared connection past its ceiling: sshd then
+     * refuses the extra channel HARD — no retry, and the operation fails looking
+     * like a broken host. A slot makes the surplus WAIT instead: bounded queue, then
+     * a readable "busy" message naming the cause.
+     */
     execChannel(alias: string, command: string): Promise<ClientChannel>;
     /**
      * Open one direct-tcpip channel to a TCP target reachable FROM the remote
@@ -416,9 +443,10 @@ export declare class RemotePool {
      *
      * The TABLE is the budget's identity: a caller that hands in a table gets that
      * budget's own ceiling AND its own nouns, so a full network lane says "2
-     * network operations already hold channels" instead of borrowing the exec
-     * sentence — a user reading "6 operations" about a two-slot lane would look for
-     * five operations that do not exist. A new budget is described here, once.
+     * network operations already hold channels" and a full git lane says "2 git
+     * commands already hold channels" instead of borrowing the exec sentence — a
+     * user reading "5 operations" about a two-slot lane would go looking for
+     * operations that do not exist. A new budget is described here, once.
      */
     private budgetOf;
     /**

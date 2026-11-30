@@ -395,6 +395,17 @@ export interface RemoteHostPoolStats {
    * exec slots. Absent while no network verb is running and none is queued.
    */
   netSlots?: RemotePoolSlots
+  /**
+   * Channel budget of the GIT-COMMAND lane (git status / diff / log, the session
+   * ledger's own scans, and the SCM panel's local writes such as commit / stage).
+   *
+   * A repository-wide `git status` is the longest single command the plugin runs
+   * outside the network verbs (300 s by default, 30 min at the ceiling) and it
+   * shares the connection with monitoring, the process panel and agent tools. Its
+   * own budget keeps a slow command from spending the exec slots those poll on.
+   * Absent while no git command is running and none is queued.
+   */
+  gitSlots?: RemotePoolSlots
   /** Route the shared connection was opened through, when it is open. */
   egress?: EgressInfo
   /**

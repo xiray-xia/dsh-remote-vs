@@ -63,6 +63,25 @@ function bodyAliasOf(value: unknown): string | null {
 }
 
 /**
+ * Which channel budget an exec request asks for, from the two accepted spellings.
+ *
+ * `lane` is the current field (`'network'` for fetch/pull/push, `'git'` for git
+ * commands — reads and local writes alike) and `network: true` is the flag from
+ * before the git budget existed — kept because a browser tab can run an OLD client
+ * bundle against this host. An explicit `lane` wins when both are sent, and
+ * anything else (a typo, `'exec'`, a number) is IGNORED so a bad value can never
+ * move traffic onto a smaller budget than the caller meant.
+ *
+ * An empty object means "no lane": the command spends the shared exec budget,
+ * which is what every caller that predates the lanes gets.
+ */
+function execLaneOf(body: { lane?: unknown; network?: unknown }): { lane?: 'network' | 'git' } {
+  if (body.lane === 'network' || body.lane === 'git') return { lane: body.lane }
+  if (body.network === true) return { lane: 'network' }
+  return {}
+}
+
+/**
  * A caller mistake the route can name: well-formed HTTP, unusable payload.
  *
  * `/files` used to throw plain Errors for missing fields and map EVERY failure
@@ -725,6 +744,7 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           command?: unknown
           timeoutMs?: unknown
           network?: unknown
+          lane?: unknown
         }>(req, res, { objectOnly: true })
         if (!read.ok) return
         const body = read.body
@@ -733,14 +753,9 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           return
         }
         const timeoutMs = clampExecTimeout(body.timeoutMs)
-        /**
-         * Only a strict `true` asks for the NETWORK-verb channel budget
-         * (`git fetch/pull/push/sync`): those hold a channel for the whole network
-         * timeout (20 minutes), so they must not eat the exec slots. Anything
-         * else — a string, a truthy object, an older client sending nothing —
-         * keeps the exec budget, i.e. the pre-existing behaviour.
-         */
-        const lane = body.network === true ? { lane: 'network' as const } : {}
+        // `lane` (network verbs / git commands) with the older `network: true`
+        // flag still honoured — see `execLaneOf`.
+        const lane = execLaneOf(body)
         /** The client closed the request: its response is never read. */
         let clientGone = false
         /** The client asked to stop: kill the remote even if the read is still opening. */
@@ -809,6 +824,7 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           command?: unknown
           timeoutMs?: unknown
           network?: unknown
+          lane?: unknown
         }>(req, res, { objectOnly: true })
         if (!read.ok) return
         const body = read.body
@@ -817,9 +833,9 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           return
         }
         const timeoutMs = clampExecTimeout(body.timeoutMs)
-        // Same strict-`true` rule as the unary route: the streaming arm exists FOR
-        // the network verbs, and it must not spend the exec budget either.
-        const lane = body.network === true ? { lane: 'network' as const } : {}
+        // Same resolution as the unary route: `lane` first, `network: true` for
+        // older clients (`execLaneOf`), nothing means the exec budget.
+        const lane = execLaneOf(body)
         res.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',
           'Cache-Control': 'no-cache, no-transform',

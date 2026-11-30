@@ -10,6 +10,7 @@
 import { REMOTE_API } from '../../protocol.ts';
 import type { GitBranch, GitCommit, GitCommitFile, GitRemote, GitStash, GitStatusDetail, RemoteExecResult, RemoteRead } from '../../protocol.ts';
 import { type BlameLine, type FileHistoryCommit } from '../blame-model.ts';
+import { type ExecLane } from '../api.ts';
 import { type PushTarget } from '../exec-output.ts';
 /** Error carrying a message already fit for the UI. */
 export declare class GitOpError extends Error {
@@ -35,14 +36,22 @@ export interface RunOptions {
     background?: boolean;
     signal?: AbortSignal;
     /**
-     * This command is a NETWORK verb (`git fetch/pull/push/sync`): the host puts it
-     * on its own small channel budget instead of the shared exec one, because it can
-     * hold that channel for the whole 20-minute network timeout.
+     * Which HOST channel budget this command spends.
+     *
+     * The default for everything in this file is `'git'` — the git-command budget,
+     * where a big tree's `git status` is allowed 300 s and a git command used to
+     * park one of the shared exec slots for that whole time. It covers the local
+     * writes too (`commit`, `stage`, `discard`, branch verbs): they are git commands
+     * with a git timeout, and they must not compete with the monitor and the agent
+     * tools for the exec slots either. `'network'` is for the fetch/pull/push family,
+     * whose budget is even longer (20 minutes). Omitted means "the default above",
+     * and only a command that is NOT a git command may ask for `'exec'` — there is
+     * none in this module today.
      *
      * Deliberately NOT part of {@link RequestOptions}: that bag drives the local
      * request gate and the fetch, while this is a body field the host's pool reads.
      */
-    network?: boolean;
+    lane?: ExecLane;
 }
 /** The repository that encloses a workspace directory (undefined when none). */
 export declare function resolveRepoRoot(alias: string, workspaceRoot: string): Promise<string | undefined>;
@@ -214,9 +223,9 @@ export declare function lastCommitMessage(alias: string, root: string): Promise<
 /**
  * fetch / pull / push / sync.
  *
- * Every branch here is a NETWORK verb (`{ network: true }`): each one can hold a
- * channel for `networkBudgetMs`, so it must spend the host's small network budget
- * rather than one of the six exec slots the rest of the app polls on.
+ * Every branch here is a NETWORK verb (`{ lane: 'network' }`): each one can hold a
+ * channel for `networkBudgetMs`, so it spends the host's small network budget
+ * rather than the repository-read one the rest of this module uses.
  */
 export declare function syncRepo(alias: string, root: string, kind: 'fetch' | 'pull' | 'push' | 'sync'): Promise<string>;
 /**

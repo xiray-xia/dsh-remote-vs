@@ -2029,12 +2029,22 @@ export class SessionChanges {
     return parseReads(result.stdout)
   }
 
-  /** Run one command on the host, normalizing failure into a reason string. */
+  /**
+   * Run one command on the host, normalizing failure into a reason string.
+   *
+   * Every command this ledger issues is a git command (a repository read: `git
+   * status`, the untracked walk, its expansion, the file-content reads — the
+   * recorder never mutates). So they all spend the host's git-command budget
+   * (`lane: 'git'`) instead of a shared exec slot: these scans run in the HOST
+   * process while the user is working, and a 300-second `git status` must not be
+   * the reason a monitor sample, the process panel or an agent tool answers
+   * "host is busy".
+   */
   private async run(alias: string, command: string, budget = this.execBudget()): Promise<
     { ok: true; stdout: string } | { ok: false; reason: string; code?: number | null }
   > {
     try {
-      const call = this.deps.pool.exec(alias, command, { timeoutMs: budget })
+      const call = this.deps.pool.exec(alias, command, { timeoutMs: budget, lane: 'git' })
       const result = await this.withWatchdog(call, budget + Math.min(WATCHDOG_GRACE_MS, budget))
       if (result === WATCHDOG_FIRED) {
         // The host call never came back. Measured: `git ls-files --others` on a

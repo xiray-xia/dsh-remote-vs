@@ -45,7 +45,7 @@ export const POOL_POLL_MS = 5_000
  * is full is the per-line detail below the lanes.
  */
 export function queuedOf(host: RemoteHostPoolStats): number {
-  return host.slots.queued + (host.sftpSlots?.queued ?? 0) + (host.netSlots?.queued ?? 0)
+  return host.slots.queued + (host.sftpSlots?.queued ?? 0) + (host.netSlots?.queued ?? 0) + (host.gitSlots?.queued ?? 0)
 }
 
 /** Channels riding that host's four lanes (the header summary's "N connections"). */
@@ -168,6 +168,19 @@ function PoolHost(props: { t: (key: string) => string; host: RemoteHostPoolStats
             .replace('{active}', String(host.netSlots.active))
             .replace('{limit}', String(host.netSlots.limit))
             .replace('{queued}', String(host.netSlots.queued))}
+        </div>
+      )}
+      {/* Git commands (the `git status`/`diff`/`log` reads, the ledger's own
+          scans, and the SCM panel's local writes) take seconds on a big tree, so
+          they have a budget of their own rather than eating the exec slots the
+          monitor and agent tools need. Printed only while one is running or
+          waiting, like the two budgets above. */}
+      {host.gitSlots !== undefined && (
+        <div className="rvs-pool-slots">
+          {t('pool.gitSlots')
+            .replace('{active}', String(host.gitSlots.active))
+            .replace('{limit}', String(host.gitSlots.limit))
+            .replace('{queued}', String(host.gitSlots.queued))}
         </div>
       )}
     </div>

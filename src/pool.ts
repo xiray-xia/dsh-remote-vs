@@ -168,36 +168,93 @@ const CONTROL_TIMEOUT_MS = 15_000
 const GROUP_KILL_GRACE_MS = 3_000
 
 /**
- * Concurrent channels the pool opens per alias on ONE connection. The server's
- * own `MaxSessions` (10 on the hosts this was measured against) is the real
- * ceiling, and running past it fails the extra channels hard — "open failed /
- * administratively prohibited" — with nobody retrying. Six is chosen to leave
- * room for what is deliberately NOT counted here: PTY terminals, the processes
- * the subprocess runtime owns, and the helper's channel.
+ * Concurrent EXEC channels the pool opens per alias on the SHARED connection.
+ *
+ * The server's own `MaxSessions` (10 on the hosts this was measured against) is
+ * the real ceiling, and a channel past it is refused HARD — ssh2 reports
+ * "administratively prohibited" and nobody retries, so the operation fails in a
+ * way that looks like a broken host. Queueing is the readable alternative, which
+ * is why every counted channel kind goes through a budget instead.
+ *
+ * The counting is now honest — every `conn.exec` channel takes a slot:
+ * - `runExec` (every ordinary command) and `execChannel` (the subprocess
+ *   runtime's long-lived channels, see `p2/ssh-proc.ts`), both on this budget;
+ * - network verbs ({@link NET_CHANNEL_LIMIT}) and git commands
+ *   ({@link GIT_CHANNEL_LIMIT}), on their own budgets on the same connection.
+ * PTY terminals, port forwards and SFTP sessions ride their OWN connections, so
+ * they cannot exhaust this allowance at all.
+ *
+ * **The arithmetic (shared connection, measured `MaxSessions` 10)**:
+ * counted channels are exec 5 + network 2 + git 2 = **9**. The tenth session is
+ * deliberately left free for the only channels that are still NOT counted: the
+ * pool's own housekeeping (`bare` — the one-shot `setsid` capability probe and
+ * the group kill). Those are transient, but they must never be refused, because
+ * a refused probe silently degrades the timeout path and a refused kill leaks a
+ * remote process. So 9 + 1 is a BOUNDED DESIGN, not spare headroom: a tenth
+ * counted channel would put the sum at 10 only as long as nothing transient ever
+ * fires — an assumption the pool cannot make.
  *
  * The budget is PER CONNECTION, and the pool holds up to four connections per
- * alias (shared, PTY, forward, SFTP): each one gets this same six, because
- * `MaxSessions` counts channels on a connection and two connections cannot
- * exhaust each other's allowance.
+ * alias, so the other classes (PTY/forward/SFTP) keep their own ceilings.
  */
-const CHANNEL_LIMIT = 6
+const CHANNEL_LIMIT = 5
+
+/**
+ * Concurrent SFTP sessions on the DEDICATED file connection.
+ *
+ * Deliberately its own number rather than {@link CHANNEL_LIMIT}: the shared
+ * connection's ceiling is tight because three budgets share it with the transient
+ * `bare` probe/kill, while the file connection carries nothing but SFTP sessions
+ * and has the whole `MaxSessions` (10) to itself. Six is what the transfer
+ * measurement landed on (the extra channel windows a download may open), and it is
+ * unchanged by the exec/network/git rebalance.
+ */
+const SFTP_CHANNEL_LIMIT = 6
 
 /**
  * Concurrent NETWORK verbs (`git fetch` / `pull` / `push` / `sync`) per alias.
  *
  * They ride the SHARED connection (no fifth link: the traffic is not the problem,
  * the HOLD TIME is) but get their own budget, because their timeout is measured
- * in minutes — 20 by default. On the exec budget one stuck push pinned one of six
- * slots for the whole budget, and a couple of them filled the table: status
+ * in minutes — 20 by default. On the exec budget one stuck push pinned one of the
+ * exec slots for the whole budget, and a couple of them filled the table: status
  * refreshes, the process panel, the monitor and every agent tool then queued 30 s
  * and failed with "host is busy". With a separate table that can no longer happen.
  *
  * Two is enough for the real concurrency (a push and a pull side by side; `sync`
- * runs its steps sequentially), and the total stays at 6 + 2 = 8 channels per
- * connection — under the measured `MaxSessions` of 10. A third verb waits, and
- * says so in its own words (see `budgetOf`).
+ * runs its steps sequentially). A third verb waits, and says so in its own words
+ * (see `budgetOf`). The full per-connection arithmetic lives on
+ * {@link CHANNEL_LIMIT}: exec 5 + network 2 + git 2 = 9 counted, with one session
+ * left free for the transient `bare` probe/kill.
  */
 const NET_CHANNEL_LIMIT = 2
+
+/**
+ * Concurrent GIT commands (`git status` / `diff` / `log` reads AND the local
+ * writes — commit, stage, discard, branch create/rename/delete, merge) per alias.
+ *
+ * Same argument as the network lane, from the other end of the timeout scale: a
+ * big repository's `git status` alone is allowed 300 s by default
+ * (`DEFAULT_GIT_TIMEOUT_MS`, up to 30 minutes), and every git command used to
+ * hold one of the exec slots for its whole run — while the monitor, the process
+ * panel, the ledger's own next scan and every agent tool queued behind it and
+ * answered "host is busy" after 30 s.
+ *
+ * NOTE the lane is "git commands", not "repository reads": the SCM panel sends its
+ * local writes (`git commit`, `git add`, `git restore`, branch verbs) here too,
+ * because they are git commands with a git timeout. They are fast, and they no
+ * longer occupy a slot out of the same five the monitor and the agent tools use.
+ *
+ * **Why two and not four** (shared connection, measured `MaxSessions` 10):
+ * - counted channels: exec 5 + network 2 + git 2 = 9, plus the one session kept
+ *   free for the transient `bare` probe/kill — see {@link CHANNEL_LIMIT};
+ * - four here would make 11 and the surplus channel would be refused HARD by
+ *   sshd ("administratively prohibited", no retry) — the exact failure these
+ *   budgets exist to replace with a bounded queue;
+ * - two covers the real load: one git command per open workspace, and each
+ *   recorder runs its tracked status and its untracked walk through this budget.
+ */
+const GIT_CHANNEL_LIMIT = 2
 
 /**
  * How long an operation waits for a channel slot before failing. Bounded on
@@ -340,12 +397,19 @@ export interface ExecOptions {
    * Which channel budget this command spends. Omitted means the shared exec
    * budget — every caller that predates the split keeps that behaviour.
    *
-   * `'network'` is for `git fetch/pull/push/sync` only: those can hold a channel
-   * for the whole network timeout (20 minutes by default), so they get
-   * {@link NET_CHANNEL_LIMIT} slots of their own instead of eating the six the
-   * rest of the app (status polls, monitor, agent tools) depends on.
+   * `'network'` is for `git fetch/pull/push/sync`: those can hold a channel for
+   * the whole network timeout (20 minutes by default), so they get
+   * {@link NET_CHANNEL_LIMIT} slots of their own instead of eating the exec slots
+   * the rest of the app (status polls, monitor, agent tools) depends on.
+   *
+   * `'git'` is for GIT COMMANDS — the repository reads (`git status/diff/log`, the
+   * session ledger's scans) AND the local writes the SCM panel runs (`commit`,
+   * `stage`, `discard`, branch verbs, `merge`): a big tree's `git status` is
+   * allowed 300 s, so these get {@link GIT_CHANNEL_LIMIT} slots — otherwise one
+   * slow command parks an exec slot for minutes and the monitor/process panel/
+   * agent tools queue behind it.
    */
-  lane?: 'exec' | 'network'
+  lane?: 'exec' | 'network' | 'git'
 }
 
 export interface ShellOptions {
@@ -479,6 +543,15 @@ export class RemotePool {
    * sharing one ceiling.
    */
   private readonly netSlots = new Map<string, Slots>()
+  /**
+   * Channel budget of the GIT COMMANDS (see {@link GIT_CHANNEL_LIMIT}).
+   *
+   * A fourth table on the SHARED connection, for the same reason as the network
+   * one — hold TIME, not traffic: a `git status` on a big tree may run for
+   * minutes, and a git command must not be the reason a monitor sample or an agent
+   * tool waits.
+   */
+  private readonly gitSlots = new Map<string, Slots>()
   /** Per-alias BROWSE SFTP session (see withBrowseSftp). */
   private readonly browsed = new Map<string, BrowseChannel>()
   /** Per-alias connection health for the browser's status chip (see status). */
@@ -513,6 +586,7 @@ export class RemotePool {
     // left behind would make the NEXT connection start out looking busy.
     this.sftpSlots.delete(alias)
     this.netSlots.delete(alias)
+    this.gitSlots.delete(alias)
   }
 
   /** Close every pooled connection. */
@@ -624,11 +698,13 @@ export class RemotePool {
         // Absent while the dedicated SFTP connection has never been used: a zero
         // budget would read as "it exists and is empty", which is a different
         // statement from "this lane is not in play".
-        ...(this.sftpSlots.has(alias) ? { sftpSlots: this.slotsOf(this.sftpSlots.get(alias)) } : {}),
+        ...(this.sftpSlots.has(alias) ? { sftpSlots: this.slotsOf(this.sftpSlots.get(alias), SFTP_CHANNEL_LIMIT) } : {}),
         // Same rule for the network lane: no network verb running and none queued
         // means there is no row (a queued verb implies a live row, because a waiter
         // is only enqueued behind a full table).
         ...(this.netSlots.has(alias) ? { netSlots: this.slotsOf(this.netSlots.get(alias), NET_CHANNEL_LIMIT) } : {}),
+        // …and for git commands.
+        ...(this.gitSlots.has(alias) ? { gitSlots: this.slotsOf(this.gitSlots.get(alias), GIT_CHANNEL_LIMIT) } : {}),
         // Only a DIALED shared connection has a route to report (the same rule as
         // `status()`): a route belongs to the link that took it.
         ...(sharedOpen && shared.egress !== undefined ? { egress: shared.egress } : {}),
@@ -774,7 +850,7 @@ export class RemotePool {
    * worse bug than the one it fixes.
    *
    * `opts.lane` picks the budget: network verbs (`git fetch/pull/push/sync`) have
-   * their own small one, so a 20-minute push cannot starve the six exec slots.
+   * their own small one, so a 20-minute push cannot starve the exec slots.
    * Acquisition and release read the SAME table — a mismatch would leak a slot on
    * one budget and double-count on the other.
    */
@@ -809,7 +885,9 @@ export class RemotePool {
 
   /** The channel budget an exec spends, by lane (see `ExecOptions.lane`). */
   private execBudget(lane: ExecOptions['lane']): Map<string, Slots> {
-    return lane === 'network' ? this.netSlots : this.slots
+    if (lane === 'network') return this.netSlots
+    if (lane === 'git') return this.gitSlots
+    return this.slots
   }
 
   /** The exec body, run while the caller already holds a channel slot. */
@@ -1067,10 +1145,37 @@ export class RemotePool {
     }
   }
 
-  /** Open one exec channel. The caller owns the channel lifecycle. */
+  /**
+   * Open one exec channel. The caller owns the channel lifecycle.
+   *
+   * This channel spends an EXEC SLOT (same budget as `runExec`): it is a real
+   * `conn.exec` session on the shared connection, so `MaxSessions` counts it
+   * whether the pool does or not. The subprocess runtime opens these for every
+   * command it runs (`p2/ssh-proc.ts`) and can have several in flight, which used
+   * to be the one way to push the shared connection past its ceiling: sshd then
+   * refuses the extra channel HARD — no retry, and the operation fails looking
+   * like a broken host. A slot makes the surplus WAIT instead: bounded queue, then
+   * a readable "busy" message naming the cause.
+   */
   async execChannel(alias: string, command: string): Promise<ClientChannel> {
-    const conn = await this.acquire(alias)
+    const slots = this.slots
+    await this.acquireSlot(alias, slots)
+    let conn: Client
+    try {
+      conn = await this.acquire(alias)
+    } catch (error) {
+      this.releaseSlot(alias, slots)
+      throw error
+    }
     this.hold(alias)
+    let released = false
+    /** Give the slot and the hold back exactly once (close and error may both fire). */
+    const releaseOnce = (): void => {
+      if (released) return
+      released = true
+      this.release(alias)
+      this.releaseSlot(alias, slots)
+    }
     try {
       const channel = await new Promise<ClientChannel>((resolve, reject) => {
         conn.exec(command, (error, stream) => {
@@ -1078,12 +1183,13 @@ export class RemotePool {
           else resolve(stream)
         })
       })
-      channel.once('close', () => this.release(alias))
+      channel.once('close', releaseOnce)
+      channel.once('error', releaseOnce)
       this.countChannel(this.conns, alias, channel)
       this.markOk(alias)
       return channel
     } catch (error) {
-      this.release(alias)
+      releaseOnce()
       if (isConnectionFailure(error)) this.markError(alias, error)
       throw error
     }
@@ -1753,12 +1859,17 @@ export class RemotePool {
    *
    * The TABLE is the budget's identity: a caller that hands in a table gets that
    * budget's own ceiling AND its own nouns, so a full network lane says "2
-   * network operations already hold channels" instead of borrowing the exec
-   * sentence — a user reading "6 operations" about a two-slot lane would look for
-   * five operations that do not exist. A new budget is described here, once.
+   * network operations already hold channels" and a full git lane says "2 git
+   * commands already hold channels" instead of borrowing the exec sentence — a
+   * user reading "5 operations" about a two-slot lane would go looking for
+   * operations that do not exist. A new budget is described here, once.
    */
   private budgetOf(slots: Map<string, Slots>): { limit: number; noun: string } {
     if (slots === this.netSlots) return { limit: NET_CHANNEL_LIMIT, noun: 'network operations' }
+    if (slots === this.gitSlots) return { limit: GIT_CHANNEL_LIMIT, noun: 'git commands' }
+    // The dedicated file connection is not part of the shared-connection ledger,
+    // so it keeps the ceiling the transfer measurement landed on.
+    if (slots === this.sftpSlots) return { limit: SFTP_CHANNEL_LIMIT, noun: 'operations' }
     return { limit: CHANNEL_LIMIT, noun: 'operations' }
   }
 

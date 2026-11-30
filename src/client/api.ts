@@ -505,11 +505,15 @@ function afterRemoteWrite<T>(value: T): T {
 /**
  * Which HOST channel budget a command spends (see `api.exec`).
  *
- * `network` is the small budget reserved for `git fetch/pull/push/sync`: those
- * hold a channel for the whole network timeout, and on the shared exec budget one
- * stuck push used to starve every status refresh, the monitor and the agent tools.
+ * The host keeps three budgets on the shared connection: the default exec one,
+ * `network` for `git fetch/pull/push/sync` (they can hold a channel for the whole
+ * 20-minute network timeout) and `git` for git commands — the reads
+ * (`git status/diff/log` and the ledger's scans, 300 s by default) and the local
+ * writes (commit / stage / discard / branch verbs). Both of those used to park an
+ * exec slot for minutes, which is what starved the monitor, the process panel and
+ * the agent tools.
  */
-export type ExecLane = 'exec' | 'network'
+export type ExecLane = 'exec' | 'network' | 'git'
 
 export const api = {
   // -- hosts
@@ -579,7 +583,9 @@ export const api = {
         alias,
         command,
         ...(timeoutMs === undefined ? {} : { timeoutMs }),
-        ...(lane === 'network' ? { network: true } : {}),
+        // `'exec'` is the host's default, so it is not sent: an older host that
+        // knows no `lane` field keeps its pre-existing behaviour either way.
+        ...(lane === undefined || lane === 'exec' ? {} : { lane }),
       },
       opts,
     )
@@ -598,10 +604,12 @@ export const api = {
    * `signal` cancels the remote process group on the host side (the route acts
    * on the closed response), so a cancel button can actually stop a push.
    *
-   * `network: true` marks the command as a NETWORK verb for the host's budget
-   * (`git fetch/pull/push/sync`), exactly like `api.exec`'s fifth argument: it is
-   * a body field, kept in this handlers bag because that bag IS the options
-   * object this call already has (a fifth positional would read as `timeoutMs`).
+   * `lane` marks the HOST budget exactly like `api.exec`'s fifth argument
+   * (`'network'` for fetch/pull/push, `'git'` for git commands). It is a body
+   * field, kept in this handlers bag because that bag IS the options object this
+   * call already has (a fifth positional would read as `timeoutMs`). The older
+   * `network: true` spelling is still accepted and means `lane: 'network'`, so a
+   * caller written before the third budget keeps working.
    */
   execStream: async (
     alias: string,
@@ -610,9 +618,12 @@ export const api = {
     handlers: {
       onData?: (stream: 'out' | 'err', text: string) => void
       signal?: AbortSignal
+      lane?: ExecLane
+      /** @deprecated use `lane: 'network'` */
       network?: boolean
     },
   ): Promise<RemoteExecResult> => {
+    const lane = handlers.lane ?? (handlers.network === true ? 'network' : undefined)
     // A USER-initiated verb (fetch/pull/push, its own live panel), so it is
     // foreground — but only the RESPONSE ESTABLISHMENT is claimed: the SSE body
     // streams for minutes, and holding the foreground counter for that long
@@ -625,7 +636,7 @@ export const api = {
         alias,
         command,
         timeoutMs,
-        ...(handlers.network === true ? { network: true } : {}),
+        ...(lane === undefined || lane === 'exec' ? {} : { lane }),
       }),
       ...(handlers.signal === undefined ? {} : { signal: handlers.signal }),
     }))

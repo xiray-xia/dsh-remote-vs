@@ -126,14 +126,22 @@ export interface RunOptions {
   background?: boolean
   signal?: AbortSignal
   /**
-   * This command is a NETWORK verb (`git fetch/pull/push/sync`): the host puts it
-   * on its own small channel budget instead of the shared exec one, because it can
-   * hold that channel for the whole 20-minute network timeout.
+   * Which HOST channel budget this command spends.
+   *
+   * The default for everything in this file is `'git'` — the git-command budget,
+   * where a big tree's `git status` is allowed 300 s and a git command used to
+   * park one of the shared exec slots for that whole time. It covers the local
+   * writes too (`commit`, `stage`, `discard`, branch verbs): they are git commands
+   * with a git timeout, and they must not compete with the monitor and the agent
+   * tools for the exec slots either. `'network'` is for the fetch/pull/push family,
+   * whose budget is even longer (20 minutes). Omitted means "the default above",
+   * and only a command that is NOT a git command may ask for `'exec'` — there is
+   * none in this module today.
    *
    * Deliberately NOT part of {@link RequestOptions}: that bag drives the local
    * request gate and the fetch, while this is a body field the host's pool reads.
    */
-  network?: boolean
+  lane?: ExecLane
 }
 
 /** Map {@link RunOptions} onto the HTTP layer's {@link RequestOptions}. */
@@ -144,9 +152,18 @@ function requestOptionsOf(options: RunOptions): RequestOptions {
   }
 }
 
-/** The channel lane an option set asks for (see `RunOptions.network`). */
-function laneOf(options: RunOptions): ExecLane | undefined {
-  return options.network === true ? 'network' : undefined
+/**
+ * The channel lane a command spends.
+ *
+ * Every command that flows through `run`/`tryRun` is a git command (a read or a
+ * local write), so the default is the git-command budget (`'git'`); the network
+ * verbs override it with `'network'`. Marking a local write as a network verb
+ * would move a fast command onto the two-slot network lane, and leaving it on the
+ * exec budget is exactly the bug this budget exists to fix — so the default is the
+ * git lane and overrides are explicit at the call site.
+ */
+function laneOf(options: RunOptions): ExecLane {
+  return options.lane ?? 'git'
 }
 
 /** Run one command, raising a readable error on a non-zero exit. */
@@ -221,7 +238,10 @@ export async function probeRepoRoot(
       // to the listing the user is waiting on.
       background: true,
       ...(signal === undefined ? {} : { signal }),
-    })
+    // A repository READ (unlike the verbs that go through `run`, this one calls
+    // the API directly, so it has to name its lane): the host's repository-read
+    // budget, not the six exec slots the monitor and the agent tools poll on.
+    }, 'git')
   } catch (error) {
     if (isRequestAbort(error)) throw error
     // The transport/route failed before any git exit code existed.
@@ -587,12 +607,12 @@ export async function lastCommitMessage(alias: string, root: string): Promise<st
 /**
  * fetch / pull / push / sync.
  *
- * Every branch here is a NETWORK verb (`{ network: true }`): each one can hold a
- * channel for `networkBudgetMs`, so it must spend the host's small network budget
- * rather than one of the six exec slots the rest of the app polls on.
+ * Every branch here is a NETWORK verb (`{ lane: 'network' }`): each one can hold a
+ * channel for `networkBudgetMs`, so it spends the host's small network budget
+ * rather than the repository-read one the rest of this module uses.
  */
 export async function syncRepo(alias: string, root: string, kind: 'fetch' | 'pull' | 'push' | 'sync'): Promise<string> {
-  const network = { network: true } as const
+  const network = { lane: 'network' } as const
   if (kind === 'fetch') return (await run(alias, fetchCommand(root), longTimeoutMs(), network)).stdout
   if (kind === 'pull') return (await run(alias, pullCommand(root), longTimeoutMs(), network)).stdout
   if (kind === 'push') return (await run(alias, pushCommand(root), longTimeoutMs(), network)).stdout
@@ -608,7 +628,7 @@ export async function syncRepo(alias: string, root: string, kind: 'fetch' | 'pul
 export async function pushWithRefspec(alias: string, root: string, remote: string, refspec: string): Promise<string> {
   // A refspec push is the review-upload path (Gerrit): same network verb, same
   // 20-minute budget, so it must not sit in an exec slot either.
-  const out = await run(alias, pushRefspecCommand(root, remote, refspec), longTimeoutMs(), { network: true })
+  const out = await run(alias, pushRefspecCommand(root, remote, refspec), longTimeoutMs(), { lane: 'network' })
   return `${out.stdout}\n${out.stderr}`.trim()
 }
 
@@ -639,7 +659,7 @@ export async function streamNetworkVerb(
       // A network verb for the HOST as well: its channel comes from the small
       // network budget, so a push that hangs for its whole 20-minute budget
       // cannot starve status refreshes / the monitor / the agent tools.
-      network: true,
+      lane: 'network',
       ...(handlers.signal === undefined ? {} : { signal: handlers.signal }),
       onData: (stream, text) => {
         output = appendExecOutput(output, text)
@@ -672,7 +692,7 @@ export async function branchOp(
     // `publish` is `git push --set-upstream`: a network verb, so it spends the
     // network budget instead of an exec slot (the other branch verbs are local).
     case 'publish': {
-      return (await run(alias, publishBranchCommand(root, op.name, op.remote), longTimeoutMs(), { network: true })).stdout
+      return (await run(alias, publishBranchCommand(root, op.name, op.remote), longTimeoutMs(), { lane: 'network' })).stdout
     }
     default: return ''
   }
