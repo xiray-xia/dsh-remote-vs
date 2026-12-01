@@ -8,6 +8,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { RemoteFileEntry } from '../protocol.ts'
 import { RemoteApiError, api } from './api.ts'
 import { Btn } from './ui.tsx'
+import { attachWheelScroll } from './wheel-scroll.ts'
 
 export function RemoteDirectoryPicker(props: {
   t: (k: string) => string
@@ -28,6 +29,7 @@ export function RemoteDirectoryPicker(props: {
   const generation = useRef(0)
   const boxRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const openerRef = useRef<HTMLElement | null>(null)
   const cancelRef = useRef(props.onCancel)
   cancelRef.current = props.onCancel
@@ -118,6 +120,21 @@ export function RemoteDirectoryPicker(props: {
     }
   }, [props.open])
 
+  /**
+   * The listing owns the wheel while the dialog is open.
+   *
+   * It used to rely on the browser's default scroll, which the shell cancels
+   * (an ancestor's wheel handoff calls `preventDefault` and scrolls the panel
+   * behind the dialog), so the wheel did nothing over a list that visibly had a
+   * scrollbar. Re-run per open: the list only exists while the dialog does.
+   */
+  useEffect(() => {
+    if (!props.open) return
+    const element = listRef.current
+    if (element === null) return
+    return attachWheelScroll(element)
+  }, [props.open])
+
   if (!props.open) return null
 
   const parent = path !== '/' ? path.replace(/\/+$/, '').split('/').slice(0, -1).join('/') || '/' : undefined
@@ -172,7 +189,13 @@ export function RemoteDirectoryPicker(props: {
           <Btn onClick={() => parent !== undefined && void browse(parent)} disabled={loading || parent === undefined}>{t('dirPicker.up')}</Btn>
           <code style={{ fontSize: 12, opacity: 0.75, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{path}</code>
         </div>
-        <div style={{ flex: 1, minHeight: 140, maxHeight: 320, overflowY: 'auto', border: '1px solid rgba(127,127,127,.3)', borderRadius: 6, padding: 4 }}>
+        <div
+          ref={listRef}
+          className="rvs-dirlist"
+          // `overflowY` stays INLINE: `.rvs-dirlist` only restyles the scrollbar,
+          // so the list still scrolls if that stylesheet were ever missing.
+          style={{ flex: 1, minHeight: 140, maxHeight: 320, overflowY: 'auto', border: '1px solid rgba(127,127,127,.3)', borderRadius: 6, padding: 4 }}
+        >
           {entries.map((entry) => (
             <div
               key={entry.path}

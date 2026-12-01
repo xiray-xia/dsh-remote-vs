@@ -14,6 +14,8 @@
  *    tokens that contain a `/` (`v_sys/system/core.c`) are offered;
  *  - a `:line` / `:line:col` suffix is stripped (`src/a.ts:12:5` → `src/a.ts`);
  *  - URLs, flags (`--opt/x`) and pure numbers are not links;
+ *  - a line the terminal WRAPPED is read as one logical line (a long path spans
+ *    several buffer rows, and the click must still mean the whole path);
  *  - resolution never guesses silently: it returns a CANDIDATE list, and the
  *    caller validates each candidate against the host before acting.
  */
@@ -26,6 +28,37 @@ export interface TerminalPathToken {
   end: number
   /** The path itself, with any `:line(:col)` suffix removed. */
   path: string
+}
+
+/** One PHYSICAL buffer row of a logical terminal line (xterm wraps long output). */
+export interface TerminalRow {
+  /** 0-based buffer line number of the row. */
+  line: number
+  /** The row's text, with its trailing blanks already trimmed. */
+  text: string
+}
+
+/** One clickable piece of a path: the part of it that sits on ONE physical row. */
+export interface TerminalPathLink {
+  /** The whole path, even when xterm split it over several rows. */
+  path: string
+  /** 0-based buffer line number of the piece. */
+  line: number
+  /** 0-based column of the piece's first character inside that row. */
+  start: number
+  /** 0-based column of the piece's LAST character (inclusive). */
+  end: number
+}
+
+/**
+ * The parts of xterm's buffer/line API this module needs, stated structurally so
+ * the wrapping rules stay testable without a terminal (xterm's own `IBuffer`
+ * satisfies it).
+ */
+export interface TerminalBufferLike {
+  /** Number of buffer lines (scrollback included). */
+  readonly length: number
+  getLine(index: number): { readonly isWrapped: boolean; translateToString(trimRight?: boolean): string } | undefined
 }
 
 /** Everything {@link resolutionCandidates} may use to anchor a relative token. */
@@ -133,6 +166,85 @@ export function findTerminalPathTokens(text: string): TerminalPathToken[] {
     tokens.push({ start: matchStart, end: matchStart + raw.length - 1, path: raw })
   }
   return tokens
+}
+
+/**
+ * The physical rows of the LOGICAL line a buffer row belongs to, in order.
+ *
+ * xterm wraps output wider than the window into several buffer rows and flags
+ * every continuation with `isWrapped`; the link provider is asked once per row
+ * (`provideLinks(bufferLineNumber)`), so a row in the middle of a wrapped path
+ * has to walk BACK to the line's first row before its text means anything.
+ * `trimRight` keeps each row's columns aligned with its pieces — trailing
+ * blanks are not part of the line, and a continuation row is full-width anyway.
+ *
+ * @param buffer - the terminal's active buffer (see `TerminalBufferLike`).
+ * @param lineNumber - 1-based buffer line number xterm asked about.
+ */
+export function logicalTerminalRows(buffer: TerminalBufferLike, lineNumber: number): TerminalRow[] {
+  let start = lineNumber - 1
+  while (start > 0 && buffer.getLine(start)?.isWrapped === true) start -= 1
+  const rows: TerminalRow[] = []
+  for (let index = start; index < buffer.length; index += 1) {
+    const line = buffer.getLine(index)
+    if (line === undefined) break
+    if (index > start && !line.isWrapped) break
+    rows.push({ line: index, text: line.translateToString(true) })
+  }
+  return rows
+}
+
+/**
+ * Path links for one LOGICAL line, split where xterm physically wrapped it.
+ *
+ * A terminal prints one logical line into several buffer rows when the text is
+ * wider than the window, and xterm asks the link provider once per ROW. Reading
+ * only the hovered row (what the provider used to do) offered the visible
+ * fragment of a long path as a link: `jumpToTerminalPath` then stat'ed a path
+ * that does not exist and the click answered "not found" — the wrapped-path bug.
+ * Concatenating the rows reconstructs the printed line, so the token IS the path
+ * the user sees; each piece keeps its own row and columns so link ranges (and
+ * the hover underline) stay on the glyphs that make it up.
+ *
+ * @param rows - one logical line's physical rows, in printing order (`line` is
+ *   the buffer line number; `text` is that row's content, trailing blanks
+ *   trimmed). The caller collects them by following xterm's `isWrapped` flags.
+ */
+export function terminalPathLinks(rows: readonly TerminalRow[]): TerminalPathLink[] {
+  // Where each row starts in the concatenated line. Offsets, not a
+  // per-character map: a logical line can be enormous (`cat` of a minified
+  // file), and one object per character would be the only real cost here.
+  const offsets: number[] = []
+  let joined = ''
+  for (const row of rows) {
+    offsets.push(joined.length)
+    joined += row.text
+  }
+  const links: TerminalPathLink[] = []
+  /** Rows are visited in increasing token order, so the row cursor only moves on. */
+  let cursor = 0
+  const locate = (index: number): { line: number; column: number } | undefined => {
+    while (cursor + 1 < offsets.length && (offsets[cursor + 1] as number) <= index) cursor += 1
+    const row = rows[cursor]
+    const offset = offsets[cursor]
+    if (row === undefined || offset === undefined || index < offset) return undefined
+    return { line: row.line, column: index - offset }
+  }
+  for (const token of findTerminalPathTokens(joined)) {
+    let piece: TerminalPathLink | undefined
+    for (let index = token.start; index <= token.end; index += 1) {
+      const where = locate(index)
+      if (where === undefined) break
+      // Same row and the next column: extend the piece instead of starting one.
+      if (piece !== undefined && piece.line === where.line && piece.end + 1 === where.column) {
+        piece.end = where.column
+        continue
+      }
+      piece = { path: token.path, line: where.line, start: where.column, end: where.column }
+      links.push(piece)
+    }
+  }
+  return links
 }
 
 /**

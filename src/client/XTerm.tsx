@@ -17,8 +17,9 @@ import {
   terminalMenuState,
 } from './vsc/terminal-clipboard.ts'
 import { terminalTheme } from './vsc/terminal-theme.ts'
-import { findTerminalPathTokens } from './vsc/terminal-links.ts'
+import { logicalTerminalRows, terminalPathLinks } from './vsc/terminal-links.ts'
 import { registerTerminalPaste } from './terminal-input.ts'
+import { subscribeTerminalSettings, terminalSettingsSnapshot } from './terminal-settings.ts'
 import { createTerminalWriter } from './vsc/terminal-writer.ts'
 import { applyTerminalInput } from './vsc/terminal-line.ts'
 
@@ -139,7 +140,9 @@ export function XTerm(props: {
     if (host === null) return
     const term = new Terminal({
       cursorBlink: true,
-      fontSize: 13,
+      // Read once at mount: later changes arrive through the store subscription
+      // below (this effect is mount-once, a re-mount would reconnect the PTY).
+      fontSize: terminalSettingsSnapshot().fontSize,
       fontFamily: propsRef.current.fontFamily ?? 'var(--ds-font-family-code, ui-monospace, monospace)',
       minimumContrastRatio: 7,
       theme: terminalTheme(isDarkScheme()),
@@ -186,6 +189,11 @@ export function XTerm(props: {
      *
      * Only paths the tokenizer accepts become links, and the modifier is checked
      * in `activate`: plain clicks keep their normal text-selection behaviour.
+     *
+     * The provider is asked once per buffer ROW, and xterm wraps long output into
+     * several rows: the logical line is rebuilt for whatever row was asked about,
+     * so a path wider than the window is offered as ONE link (its pieces live on
+     * their own rows) instead of as unusable fragments.
      */
     const linkProvider: ILinkProvider = {
       provideLinks: (lineNumber, callback) => {
@@ -193,36 +201,26 @@ export function XTerm(props: {
           callback(undefined)
           return
         }
-        const line = term.buffer.active.getLine(lineNumber - 1)
-        if (line === undefined) {
-          callback(undefined)
-          return
-        }
-        // `trimRight` keeps the columns aligned with the buffer (a wrapped line's
-        // trailing blanks must not shift the token indexes).
-        const text = line.translateToString(true)
-        const tokens = findTerminalPathTokens(text)
-        if (tokens.length === 0) {
-          callback(undefined)
-          return
-        }
-        const links: ILink[] = tokens.map(token => ({
-          range: {
-            start: { x: token.start + 1, y: lineNumber },
-            end: { x: token.end + 1, y: lineNumber },
-          },
-          text: token.path,
-          activate: (event: MouseEvent, linkText: string) => {
-            // Ctrl (or Cmd on a Mac): a plain click stays a plain click, so
-            // selecting text near a path is not hijacked.
-            if (!event.ctrlKey && !event.metaKey) return
-            propsRef.current.onPathClick?.(linkText, {
-              ...(cwd === undefined ? {} : { cwd }),
-              ...(propsRef.current.home === undefined ? {} : { home: propsRef.current.home }),
-            })
-          },
-        }))
-        callback(links)
+        const links: ILink[] = terminalPathLinks(logicalTerminalRows(term.buffer.active, lineNumber))
+          // Only the asked-about row's pieces: a link belongs to the row it is on.
+          .filter(link => link.line === lineNumber - 1)
+          .map(link => ({
+            range: {
+              start: { x: link.start + 1, y: link.line + 1 },
+              end: { x: link.end + 1, y: link.line + 1 },
+            },
+            text: link.path,
+            activate: (event: MouseEvent, linkText: string) => {
+              // Ctrl (or Cmd on a Mac): a plain click stays a plain click, so
+              // selecting text near a path is not hijacked.
+              if (!event.ctrlKey && !event.metaKey) return
+              propsRef.current.onPathClick?.(linkText, {
+                ...(cwd === undefined ? {} : { cwd }),
+                ...(propsRef.current.home === undefined ? {} : { home: propsRef.current.home }),
+              })
+            },
+          }))
+        callback(links.length === 0 ? undefined : links)
       },
     }
     const linkRegistration = term.registerLinkProvider(linkProvider)
@@ -302,6 +300,31 @@ export function XTerm(props: {
         }
       },
     }
+
+    /**
+     * Font size is a SHARED preference (every terminal tab follows it), so it
+     * cannot ride the props of a mount-once terminal: a prop change would have to
+     * come through a re-mount, and re-mounting drops the PTY. Subscribing instead
+     * keeps the session and still resizes the grid.
+     *
+     * The re-fit matters as much as the assignment: a bigger glyph means fewer
+     * columns, and if the new size never reached the PTY the remote shell would
+     * keep drawing at the old width (long lines wrap in the wrong place).
+     */
+    let appliedFontSize = term.options.fontSize
+    const unsubscribeFontSize = subscribeTerminalSettings(() => {
+      const next = terminalSettingsSnapshot().fontSize
+      if (next === appliedFontSize) return
+      appliedFontSize = next
+      try {
+        term.options.fontSize = next
+      } catch {
+        // Terminal disposed between the store change and this callback.
+        return
+      }
+      // `pushSize` re-fits and only sends when the resulting grid really changed.
+      pushSize()
+    })
 
     /**
      * Terminal input, chunked because `onData` hands over a whole PASTE at
@@ -553,6 +576,7 @@ export function XTerm(props: {
     term.focus()
     return () => {
       liveRef.current = undefined
+      unsubscribeFontSize()
       unflip()
       unregisterPaste()
       linkRegistration.dispose()

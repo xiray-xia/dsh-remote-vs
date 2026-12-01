@@ -13,6 +13,13 @@ import { RemoteApiError, api } from './api.ts'
 import { XTerm } from './XTerm.tsx'
 import { TerminalSnippets } from './TerminalSnippets.tsx'
 import { pasteIntoTerminal } from './terminal-input.ts'
+import {
+  stepTerminalFontSize,
+  subscribeTerminalSettings,
+  terminalSettingsSnapshot,
+  updateTerminalSettings,
+} from './terminal-settings.ts'
+import { FONT_MAX, FONT_MIN } from './vsc/editor-settings.ts'
 import { cdCommand } from './shell.ts'
 import { jumpToTerminalPath, type TerminalRequest } from './store.tsx'
 import { optionStyle } from './ui.tsx'
@@ -216,6 +223,12 @@ export function TerminalView(props: {
     () => terminalSurfaceOwnedBy(terminalOwner, surfaceId.current),
   )
   const [alias, setAlias] = useState<string>(readAlias)
+  /**
+   * Shared terminal type size (every tab follows it, hidden ones included).
+   * Read through the store rather than local state: the terminal panel renders
+   * one `XTerm` per tab, and the size must mean the same thing in all of them.
+   */
+  const terminalFont = useSyncExternalStore(subscribeTerminalSettings, terminalSettingsSnapshot)
   const [tabs, setTabs] = useState<TermTab[]>(() => readStoredTabs().map(row => ({
     id: row.id,
     alias: row.alias,
@@ -416,6 +429,23 @@ export function TerminalView(props: {
     <div className="rvs-pane grow">
       <div className="rvs-header">
         <span className="rvs-title">{t('tab.terminal')}</span>
+        {/* Terminal type size. Sits next to the title (not in a settings page):
+            output that does not fit on screen is the reason to reach for it, and
+            the reader is looking at the terminal when that happens. */}
+        <IconButton
+          title={t('term.fontSmaller')}
+          onClick={() => updateTerminalSettings({ fontSize: stepTerminalFontSize(-1) })}
+          disabled={terminalFont.fontSize <= FONT_MIN}
+        >
+          <span className="rvs-font-glyph">A−</span>
+        </IconButton>
+        <IconButton
+          title={t('term.fontLarger')}
+          onClick={() => updateTerminalSettings({ fontSize: stepTerminalFontSize(1) })}
+          disabled={terminalFont.fontSize >= FONT_MAX}
+        >
+          <span className="rvs-font-glyph">A+</span>
+        </IconButton>
         {/* The "常用指令" library: a personal list of name+command pairs that
             paste into the active terminal without pressing Enter. */}
         <TerminalSnippets

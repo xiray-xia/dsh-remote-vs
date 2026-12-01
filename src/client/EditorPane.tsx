@@ -54,7 +54,9 @@ import {
   type EditorSettings,
 } from './vsc/editor-settings.ts'
 import { detectIndentLabel } from './vsc/editor-langs.ts'
+import { editorTabMenuEntries } from './editor-tab-menu.ts'
 import {
+  ContextMenu,
   IconButton,
   IconClose,
   IconCode,
@@ -67,7 +69,9 @@ import {
   IconWrap,
   MiniSpinner,
   Segmented,
+  useContextMenu,
   baseName,
+  copyText,
   confirmDialog,
   mimeFor,
   toast,
@@ -370,6 +374,24 @@ function StatusBar(props: {
 export function EditorPane(props: { visible: boolean }): ReactNode {
   const store = useExplorer()
   const { t, tabs, activeTab, alias } = store
+  /**
+   * Right-click menu on a FILE tab: copy the path, or go where the file lives.
+   *
+   * The entries themselves live in `editor-tab-menu.ts` — pure, so the gate can
+   * drive them with a fake action bag instead of mounting this component.
+   */
+  const tabMenu = useContextMenu()
+  const openTabMenu = useCallback((event: React.MouseEvent, tab: EditorTab): void => {
+    const entries = editorTabMenuEntries(tab, t, {
+      copy: (text) => { void copyText(text) },
+      toast: (message) => { toast(message) },
+      revealInExplorer: store.revealInExplorer,
+      openTerminalAt: store.openTerminalAt,
+    })
+    if (entries === undefined) return
+    event.preventDefault()
+    tabMenu.open(event.clientX, event.clientY, entries)
+  }, [store, t, tabMenu])
   // Commands run in `repoRoot`, not in the workspace root: a repository that
   // lives in a subdirectory (`repoSubdir`) would otherwise get a workspace-
   // relative path and fail with `no such path`.
@@ -1236,6 +1258,16 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
 
   return (
     <div className="rvs-pane grow rvs-edge" style={{ ...(fontStyle ?? {}), position: 'relative' }}>
+      {/* The tab's right-click menu (see `openTabMenu`). Portalled to the body by
+          `ContextMenu`, so its position here in the tree is irrelevant. */}
+      {tabMenu.menu !== undefined && (
+        <ContextMenu
+          x={tabMenu.menu.x}
+          y={tabMenu.menu.y}
+          entries={tabMenu.menu.entries}
+          onClose={tabMenu.close}
+        />
+      )}
       {/* Tab strip: switch / close / dirty dot / diff glyph. Middle-click closes
           too — the muscle memory shared with VS Code and browsers. */}
       <div className="rvs-etabs" role="tablist" aria-label={t('editor.tabsLabel')}>
@@ -1257,6 +1289,7 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
               className={`rvs-etab${active ? ' active' : ''}${tabIsDiff ? ' rvs-etab-diff' : ''}`}
               title={tabIsDiff ? `${tab.rel}${t('editor.diffSuffix')}` : tab.fullPath}
               onClick={() => store.activateTab(tab.id)}
+              onContextMenu={(event) => openTabMenu(event, tab)}
               onAuxClick={(event) => {
                 if (event.button !== 1) return
                 event.preventDefault()

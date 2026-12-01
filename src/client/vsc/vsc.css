@@ -480,6 +480,57 @@ body:not([data-ds-dark-theme]) .rvs-root:not(.rvs-float-window):not(.rvs-center)
   background: transparent;
 }
 
+/**
+ * The remote-directory picker's listing (`RemoteDirectoryPicker`).
+ *
+ * Two problems this class exists for:
+ *  1. the browser default scrollbar on the dialog's canvas is a hairline —
+ *     visible enough to notice, too faint to aim at (the reported 「看不清」).
+ *     Opaque gray thumb on a transparent track: the same treatment as the
+ *     editor scroller further down.
+ *  2. BOTH notations are needed, and which one wins was MEASURED in the shell's
+ *     Chromium (see the harness in `.spike/verify-round`): with only the
+ *     `::-webkit-scrollbar` half the gutter stayed at the engine default 14px
+ *     and the thumb was the theme wash — the standard pair
+ *     (`scrollbar-color`/`scrollbar-width`) takes precedence and silently
+ *     ignored the pseudo-elements' width. So the colour is stated in both: the
+ *     standard pair for current Chromium/Electron, the pseudo half for engines
+ *     still on classic scrollbars.
+ *
+ * The wheel is handled in `wheel-scroll.ts`, not here: `overscroll-behavior`
+ * only stops scroll CHAINING, it cannot stop an ancestor listener from calling
+ * `preventDefault`.
+ */
+.rvs-dirlist {
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: auto;
+  scrollbar-color: rgba(121, 121, 121, .8) transparent;
+}
+
+.rvs-dirlist::-webkit-scrollbar {
+  width: 14px;
+  height: 14px;
+}
+
+.rvs-dirlist::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.rvs-dirlist::-webkit-scrollbar-thumb {
+  background: rgba(121, 121, 121, .8);
+  border: 3px solid transparent;
+  border-radius: 7px;
+  background-clip: padding-box;
+  min-height: 36px;
+}
+
+.rvs-dirlist::-webkit-scrollbar-thumb:hover {
+  background: rgba(150, 150, 150, .95);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}
+
 .rvs-vsplit-handle {
   flex: none;
   position: relative;
