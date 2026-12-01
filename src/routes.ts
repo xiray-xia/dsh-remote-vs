@@ -586,18 +586,21 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           // their listeners would keep the local ports bound until the Host
           // restarts. Close them BEFORE the connection they ride on goes away.
           forwards?.stopAlias(alias)
-          pool.forget(alias)
-          monitor.forget(alias)
-          forgetProcesses(alias)
-          void worlds.dropHost(alias).catch(() => undefined)
-          if (!store.remove(alias)) {
-            writeJson(res, 404, { error: `unknown host alias: ${alias}` })
-            return
-          }
-          void worlds.syncWorkspaces().catch(() => undefined)
-          writeJson(res, 200, { ok: true })
+        pool.forget(alias)
+        monitor.forget(alias)
+        forgetProcesses(alias)
+        void worlds.dropHost(alias).catch(() => undefined)
+        if (!store.remove(alias)) {
+          writeJson(res, 404, { error: `unknown host alias: ${alias}` })
           return
         }
+        // Awaited: the cascade removed this host's bindings, so the sync pass
+        // prunes their native Workspace registrations before we report success
+        // (the sidebar row is gone when the client refreshes its list).
+        await worlds.syncWorkspaces().catch(() => undefined)
+        writeJson(res, 200, { ok: true })
+        return
+      }
         const read = await readBodyOrError<Record<string, unknown>>(req, res, { objectOnly: true })
         if (!read.ok) return
         const body = read.body
@@ -1341,7 +1344,10 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           writeJson(res, 404, { error: `unknown workspace id: ${id}` })
           return
         }
-        void worlds.syncWorkspaces().catch(() => undefined)
+        // Awaited so the response means "unbound": the sync pass prunes the
+        // stale native Workspace registration (see worlds.syncWorkspaces), so
+        // the sidebar row is already gone when the client refreshes.
+        await worlds.syncWorkspaces().catch(() => undefined)
         writeJson(res, 200, { ok: true })
       },
     },

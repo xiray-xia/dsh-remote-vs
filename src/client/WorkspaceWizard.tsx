@@ -222,6 +222,7 @@ export function WorkspaceWizard(props: {
       <div style={{ marginTop: 8, fontWeight: 600 }}>{t('ws.step1')}</div>
       <Row>
         <select
+          className="rvs-dropdown"
           value={alias}
           disabled={disabled || props.hosts.length === 0}
           onChange={(e) => pick(e.target.value)}

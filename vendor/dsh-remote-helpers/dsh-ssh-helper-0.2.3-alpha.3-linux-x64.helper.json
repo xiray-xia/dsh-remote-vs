@@ -1,0 +1,20 @@
+{
+  "kind": "executable",
+  "version": "0.2.3-alpha.3",
+  "platform": "linux-x64",
+  "target": "node24-linux-x64",
+  "tarball": "dsh-ssh-helper-0.2.3-alpha.3-linux-x64.tar.gz",
+  "tarballSha256": "5429ff8e390a5ac29e5aa72bfd7c3dea2bbb5b03335e4210bb56d0e82572e4f0",
+  "binarySha256": "be00e22ad38269645ff638c4853bb5100b2ed9660d2dfd49a6f4aca1c5b5d46a",
+  "protocol": 3,
+  "nodeVersion": "v24.23.0",
+  "glibcCeiling": "2.35",
+  "builtAt": "2026-12-01T10:20:32+08:00",
+  "builtOn": "WSL2 Ubuntu-22.04 (glibc 2.35), build host node v24.21.0 / pkg-embedded node v24.23.0, pnpm 11.28.5, tag dsh-v0.2.3-alpha.3 (841f76d3c51966375ebed9b25512ebce4ac02079)",
+  "sourcePatch": [
+    "glibc-ceiling.patch",
+    "ssh-helper-runtime-deps.patch",
+    "pkg-sea-bare-import.patch"
+  ],
+  "notes": "Protocol 3 (generation G3: adds fs.writeBytes, 8 MiB per call, on top of G2 fs.patch/fs.delete/fs.move). Three upstream tag defects needed source patches: (1) @deepseek-ai/dsh-error is a required peer of dsh-llm/dsh-sandbox/dsh-subprocess/dsh-win32-process but missing from packages/ssh/ssh-helper-runtime dependencies -> verifyRuntimeClosure aborts; (2) @deepseek-ai/dsh-fs-patch is a dependency of dsh-fs-local but compileRuntime() only builds packages listed in that manifest, so its lib/ never existed -> handshake ERR_MODULE_NOT_FOUND; (3) 0.2.3-alpha.3 adds @deepseek-ai/dsh-attachment as a required peer of dsh-ptc-runtime, also missing from the manifest -> closure gate aborts. All three are fixed by ssh-helper-runtime-deps.patch (3 added dependencies). One build-environment defect also needed a patch: @yao-pkg/pkg 6.21.0 SEA resolves a bare import made from a file OUTSIDE the snapshot starting at the mount point (/snapshot/node_modules), while the payload is stored at /snapshot/<project>/.../staging/node_modules; 0.2.3-alpha.3's new scoped-repl PTC evaluates programs as real files, so verify-ssh-helper-artifact failed native-flock with ERR_MODULE_NOT_FOUND (the rc.4 generation ran PTC in-process and never hit this). pkg-sea-bare-import.patch starts that lookup at the packaged entrypoint's directory instead; apply it to node_modules/@yao-pkg/pkg/prelude/sea-bootstrap.bundle.js after pnpm install (it is a dependency patch, not a repo source patch). glibc ceiling relaxed from upstream 2.28 to 2.35 because there is no docker for the manylinux pty recompile and the fleet glibc is 2.35. Official 8-check suite passed (verify-ssh-helper-artifact --archive=... --sandbox=required): executable-handshake, guarded-files-and-streams, managed-process-output, process-cancellation, native-pty, native-flock, embedded-ptc-and-deadline, sandbox-enforcement. pkg 6.21.0 resolves the latest Node 24.x from nodejs.org at build time; on 2026-12-01 that was v24.23.0 (the rc.4 build on 2026-11-18 had v24.22.3)."
+}

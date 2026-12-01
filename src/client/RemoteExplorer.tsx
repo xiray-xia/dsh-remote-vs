@@ -2641,7 +2641,14 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
         onSelect: () => {
           if (chatTarget.sessionId === undefined) return
           for (const item of targets) {
-            insertRemoteReference(ctx, chatTarget.sessionId, repoRoot ?? root, item.path, item.isDir)
+            // The mention is WORKSPACE-relative: the model resolves it against
+            // the session workspace root. `repoRoot` is the SCM panel's selected
+            // repository, which may be a SUBDIRECTORY of the workspace (or an
+            // enclosing repository above it) — rooting mentions there made every
+            // file outside that repository unrepresentable and every file inside
+            // it off by the repository prefix. See the reference-root rule in
+            // composer.ts's `remoteRelativePath`.
+            insertRemoteReference(ctx, chatTarget.sessionId, root, item.path, item.isDir)
           }
         },
         disabled: !chatEnabled,
@@ -2887,7 +2894,9 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     cancelRename: () => setRenaming(undefined),
     reference: (entry) => {
       if (chatTarget.sessionId === undefined) return
-      insertRemoteReference(ctx, chatTarget.sessionId, repoRoot ?? root, entry.path, entry.isDir)
+      // Workspace-rooted, never `repoRoot`: see the rule at the context-menu
+      // call site above (the selected repository may be a workspace subdir).
+      insertRemoteReference(ctx, chatTarget.sessionId, root, entry.path, entry.isDir)
     },
     keyDown: onRowKeyDown,
     focusPath: (path) => { setFocusedPath(path) },

@@ -53,7 +53,7 @@ export interface SelectionPopupControls<T> {
   /** The current popup (null = hidden). */
   popup: SelectionPopup<T> | null
   /** Attach to the portaled button element. */
-  buttonRef: RefObject<HTMLButtonElement>
+  buttonRef: RefObject<HTMLButtonElement | null>
   /** Anchor the popup above a selection (viewport-clamped). */
   show(insert: T, left: number, top: number): void
   /** Hide the popup (idempotent). */

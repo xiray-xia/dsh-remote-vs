@@ -502,6 +502,7 @@ function Shell(props: { ctx: Context; visible: boolean }): ReactNode {
               workspaces={store.workspaces}
               routing={store.routing}
               onChanged={store.refreshAll}
+              visible={panelLive('workspaces')}
               onOpenFiles={openWorkspaceFiles}
             />
           </div>

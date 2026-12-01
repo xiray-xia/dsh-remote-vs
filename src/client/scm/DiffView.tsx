@@ -419,7 +419,7 @@ function createSideTokens(text: string, lang: LangId | undefined): SideTokens {
  * a `thin`, low-contrast thumb it read as "there is no horizontal scrollbar".
  */
 function HScrollBar(props: {
-  barRef: React.RefObject<HTMLDivElement>
+  barRef: React.RefObject<HTMLDivElement | null>
   width: number
   hint: string
   onScroll: (left: number) => void
@@ -1063,7 +1063,10 @@ export function DiffView(props: { tab: EditorTab; visible: boolean; offline?: bo
                 tabId={tab.id}
                 ctx={store.ctx}
                 sessionId={chat.sessionId}
-                remoteRoot={store.repoRoot ?? store.root}
+                // Workspace-rooted, not `repoRoot`: a mention is resolved by the
+                // model against the session workspace root, while the selected
+                // repository may be a workspace subdirectory.
+                remoteRoot={store.root}
                 chatEnabled={chatEnabled}
                 addLabel={t('files.addToConversation')}
                 onSave={() => { void saveAfter() }}

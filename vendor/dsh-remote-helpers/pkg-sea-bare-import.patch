@@ -1,0 +1,30 @@
+--- a/node_modules/@yao-pkg/pkg/prelude/sea-bootstrap.bundle.js
++++ b/node_modules/@yao-pkg/pkg/prelude/sea-bootstrap.bundle.js
+@@ -2992,6 +2992,18 @@
+       }
+       return null;
+     }
++    // DSH local-build fix: pkg's SEA manifest stores provider paths below the
++    // snapshot mount (e.g. /snapshot/<project>/.../staging/node_modules), so a
++    // bare import from a file outside the snapshot must start package lookup at
++    // the packaged entrypoint's directory instead of the mount point.
++    function resolvePackageStartDir(mountPoint) {
++      const argv1 = process.argv[1];
++      if (typeof argv1 === 'string' && argv1.length > mountPoint.length + 1 && argv1.startsWith(mountPoint + '/')) {
++        const slash = argv1.lastIndexOf('/');
++        if (slash > mountPoint.length) return argv1.slice(0, slash);
++      }
++      return mountPoint;
++    }
+     function resolveBareSpecifier(specifier, context, nextResolve) {
+       if (isNodeBuiltin(specifier)) {
+         return nextResolve(specifier, context);
+@@ -3027,7 +3039,7 @@
+           if (!mp) continue;
+           const result = resolvePackageInVFS(
+             vfs,
+-            mp,
++            resolvePackageStartDir(mp),
+             packageName,
+             packageSubpath,
+             context

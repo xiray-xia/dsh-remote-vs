@@ -12,6 +12,54 @@
  * scheme gets the GitHub-Light set from the `body:not(...)` block below).
  */
 
+/**
+ * Native `<select>` popups are painted by the browser from each `<option>`'s
+ * own computed colors. `Canvas`/`CanvasText` resolve against the PAGE's
+ * `color-scheme`, and DSH never switches that — it marks the theme on <body>
+ * (`body[data-ds-dark-theme]`) — so the open list stayed white in dark mode
+ * while the closed control was dark.
+ *
+ * The tokens live on <body>, NOT on `.rvs-root`, because the plugin also
+ * renders selects on the host Settings page (Remote hosts), outside the
+ * Workbench root. Values are OPAQUE on purpose — a popup cannot composite a
+ * translucent surface over the page — and measured with the WCAG formula:
+ *   light  #1f1f1f on #ffffff   ≈ 15.7:1
+ *   dark   #cccccc on #3c3c3c   ≈  7.1:1
+ */
+body {
+  --rvs-option-bg: #ffffff;
+  --rvs-option-fg: #1f1f1f;
+}
+
+body[data-ds-dark-theme] {
+  --rvs-option-bg: #3c3c3c;
+  --rvs-option-fg: #cccccc;
+}
+
+/**
+ * Selects whose popup needs theming: `.rvs-select` is the workbench's own
+ * dropdown, `.rvs-dropdown` marks the inline-styled native selects (Settings,
+ * host forms, workspace wizard). `color-scheme` is stated per theme so the
+ * popup's own chrome (scrollbar, focus ring) follows it too — `light dark`
+ * kept the UA on the page scheme, which never turns dark.
+ */
+.rvs-select,
+.rvs-dropdown {
+  color-scheme: light;
+}
+
+body[data-ds-dark-theme] .rvs-select,
+body[data-ds-dark-theme] .rvs-dropdown {
+  color-scheme: dark;
+}
+
+.rvs-select option,
+.rvs-dropdown option {
+  background-color: var(--rvs-option-bg);
+  color: var(--rvs-option-fg);
+}
+
+
 .rvs-root {
   --rvs-fg: var(--dsw-alias-label-primary, #e6e6e6);
   --rvs-fg2: var(--dsw-alias-label-secondary, #b9b9b9);
@@ -1000,12 +1048,16 @@ body:not([data-ds-dark-theme]) .rvs-fi {
   font: inherit;
   font-size: 12px;
   outline: none;
-  color-scheme: light dark;
+  color-scheme: light;
+}
+
+body[data-ds-dark-theme] .rvs-select {
+  color-scheme: dark;
 }
 
 .rvs-select option {
-  background: Canvas;
-  color: CanvasText;
+  background-color: var(--rvs-option-bg);
+  color: var(--rvs-option-fg);
 }
 
 /* ------------------------------------------------- conversation-view mount */

@@ -37,13 +37,27 @@ dsh plugin --profile web add dsh-remote-vs
 (From npm, recommended; installing straight from the repository also works:
 `dsh plugin --profile web add github:xiray-xia/dsh-remote-vs`.)
 
-**Requires DSH `0.2.2-rc.5` or newer and below `0.3.0`** (`engines.dsh` enforces the range;
-**adapted to and typechecked against `0.2.2-rc.5`**). On Host `0.2.2-rc.4` use plugin `0.23.0`; `0.2.2-rc.2` / `0.2.2-rc.3` use plugin `0.22.0`; on `0.2.2-alpha.3` / `0.2.2-rc.1` use `0.20.1`; the
+**Requires DSH `0.2.3-alpha.3` or newer and below `0.3.0`** (`engines.dsh` enforces the range;
+**adapted to and typechecked against `0.2.3-alpha.3`**). Note that the alpha.3 Host itself requires
+**Node `^24.22.3 || >=26.13.1`** — upgrade Node before DSH when Node is older. On Host `0.2.2-rc.5`
+use plugin `0.30.0`; on `0.2.2-rc.4` use plugin `0.23.0`; `0.2.2-rc.2` / `0.2.2-rc.3` use plugin `0.22.0`; on `0.2.2-alpha.3` / `0.2.2-rc.1` use `0.20.1`; the
 `0.2.2-alpha.2` generation needs `0.17.0`. `--profile web` selects which profile to install, so it has to go into the profile your Web GUI runs from (`web` is
 the common name; use your own profile's name). Desktop uses the reserved `desktop`
 profile instead — see [Desktop](#desktop-dsh-desktop) below.
 
-> **Upgrading from `0.22.0` (or older)**: the remote helper's wire protocol moves from **2 to 3** (`0.23.0` onward keeps the helper stable, and `0.23.0 → 0.24.0` re-pushes nothing).
+> **Upgrading from `0.30.0` (DSH `0.2.2-rc.5`) to this release**: the alpha.3 helper moves from
+> **G2 to G3** (adds `fs.writeBytes`, up to 8 MiB per call) while the **wire protocol stays 3**.
+> So:
+> - an existing host's old helper shares the plugin's protocol and is **not re-pushed
+>   automatically** (the upgrade self-heal only recognises a protocol difference);
+> - press **Deploy** once per host under Settings → Remote Hosts (or create a remote workspace,
+>   whose wizard pushes automatically) to move to G3; each host pays one ~47 MB upload, and the
+>   old version directory is kept remotely for rollback;
+> - not pushing still works: browsing/editing/terminal and text + patch/delete/move are
+>   unaffected, and only capabilities backed by `fs.writeBytes` (e.g. the experimental IM
+>   plugin staging a file attachment as bytes into a remote workspace) fail.
+>
+> **Upgrading from `0.22.0` (or older)**: the remote helper's wire protocol moves from **2 to 3** (`0.23.0` through `0.30.0` re-push nothing; `0.31.0` moves to G3, see above).
 > Existing host records are recognised as an older generation and the new helper is pushed
 > automatically on the first connection (this needs the old build to still be in the local
 > helper cache; if that cache was cleared, press **Push** once in Settings). Each host pays
@@ -72,7 +86,7 @@ Install either way:
 `desktop` is reserved for the Electron application: an **npm-installed `dsh` cannot manage
 it** (it answers `profile "desktop" is managed exclusively by the Electron application`),
 so one of the two routes above is required. The Desktop release version equals the DSH
-runtime it bundles, and it must satisfy `engines.dsh` (`>=0.2.2-rc.5`; check About);
+runtime it bundles, and it must satisfy `engines.dsh` (`>=0.2.3-alpha.3`; check About);
 older releases make the Plugins page refuse the install. Desktop opens no visible Web
 port, but the plugin's HTTP routes and terminal socket are forwarded through Desktop's
 Host (the terminal resolves its address from `__DSH_TRANSPORT__.streamBaseUrl`), so no
@@ -269,7 +283,7 @@ dsh_remote_vs/
 ├── vendor/dsh-remote-helpers/ # helper seeds (shipped, seeded into cache at startup, see below)
 ├── docs/                   # local-only working docs (only docs/media/ screenshots ship)
 │   ├── MAINTENANCE.md      # local-only (.gitignore), not shipped: upgrade impact, checklist, pitfalls, release
-│   ├── VERSION-HISTORY.md  # local-only: per-release change log (0.7.1 → 0.30.0)
+│   ├── VERSION-HISTORY.md  # local-only: per-release change log (0.7.1 → 0.31.0)
 │   └── GATES.md            # local-only: local gate inventory and measured assertion counts
 ├── locale/                 # bilingual plugin metadata
 └── lib/                    # build output (**must be committed**; only .map is ignored; restart after link install)
@@ -561,20 +575,27 @@ over helper RPC (fs) / ssh2 (processes), local stays untouched; both share one H
 Upstream never published helper binaries (all Release assets are empty), so this plugin builds its own:
 
 - Build machine: WSL2 Ubuntu-22.04 (glibc 2.35, matching the remote targets), build-host Node v24.21.0 + pnpm 11.28.5;
-  the node **embedded by pkg is v24.22.3** (that is what `helper.json`'s `nodeVersion` records)
-- Sources: the `dsh-v0.2.2-rc.4` tag (commit `3f321d32…`) — the **build baseline tracks the wire protocol version, not the Host version**;
-  this generation is **protocol 3 (G2)**: besides the hello protocol literal and `policySchema.additionalWritableRoots`,
-  it adds `fs.patch` / `fs.delete` / `fs.move` (31 vs 28 methods). **"Protocol 3" does not imply those three methods**:
-  the G1 generation (`dsh-v0.2.2-alpha.2`) also reports protocol 3 but lacks them, so the helper must be built from a
-  G2 tag (≥ alpha.3)
+  the node **embedded by pkg is v24.23.0** (that is what `helper.json`'s `nodeVersion` records; pkg 6.21.0 resolves
+  the latest 24.x patch release from nodejs.org at build time — v24.22.3 on the rc.4 build day)
+- Sources: the `dsh-v0.2.3-alpha.3` tag (commit `841f76d3…`) — the **build baseline tracks the wire protocol version, not the Host version**;
+  this generation is **protocol 3 (G3)**: on top of G2's `fs.patch` / `fs.delete` / `fs.move` it adds
+  `fs.writeBytes` (8 MiB per call, base64). **"Protocol 3" does not imply those methods are present**:
+  the G1 generation (`dsh-v0.2.2-alpha.2`) also reports protocol 3 but lacks patch/delete/move, and the
+  G2 generation (`dsh-v0.2.2-rc.4`) lacks `fs.writeBytes`, so the helper must be built from a G3 tag (`dsh-v0.2.3-alpha.3`)
 - Command: stock script `pnpm exec tsx scripts/build-exe-for-ssh-helper.ts --target=node24-linux-x64`
 - Deviation 1: no docker for the manylinux 2.28 rebuild, so a `DSH_GLIBC_CEILING`
   env override was added (default stays 2.28); this build targets 2.35 (see `glibc-ceiling.patch`)
-- Deviation 2: the upstream tag's own helper build path is missing two dependencies (`@deepseek-ai/dsh-error` is a
-  required peer, `@deepseek-ai/dsh-fs-patch` is never built into the runtime by `compileRuntime()`); without them the
-  closure gate aborts / the handshake fails with `ERR_MODULE_NOT_FOUND`. The patch is archived as `ssh-helper-runtime-deps.patch`
+- Deviation 2: the upstream tag's own helper build path is missing three dependencies (`@deepseek-ai/dsh-error` is a
+  required peer; `@deepseek-ai/dsh-fs-patch` and alpha.3's new `@deepseek-ai/dsh-attachment` are never built into the
+  runtime by `compileRuntime()`); without them the closure gate aborts / the handshake fails with
+  `ERR_MODULE_NOT_FOUND`. The patch is archived as `ssh-helper-runtime-deps.patch`
+- Deviation 3: `@yao-pkg/pkg` 6.21.0 SEA resolves a bare import made from a real file outside the snapshot starting at
+  the mount point `/snapshot/node_modules`, while the payload lives at `/snapshot/<project>/.../staging/node_modules`;
+  alpha.3's new scoped-repl PTC evaluates programs as real files, so the official `native-flock` check failed with
+  `ERR_MODULE_NOT_FOUND`. `pkg-sea-bare-import.patch` starts the lookup at the packaged entrypoint's directory; it
+  patches dependency sources (`node_modules/@yao-pkg/pkg/prelude/sea-bootstrap.bundle.js`) after `pnpm install`
 - Checks: stock `verify-ssh-helper-artifact.ts --archive=<tarball> --sandbox=required`, all 8 green
-- Size and cache: the linux-x64 archive is **47 MB** (47,234,718 B); cache `$DSH_HOME/dsh-remote-helpers/`
+- Size and cache: the linux-x64 archive is **47 MB** (47,497,147 B); cache `$DSH_HOME/dsh-remote-helpers/`
   (`*.tar.gz` + `.sha256` + `.helper.json` with binarySha256, feeding P2's helperHash)
 - Full rebuild procedure for upgrades: the local-only `docs/MAINTENANCE.md` §4 (gitignored, not distributed)
 
@@ -662,6 +683,7 @@ MIT © 2026 xiray-xia — see [LICENSE](./LICENSE).
 Third-party components bundled in or required by the published package are listed in
 [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md).
 
-The `vendor/` helper seed is built from DeepSeek Harness sources (MIT) at tag `dsh-v0.2.2-rc.4`
-with the stock build script; see "Self-built helper" above for the exact procedure and the two
-documented deviations (`glibc-ceiling.patch` and `ssh-helper-runtime-deps.patch` in the seed set).
+The `vendor/` helper seed is built from DeepSeek Harness sources (MIT) at tag `dsh-v0.2.3-alpha.3`
+with the stock build script; see "Self-built helper" above for the exact procedure and the three
+documented deviations (`glibc-ceiling.patch`, `ssh-helper-runtime-deps.patch` and
+`pkg-sea-bare-import.patch` in the seed set).

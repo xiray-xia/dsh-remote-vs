@@ -48,6 +48,12 @@ export declare class RemoteWorlds {
      */
     private readonly dialingRpc;
     private readonly fsViews;
+    /**
+     * Native Workspace registration id -> alias dir, refreshed by every
+     * `syncWorkspaces()`. DSH reports a sidebar workspace deletion by its own id,
+     * which carries no path, so this is the only way back to the binding.
+     */
+    private readonly nativeWorkspaces;
     private readonly fsReady;
     private readonly procs;
     /** Consecutive dial failures per alias; while the cooldown is set, no dial is attempted. */
@@ -131,6 +137,8 @@ export declare class RemoteWorlds {
     toSessionPath(route: Extract<WorldRoute, {
         kind: 'remote';
     }>, remoteAbsPath: string): string;
+    /** One binding's remote root, without a trailing slash (except `/` itself). */
+    private remoteRoot;
     /** Inverse of {@link toRemotePath}: the alias spelling of a remote path. */
     toAliasPath(route: Extract<WorldRoute, {
         kind: 'remote';
@@ -158,6 +166,21 @@ export declare class RemoteWorlds {
     note(route: WorldRoute, what: string): void;
     /** Ensure alias dirs + native registry entries for every binding. */
     syncWorkspaces(): Promise<void>;
+    /**
+     * A native Workspace under the alias root was deleted by the user (DSH's own
+     * sidebar): its binding follows — unbind + tombstone.
+     *
+     * The reverse direction is deliberately NOT symmetric: unbinding from this
+     * plugin keeps the native Workspace record (the user asked for exactly that —
+     * the workspace stays listed and only a fail-closed tombstone is added), while
+     * deleting the Workspace in DSH's sidebar is the user removing it outright, so
+     * the binding that named it goes with it. Without this, a deleted native
+     * workspace left a binding routing into an alias dir nobody can reach.
+     *
+     * @param nativeId - DSH's Workspace registration id.
+     * @returns the binding id that was removed, when one matched.
+     */
+    forgetNativeWorkspace(nativeId: string): string | undefined;
     /** Remote $HOME for one host alias (deploy record, else one probe). */
     homeFor(alias: string): Promise<string>;
     /** Best-effort remote mkdir -p (for paths the fs seam cannot create). */

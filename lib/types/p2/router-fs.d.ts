@@ -5,7 +5,7 @@
  * extra fields); unknown targets fail closed.
  */
 import { FileSystem } from '@deepseek-ai/dsh-fs';
-import type { FsDeleteOutcome, FsDirEntry, FsEditOutcome, FsEditRequest, FsInfo, FsMoveOutcome, FsPathInfo, FsTarget, FsVersion, FsWriteIntent, FsWriteOutcome } from '@deepseek-ai/dsh-fs';
+import type { FsDeleteOutcome, FsDirEntry, FsEditOutcome, FsEditRequest, FsInfo, FsMoveOutcome, FsPathInfo, FsTarget, FsVersion, FsWriteBytesOutcome, FsWriteIntent, FsWriteOutcome } from '@deepseek-ai/dsh-fs';
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox';
 export default class TransparentFileSystem extends FileSystem {
     static inject: string[];
@@ -85,6 +85,14 @@ export default class TransparentFileSystem extends FileSystem {
     }, signal?: AbortSignal): Promise<Uint8Array>;
     listDir(target: FsTarget, signal?: AbortSignal): Promise<FsDirEntry[]>;
     writeText(target: FsTarget, content: string, expected?: FsWriteIntent, signal?: AbortSignal, sandboxPolicy?: SandboxExecutionPolicy): Promise<FsWriteOutcome>;
+    /**
+     * alpha.3's `FileSystem` gained verbatim byte writes. The base class rejects
+     * them, so a router that only forwards text silently turned every remote byte
+     * write (document-preview renders, attachment materialization) into a
+     * capability regression. Delegate like `writeText`; a provider from an older
+     * generation still fails as a typed `FsError` instead of a `TypeError`.
+     */
+    writeBytes(target: FsTarget, data: Uint8Array, expected?: FsWriteIntent, signal?: AbortSignal, sandboxPolicy?: SandboxExecutionPolicy): Promise<FsWriteBytesOutcome>;
     editText(target: FsTarget, edit: FsEditRequest, expected?: {
         version: FsVersion;
     }, signal?: AbortSignal, sandboxPolicy?: SandboxExecutionPolicy): Promise<FsEditOutcome>;

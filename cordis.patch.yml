@@ -53,37 +53,35 @@
       name: dsh-remote-vs/p2-router-refs
       inject: [localFileReferences, remoteWorlds]
 
-    # Remote agent preset, bound to this bundle's lifecycle.
-    # Mirrored from preset-standard @ dsh 0.2.2-rc.4. rc.4 note: the stock
-    # `presets/standard.patch.yml` is byte-identical to rc.2 (verified by hash),
-    # so this round adds no mirror delta — only the intentional diffs below.
-    # Mirrored from preset-standard @ dsh 0.2.2-rc.2. rc.2 deltas adopted:
-    #   skill-filesystem customSkillDirs, tool-subagent-control interrupt:false,
-    #   tool-office row.
-    # Mirrored from preset-standard @ dsh 0.2.2-alpha.2 with these diffs:
+    # Mirrored from preset-standard @ dsh 0.2.3-alpha.3. alpha.3 deltas adopted:
+    #   tool-office renamed tool-document, new tool-cordis row, tool-fs no longer
+    #   writes applyPatch (it now defaults to the resolved edit value, so the
+    #   remote preset keeps offering apply_patch without stating it), and the
+    #   stock tool-bash/tool-pwsh platform pair is still replaced by our isolated
+    #   remote shell group below.
+    # Earlier mirror history (kept so a future diff against stock stays obvious):
+    #   rc.4 note: stock standard.patch.yml was byte-identical to rc.2.
+    #   rc.2 deltas: skill-filesystem customSkillDirs, tool-subagent-control
+    #   interrupt:false, tool-office row.
+    # Intentional diffs from stock (do NOT re-add these to the mirror):
     #   1. persona prefix reframed for remote SSH work (transparent routing);
     #   2. tool-bash moved into an isolated shell group with our routed bash
     #      executor (stock root shell stays pwsh on Windows);
     #   3. tool-pwsh row dropped;
-    #   4. tool-fs `applyPatch: true` — intentional divergence from stock's
-    #      `false`: 0.23.0 speaks helper protocol 3, so the remote half really
-    #      implements patch/delete/move (fs.patch/fs.delete/fs.move) and the
-    #      apply_patch tool is no longer a local-only promise. Stock default stays
-    #      false for compositions that do not mount our remote fs.
+    #   4. tool-fs applyPatch: the remote world speaks helper protocol 3 and
+    #      implements fs.patch/delete/move, so apply_patch must stay offered.
+    #      Since alpha.3 applyPatch defaults to `edit`, the key is no longer
+    #      written here; stock and this mirror therefore agree on the value.
     # Everything else is byte-identical so future diffs against stock stay obvious.
-    # alpha.3 note: stock dropped `toolFilter` (subagent children now inherit
-    # the parent composition; fork must not select presets) — our mirror drops
-    # both blocks with it.
+    # alpha.3 note: stock dropped `toolFilter` (subagent children now inherit the
+    # parent composition; fork must not select presets) — our mirror drops both
+    # blocks with it.
     # alpha.4 note: stock added `tool-plugin-market` (disabled: true in every
-    # preset) right after `tool-plugin-manager` — mirrored here for the same
-    # reason as above: a row missing from the mirror is a preset that silently
-    # loads a different toolset than stock.
+    # preset) right after `tool-plugin-manager`.
     # 0.2.2-alpha.2 note: stock dropped `tool-subagent-list-agents` (the
     # `dsh-tool-subagent-control/list-agents` subpath is gone from the package),
     # renamed `modelSelectionSettings` to `modelSelection` + `modelDiscovery`,
-    # and made the plugin-manager row conditional on `profileContext`. All
-    # three are mirrored here: the first one is a hard module-resolution error,
-    # the other two are schema drift.
+    # and made the plugin-manager row conditional on `profileContext`.
     - id: preset-remote
       name: '@deepseek-ai/dsh-agent-preset'
       config:
@@ -122,11 +120,6 @@
                 name: '@deepseek-ai/dsh-tool-bash'
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
-            config:
-              # Intentional divergence from the stock `false`: the remote world
-              # serves protocol 3 (fs.patch/fs.delete/fs.move), so apply_patch is
-              # real for remote files as well as local ones. Stock stays false.
-              applyPatch: true
           - id: tool-fs-search
             name: '@deepseek-ai/dsh-tool-fs-search'
             config:
@@ -155,58 +148,18 @@
               - id: plan-mode
                 name: '@deepseek-ai/dsh-plan-mode'
                 config:
-                  section: >
-                    You are in plan mode. Stay in plan mode until the user approves your plan through exit_plan_mode
-                    or switches the session mode. Imperative
-                    language to implement changes means plan the implementation, not
-                    execute it. A user's conversational agreement — including an
-                    answer confirming something you asked — approves nothing and
-                    does not end plan mode; fold the confirmed decision into the
-                    plan and submit it through exit_plan_mode.
+                  section: |
+                    You are in plan mode. Stay in plan mode until the user approves your plan through exit_plan_mode or switches the session mode. Imperative language to implement changes means plan the implementation, not execute it. A user's conversational agreement — including an answer confirming something you asked — approves nothing and does not end plan mode; fold the confirmed decision into the plan and submit it through exit_plan_mode.
 
+                    Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and patterns over new machinery.
 
-                    Explore first. Use non-mutating reads, searches, static
-                    analysis, and checks to ground the plan in the actual
-                    repository. Do not edit or write files, change configuration,
-                    run formatters or code generation that rewrites tracked files,
-                    commit, or otherwise carry out the plan. Prefer existing
-                    functions and patterns over new machinery.
+                    The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the tool catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
 
+                    Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior works when you can find out.
 
-                    The tool catalog stays the same across modes for request-cache
-                    stability. These plan-mode rules override any later tool
-                    description or guidance that suggests using mutation tools;
-                    those tools remain listed to keep the tool catalog unchanged. Do
-                    not use todo_write to track this planning phase: it tracks
-                    implementation after an approved plan, while the plan itself
-                    belongs in exit_plan_mode.
+                    Make the plan decision-complete: state the goal and success criteria; group implementation changes by subsystem; identify public API, schema, and data-flow changes; cover edge cases, failure modes, tests, acceptance criteria, and explicit assumptions. Keep it concise enough to review but detailed enough that another engineer can implement it without making design decisions.
 
-
-                    Resolve discoverable facts by inspection. Use ask_user_question
-                    only for user-owned choices or material ambiguity that
-                    inspection cannot answer. Do not ask the user where code lives
-                    or how current behavior works when you can find out.
-
-
-                    Make the plan decision-complete: state the goal and success
-                    criteria; group implementation changes by subsystem; identify
-                    public API, schema, and data-flow changes; cover edge cases,
-                    failure modes, tests, acceptance criteria, and explicit
-                    assumptions. Keep it concise enough to review but detailed
-                    enough that another engineer can implement it without making
-                    design decisions.
-
-
-                    When ready, call exit_plan_mode with the complete plan markdown,
-                    starting with a # title. Make exit_plan_mode the only and final
-                    tool call in that assistant response: it presents the plan for
-                    approval, and implementation begins only in a later step after
-                    approval. Do not paste the final plan as a plain reply or ask
-                    "should I proceed?" through prose or ask_user_question. If
-                    review rejects it, incorporate the feedback and present again.
-                    If the review channel is unavailable or aborted, stay in plan
-                    mode and ask the user to switch modes manually; do not proceed
-                    with implementation.
+                    When ready, call exit_plan_mode with the complete plan markdown, starting with a # title. Make exit_plan_mode the only and final tool call in that assistant response: it presents the plan for approval, and implementation begins only in a later step after approval. Do not paste the final plan as a plain reply or ask "should I proceed?" through prose or ask_user_question. If review rejects it, incorporate the feedback and present again. If the review channel is unavailable or aborted, stay in plan mode and ask the user to switch modes manually; do not proceed with implementation.
           - id: compaction
             name: cordis:group
             group: true
@@ -263,10 +216,12 @@
             config:
               fetch: true
               searchTimeoutMs: 60000
+          - id: tool-cordis
+            name: '@deepseek-ai/dsh-tool-cordis'
           - id: present
             name: '@deepseek-ai/dsh-tool-present'
-          - id: tool-office
-            name: '@deepseek-ai/dsh-tool-office'
+          - id: tool-document
+            name: '@deepseek-ai/dsh-tool-document'
           - id: tool-plugin-manager
             name: '@deepseek-ai/dsh-plugin-manager/tools'
             disabled: !!js "!ctx.get('profileContext')"

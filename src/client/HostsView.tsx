@@ -287,6 +287,7 @@ export function ProxyFields(props: {
         <div style={{ flex: 1.1 }}>
           <Field label={t('proxy.kind')}>
             <select
+              className="rvs-dropdown"
               value={state.kind}
               disabled={disabled}
               onChange={(e) => set({ kind: e.target.value === 'socks5' ? 'socks5' : 'http' })}
@@ -445,6 +446,7 @@ function HostProxySection(props: {
           <>
             <Field label={t('proxy.jumpVia')}>
               <select
+                className="rvs-dropdown"
                 value={state.viaAlias}
                 disabled={props.busy}
                 onChange={(e) => set({ viaAlias: e.target.value })}

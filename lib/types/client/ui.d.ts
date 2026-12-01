@@ -8,12 +8,15 @@ export declare const hairline: CSSProperties;
 export declare const inputStyle: CSSProperties;
 /**
  * Native dropdown that follows the DSH theme in BOTH states: the closed box
- * uses the translucent surface, while the open option popup (which Chrome
- * renders from `color-scheme`, ignoring translucent backgrounds) gets
- * explicit Canvas colors + a declared scheme so dark theme stays readable.
+ * uses the translucent surface, while the open option popup is painted by the
+ * browser from each option's own colors. Themed through the `.rvs-dropdown`
+ * class (vsc.css) — `Canvas`/`CanvasText` used to resolve against the page
+ * scheme, which DSH never switches, so the dark theme kept a white list.
+ * `color-scheme` is deliberately NOT set here: an inline `light dark` would
+ * override the class's per-theme value.
  */
 export declare const selectStyle: CSSProperties;
-/** Option rows of the open popup: explicit theme-following colors. */
+/** Option rows of the open popup: opaque, theme-following, measured ≥7:1. */
 export declare const optionStyle: CSSProperties;
 export declare const btnStyle: CSSProperties;
 export declare const btnPrimaryStyle: CSSProperties;

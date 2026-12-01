@@ -15,6 +15,7 @@ import type {
   FsPathInfo,
   FsTarget,
   FsVersion,
+  FsWriteBytesOutcome,
   FsWriteIntent,
   FsWriteOutcome,
 } from '@deepseek-ai/dsh-fs'
@@ -225,8 +226,16 @@ export default class TransparentFileSystem extends FileSystem {
     if (pw.kind !== cw.kind) return false
     if (pw.kind === 'local') return this.localFs.contains(parent, child)
     if (pw.id !== (cw as Extract<WorldRoute, { kind: 'remote' }>).id) return false
-    // Same remote binding: containment by remote path order.
+    // Same remote binding: let the remote provider answer. Comparing process
+    // paths here assumed both sides keep the same spelling, and since alpha.3
+    // the binding ROOT commits the alias spelling (the workspace record needs a
+    // path that exists on the Host) while its children stay remote-spelled —
+    // that pair shares no prefix. The provider owns its target identity, so its
+    // own containment is the correct answer; the path compare stays as the
+    // fallback for a provider view that is not cached yet.
     try {
+      const remoteFs = this.remote.cachedFs(pw.alias)
+      if (remoteFs !== undefined) return remoteFs.contains(parent, child)
       const left = this.processPath(parent)
       const right = this.processPath(child)
       return right === left || right.startsWith(left.endsWith('/') ? left : `${left}/`)
@@ -309,6 +318,25 @@ export default class TransparentFileSystem extends FileSystem {
   ): Promise<FsWriteOutcome> {
     const { fs, world } = await this.backendOf(target)
     return fs.writeText(target, content, expected, signal, this.remote.rewritePolicy(sandboxPolicy, world))
+  }
+
+  /**
+   * alpha.3's `FileSystem` gained verbatim byte writes. The base class rejects
+   * them, so a router that only forwards text silently turned every remote byte
+   * write (document-preview renders, attachment materialization) into a
+   * capability regression. Delegate like `writeText`; a provider from an older
+   * generation still fails as a typed `FsError` instead of a `TypeError`.
+   */
+  async writeBytes(
+    target: FsTarget,
+    data: Uint8Array,
+    expected?: FsWriteIntent,
+    signal?: AbortSignal,
+    sandboxPolicy?: SandboxExecutionPolicy,
+  ): Promise<FsWriteBytesOutcome> {
+    const { fs, world } = await this.backendOf(target)
+    if (typeof fs.writeBytes !== 'function') throw this.unsupportedRemote('writing bytes')
+    return fs.writeBytes(target, data, expected, signal, this.remote.rewritePolicy(sandboxPolicy, world))
   }
 
   async editText(

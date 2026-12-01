@@ -1727,7 +1727,11 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
                       wrap={settings.wrap}
                       ctx={store.ctx}
                       sessionId={chat.sessionId}
-                      remoteRoot={store.repoRoot ?? store.root}
+                      // The mention geometry is workspace-rooted. `repoRoot` is
+                      // the SCM panel's selected repository and may be a
+                      // subdirectory of the workspace (or an enclosing one), so
+                      // rooting selections there silently drops or shifts paths.
+                      remoteRoot={store.root}
                       chatEnabled={chatEnabled}
                       addLabel={t('files.addToConversation')}
                       {...(activeTab.line === undefined ? {} : { revealLine: activeTab.line })}

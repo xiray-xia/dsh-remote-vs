@@ -34,13 +34,22 @@ dsh plugin --profile web add dsh-remote-vs
 
 （从 npm 装，推荐；也可以直接跟仓库装：`dsh plugin --profile web add github:xiray-xia/dsh-remote-vs`。）
 
-**需要 DSH `0.2.2-rc.5` 及以上、`0.3.0` 以下**（`engines.dsh` 门到底；已按 rc.5 适配并通过类型检查与本地全量门禁）。
-Host 仍是 `0.2.2-rc.4` 的请用插件 `0.23.0`；`0.2.2-rc.2` / `0.2.2-rc.3` 的请用插件 `0.22.0`；`0.2.2-alpha.3` / `0.2.2-rc.1` 的请用 `0.20.1`；`0.2.2-alpha.2` 一代请用 `0.17.0`。
+**需要 DSH `0.2.3-alpha.3` 及以上、`0.3.0` 以下**（`engines.dsh` 门到底；已按 alpha.3 适配并通过类型检查与本地全量门禁）。
+注意 alpha.3 宿主自身要求 **Node `^24.22.3 || >=26.13.1`**，Node 更旧时先升级 Node 再升 DSH。
+Host 仍是 `0.2.2-rc.5` 的请用插件 `0.30.0`；`0.2.2-rc.4` 的请用插件 `0.23.0`；`0.2.2-rc.2` / `0.2.2-rc.3` 的请用插件 `0.22.0`；`0.2.2-alpha.3` / `0.2.2-rc.1` 的请用 `0.20.1`；`0.2.2-alpha.2` 一代请用 `0.17.0`。
 `--profile web` 指明装进哪个 profile，
 要装进 Web GUI 所用的那个（`web` 是常见命名，以你自己的 profile 名为准）；
 桌面端用的是保留 profile `desktop`，见下面「桌面端」。
 
-> **从 `0.22.0`（或更早）升级要注意**：远端 helper 的 wire 协议由 **2 升到 3**（`0.23.0` 起 helper 不再变化，`0.23.0 → 0.24.0` 不涉及 helper 重推）。已有主机的部署记录会被识别为旧代，
+> **从 `0.30.0`（DSH `0.2.2-rc.5`）升到本版要注意**：alpha.3 的 helper 能力代从 **G2 升到 G3**
+> （新增 `fs.writeBytes`，单次 ≤8 MiB），但 **wire 协议号仍是 3**。所以：
+> - 已有主机的旧 helper 与插件"协议相同"，**不会自动重推**（升级自愈只认协议号差异）；
+> - 需要到「设置 → 远程主机」对每台主机点一次「部署」（或新建一个远程工作区，向导会自动推），
+>   才会换成 G3；每台首次约 47 MB 上传，旧版本目录在远端保留、可回滚；
+> - 不推也能正常用：浏览/编辑/终端/文本与 patch/delete/move 都不受影响，只有依赖 `fs.writeBytes`
+>   的能力（如实验性 IM 插件把文件附件按字节落进远端工作区）会报错。
+>
+> **从 `0.22.0`（或更早）升级要注意**：远端 helper 的 wire 协议由 **2 升到 3**（`0.23.0` → `0.30.0` 期间 helper 不重推；`0.31.0` 起改推 G3，见上一条）。已有主机的部署记录会被识别为旧代，
 > 首次连接该主机时自动重推新 helper（本机缓存里还留有旧版构建即可自动判定；缓存被清理过时，在设置页点一次
 > 「推送」即可），每台主机首次会多一次约 47 MB 的上传。旧 helper 目录会保留，回滚就是推回旧版本。
 
@@ -61,7 +70,7 @@ Host 仍是 `0.2.2-rc.4` 的请用插件 `0.23.0`；`0.2.2-rc.2` / `0.2.2-rc.3` 
 注意：`desktop` 是桌面端独占的保留 profile，**npm 全局安装的 `dsh` 不能管理它**
 （会报 `profile "desktop" is managed exclusively by the Electron application`），
 只能走上面两条路径。桌面端的版本号等于它捆绑的 DSH 运行时版本，同样要满足
-`engines.dsh` 要求（`>=0.2.2-rc.5`，关于面板可看）；低于该版本时插件页会直接拒绝
+`engines.dsh` 要求（`>=0.2.3-alpha.3`，关于面板可看）；低于该版本时插件页会直接拒绝
 安装。桌面端没有可见的 Web 端口，但本插件的 HTTP 路由与终端 socket 都经桌面端的
 Host 转发（终端按 `__DSH_TRANSPORT__.streamBaseUrl` 解析地址），无需额外设置。
 
@@ -246,7 +255,7 @@ dsh_remote_vs/
 ├── vendor/dsh-remote-helpers/ # helper 种子（随包发布，启动铺缓存，见下）
 ├── docs/                   # 本地工作文档（不推送 GitHub；只有 docs/media/ 的截图随仓库公开）
 │   ├── MAINTENANCE.md      # 本地私有（.gitignore，不入库）：升级影响面/检查清单/踩坑/发布流程
-│   ├── VERSION-HISTORY.md  # 本地私有：逐版本变更纪要（0.7.1 → 0.30.0）
+│   ├── VERSION-HISTORY.md  # 本地私有：逐版本变更纪要（0.7.1 → 0.31.0）
 │   └── GATES.md            # 本地私有：本地门禁清单与实跑条数
 ├── locale/                 # 插件元信息双语
 └── lib/                    # 构建产物（**必须入库**，只有 .map 忽略；link 安装后重启即生效）
@@ -470,19 +479,25 @@ helper RPC（fs）/ ssh2（进程），本地一切不变；两者同 Host、共
 官方从未发布 helper 二进制（Release assets 全空），本插件走自编译：
 
 - 构建机：WSL2 Ubuntu-22.04（glibc 2.35，与目标远端一致），构建机 Node v24.21.0 + pnpm 11.28.5；
-  pkg 内嵌的 node 是 **v24.22.3**（`helper.json` 的 `nodeVersion` 记它）
-- 源码：`dsh-v0.2.2-rc.4` tag（commit `3f321d32…`）—— **构建基线对齐的是 wire 协议号，不是 Host 版本号**；
-  这一代是**协议 3（G2 代）**：除 hello 的协议字面量与 `policySchema.additionalWritableRoots` 外，
-  还多出 `fs.patch` / `fs.delete` / `fs.move` 三个方法（31 vs 28）。**"协议 3"不等于有这三个方法**：
-  G1 代（`dsh-v0.2.2-alpha.2`）自报的也是协议 3，但没有它们，必须按 G2 tag（≥ alpha.3）编
+  pkg 内嵌的 node 是 **v24.23.0**（`helper.json` 的 `nodeVersion` 记它；pkg 6.21.0 在构建时从 nodejs.org
+  取 24.x 的最新补丁版，rc.4 构建那天是 v24.22.3）
+- 源码：`dsh-v0.2.3-alpha.3` tag（commit `841f76d3…`）—— **构建基线对齐的是 wire 协议号，不是 Host 版本号**；
+  这一代是**协议 3（G3 代）**：在 G2 的 `fs.patch` / `fs.delete` / `fs.move` 之外，新增 `fs.writeBytes`
+  （8 MiB/次，base64 传输）。**"协议 3"不等于这些方法都在**：G1 代（`dsh-v0.2.2-alpha.2`）自报的也是协议 3
+  但没有 patch/delete/move，G2 代（`dsh-v0.2.2-rc.4`）没有 `fs.writeBytes`，必须按 G3 tag（`dsh-v0.2.3-alpha.3`）编
 - 命令：官方原脚本 `pnpm exec tsx scripts/build-exe-for-ssh-helper.ts --target=node24-linux-x64`
 - 偏离一：无 docker 跑不了 manylinux 2.28 重编，加了 `DSH_GLIBC_CEILING`
   环境覆盖（默认仍 2.28），本次以 2.35 构建（见 `glibc-ceiling.patch`）
-- 偏离二：上游 tag 的 helper 构建路径自身缺两个依赖（`@deepseek-ai/dsh-error` 是必需 peer、
-  `@deepseek-ai/dsh-fs-patch` 没被 `compileRuntime()` 编进运行时），不补就是闭包门中止 / 握手
-  `ERR_MODULE_NOT_FOUND`；补丁留档为 `ssh-helper-runtime-deps.patch`
+- 偏离二：上游 tag 的 helper 构建路径自身缺三个依赖（`@deepseek-ai/dsh-error` 是必需 peer；
+  `@deepseek-ai/dsh-fs-patch` 与 alpha.3 新增的 `@deepseek-ai/dsh-attachment` 没被 `compileRuntime()` 编进运行时），
+  不补就是闭包门中止 / 握手 `ERR_MODULE_NOT_FOUND`；补丁留档为 `ssh-helper-runtime-deps.patch`
+- 偏离三：`@yao-pkg/pkg` 6.21.0 的 SEA 对「从快照外的真实文件发起的裸包导入」从挂载点
+  `/snapshot/node_modules` 开始找，而载荷实际在 `/snapshot/<project>/.../staging/node_modules`；
+  alpha.3 的新 scoped-repl PTC 以真实文件执行程序，官方验证的 `native-flock` 会 `ERR_MODULE_NOT_FOUND`。
+  `pkg-sea-bare-import.patch` 把查找起点改到打包入口目录（改的是依赖源码，`pnpm install` 后对
+  `node_modules/@yao-pkg/pkg/prelude/sea-bootstrap.bundle.js` 应用）
 - 校验：官方 `verify-ssh-helper-artifact.ts --archive=<tarball> --sandbox=required` 8 项全绿
-- 体积与缓存：linux-x64 包 **47 MB**（47,234,718 B）；缓存 `$DSH_HOME/dsh-remote-helpers/`
+- 体积与缓存：linux-x64 包 **47 MB**（47,497,147 B）；缓存 `$DSH_HOME/dsh-remote-helpers/`
   （`*.tar.gz` + `.sha256` + `.helper.json` 含 binarySha256，供 P2 的 helperHash）
 - 升级重编全流程见本地维护文档 `docs/MAINTENANCE.md` §4（.gitignore，不随仓库分发）
 
@@ -561,6 +576,6 @@ MIT © 2026 xiray-xia —— 见 [LICENSE](./LICENSE)。
 
 发行包内联/依赖的第三方组件与许可证见 [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md)。
 
-`vendor/` 里的 helper 种子由 DeepSeek Harness 源码（MIT）按 `dsh-v0.2.2-rc.4`
-tag 以官方原脚本构建，具体流程与两处有记录的偏离见上文"Helper 自编译"节
-（种子包里的 `glibc-ceiling.patch` 与 `ssh-helper-runtime-deps.patch`）。
+`vendor/` 里的 helper 种子由 DeepSeek Harness 源码（MIT）按 `dsh-v0.2.3-alpha.3`
+tag 以官方原脚本构建，具体流程与三处有记录的偏离见上文"Helper 自编译"节
+（种子包里的 `glibc-ceiling.patch`、`ssh-helper-runtime-deps.patch` 与 `pkg-sea-bare-import.patch`）。

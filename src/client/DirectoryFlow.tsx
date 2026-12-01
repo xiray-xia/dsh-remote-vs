@@ -25,6 +25,7 @@ import type { RemoteHostSummary } from '../protocol.ts'
 import { RemoteApiError, api } from './api.ts'
 import { WorkspaceWizard } from './WorkspaceWizard.tsx'
 import { detectLang, makeT } from './i18n.ts'
+import { refreshAll } from './store.tsx'
 import { Btn, Notice } from './ui.tsx'
 
 /**
@@ -378,6 +379,13 @@ function RemoteLeg(props: {
         onSaved={(_workspace, aliasPath) => {
           setDone(true)
           traceFlow('remote wizard saved', aliasPath)
+          // The workbench store (hosts + bindings + routing) is module state
+          // bootstrapped once per page; adopting a NEW binding through this
+          // stock-owner dialog used to leave it stale, so the Remote panel's
+          // 「工作区」 list did not show the workspace the user just created
+          // until a page reload. The panel's own wizard refreshes through
+          // `onDone`; this path has no such hook, so it refreshes here.
+          refreshAll()
           props.onPicked(aliasPath)
         }}
       />

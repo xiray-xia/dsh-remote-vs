@@ -188,6 +188,7 @@ export function SettingsHostsSection(_props: SettingsSectionOwnerProps): ReactNo
         <Row>
           <span style={{ fontSize: 12, opacity: 0.75 }}>{t('route.mode')}</span>
           <select
+            className="rvs-dropdown"
             value={mode}
             disabled={saving}
             onChange={(e) => changeMode(e.target.value as 'off' | 'shadow' | 'enforce')}

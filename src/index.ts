@@ -335,6 +335,37 @@ export function apply(ctx: Context, config?: ResolvedConfig): void {
   ctx.effect(() => () => { changes.dispose() }, 'dsh-remote-vs: changes ledger')
 
   /**
+   * DSH's own sidebar can delete a Workspace. That is the user removing it
+   * outright, so the remote binding that named it must go too (tombstoned by
+   * `removeWorkspace`, keeping sessions readable). The REVERSE direction is
+   * deliberately asymmetric: unbinding from this plugin keeps the native
+   * Workspace record and only adds a fail-closed tombstone — the user asked for
+   * exactly that, so a tombstone never vanishes from DSH's workspace list.
+   *
+   * `domain/changed` is a host-internal event, hence the structural cast: it is
+   * not part of this plugin's inject surface, and a host without it simply keeps
+   * the old behaviour (the deletion stays local).
+   */
+  try {
+    (ctx as unknown as {
+      on(event: string, handler: (change: { domain?: string; table?: string; operation?: string; key?: string }) => void): void
+    }).on('domain/changed', (change) => {
+      try {
+        if (change.domain !== 'workspace' || change.table !== 'workspaces') return
+        if (change.operation !== 'deleted' || typeof change.key !== 'string') return
+        const removed = worlds.forgetNativeWorkspace(change.key)
+        if (removed !== undefined) {
+          ctx.logger.info(`[remote-vs] native workspace deleted: binding ${removed} unbound`)
+        }
+      } catch {
+        // A cascade failure must never break the host's domain notification.
+      }
+    })
+  } catch {
+    // Ignore: a host without the event keeps the deletion local.
+  }
+
+  /**
    * Local port forwards (`ssh -L`) — resident listeners with their own
    * lifecycle, on purpose.
    *

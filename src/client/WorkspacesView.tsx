@@ -1,7 +1,7 @@
 /**
  * Workspaces view: bindings list + the shared new-remote-workspace wizard.
  */
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { RemoteHostSummary, RemoteRoutingStatus, RemoteWorkspaceBinding } from '../protocol.ts'
 import { RemoteApiError, api } from './api.ts'
 import { WorkspaceWizard } from './WorkspaceWizard.tsx'
@@ -18,6 +18,8 @@ export function WorkspacesView(props: {
   workspaces: RemoteWorkspaceBinding[]
   routing: RemoteRoutingStatus
   onChanged: () => void
+  /** False while the panel is off screen: the live poll below only runs on screen. */
+  visible?: boolean
   /** Open the files view for a binding; omitted where no files view exists (settings section hides the button). */
   onOpenFiles?: (workspaceId: string) => void
 }): ReactNode {
@@ -26,6 +28,24 @@ export function WorkspacesView(props: {
   const [notice, setNotice] = useState<string | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState<string | undefined>(undefined)
+  /**
+   * Keep the list live without asking the user to close and reopen the panel.
+   *
+   * Two changes happen OUTSIDE this panel and used to stay invisible until a
+   * page reload: another window creating a binding, and the user deleting a
+   * workspace in DSH's own sidebar (which the Host turns into an unbind). The
+   * store is module state bootstrapped once, so a light poll while this panel is
+   * actually on screen is the cheap, reliable way to follow both.
+   */
+  const changedRef = useRef(props.onChanged)
+  changedRef.current = props.onChanged
+  const visible = props.visible !== false
+  useEffect(() => {
+    if (!visible) return
+    changedRef.current()
+    const timer = window.setInterval(() => { changedRef.current() }, 2500)
+    return () => { window.clearInterval(timer) }
+  }, [visible])
 
   /**
    * Unbind one workspace, after a confirmation.

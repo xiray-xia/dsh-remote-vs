@@ -94,6 +94,12 @@ export class RemoteWorlds {
    */
   private readonly dialingRpc = new Map<string, Promise<RpcConnection>>()
   private readonly fsViews = new Map<string, Promise<FsView>>()
+  /**
+   * Native Workspace registration id -> alias dir, refreshed by every
+   * `syncWorkspaces()`. DSH reports a sidebar workspace deletion by its own id,
+   * which carries no path, so this is the only way back to the binding.
+   */
+  private readonly nativeWorkspaces = new Map<string, string>()
   private readonly fsReady = new Map<string, FsView>()
   private readonly procs = new Map<string, SshProcRuntime>()
   /** Consecutive dial failures per alias; while the cooldown is set, no dial is attempted. */
@@ -306,6 +312,15 @@ export class RemoteWorlds {
    */
   toSessionPath(route: Extract<WorldRoute, { kind: 'remote' }>, remoteAbsPath: string): string {
     if (!this.underRemoteBase(route, remoteAbsPath)) return remoteAbsPath
+    // alpha.3: a Session's cwd is now validated by the HOST filesystem when the
+    // Session is attached to (and indexed under) a Workspace — dsh-workspace
+    // realpaths the header spelling and requires it to equal the workspace
+    // record path. A remote spelling can never pass that local check, so the
+    // ROOT of a binding is always committed with its alias spelling (a real
+    // local directory, and exactly what the workspace record holds). Deeper
+    // remote paths keep the historical rule: they are only ever reached through
+    // this cwd, so their spelling does not become a workspace path.
+    if (remoteAbsPath === this.remoteRoot(route)) return route.aliasPath
     let routed: WorldRoute
     try {
       routed = this.routeDir(remoteAbsPath)
@@ -318,9 +333,15 @@ export class RemoteWorlds {
     return this.toAliasPath(route, remoteAbsPath)
   }
 
+  /** One binding's remote root, without a trailing slash (except `/` itself). */
+  private remoteRoot(route: Extract<WorldRoute, { kind: 'remote' }>): string {
+    const root = route.remotePath
+    return root.endsWith('/') && root !== '/' ? root.slice(0, -1) : root
+  }
+
   /** Inverse of {@link toRemotePath}: the alias spelling of a remote path. */
   toAliasPath(route: Extract<WorldRoute, { kind: 'remote' }>, remoteAbsPath: string): string {
-    const base = route.remotePath.endsWith('/') && route.remotePath !== '/' ? route.remotePath.slice(0, -1) : route.remotePath
+    const base = this.remoteRoot(route)
     if (!this.containsRemote(base, remoteAbsPath)) return remoteAbsPath
     if (remoteAbsPath === base) return route.aliasPath
     // `containsRemote` already guarded the boundary, so the remainder is a
@@ -390,6 +411,7 @@ export class RemoteWorlds {
       | {
         resolveByPath(path: string): Promise<unknown>
         create(path: string, title?: string): Promise<unknown>
+        list?(): readonly { id: unknown; path: string; title?: string }[]
       }
       | undefined
     for (const binding of bindings) {
@@ -434,6 +456,51 @@ export class RemoteWorlds {
         }
       }
     }
+    // Remember which NATIVE Workspace record stands for which alias dir. This
+    // is the reverse mapping the deletion cascade needs: DSH reports a native
+    // workspace deletion by its own id, which is not our binding id.
+    this.nativeWorkspaces.clear()
+    if (registry === undefined || typeof registry.list !== 'function') return
+    let registered: readonly { id: unknown; path: string }[]
+    try {
+      registered = registry.list()
+    } catch {
+      return
+    }
+    for (const workspace of registered) {
+      try {
+        if (!this.contains(aliasRoot(), workspace.path)) continue
+        this.nativeWorkspaces.set(String(workspace.id), workspace.path)
+      } catch {
+        // Ignore one unreadable record; the rest still index.
+      }
+    }
+  }
+
+  /**
+   * A native Workspace under the alias root was deleted by the user (DSH's own
+   * sidebar): its binding follows — unbind + tombstone.
+   *
+   * The reverse direction is deliberately NOT symmetric: unbinding from this
+   * plugin keeps the native Workspace record (the user asked for exactly that —
+   * the workspace stays listed and only a fail-closed tombstone is added), while
+   * deleting the Workspace in DSH's sidebar is the user removing it outright, so
+   * the binding that named it goes with it. Without this, a deleted native
+   * workspace left a binding routing into an alias dir nobody can reach.
+   *
+   * @param nativeId - DSH's Workspace registration id.
+   * @returns the binding id that was removed, when one matched.
+   */
+  forgetNativeWorkspace(nativeId: string): string | undefined {
+    const path = this.nativeWorkspaces.get(nativeId)
+    if (path === undefined) return undefined
+    this.nativeWorkspaces.delete(nativeId)
+    if (!this.contains(aliasRoot(), path)) return undefined
+    const basename = path.replace(/[\\/]+$/u, '').split(/[\\/]/u).pop() ?? ''
+    if (basename === '') return undefined
+    const known = this.deps.store.listWorkspaces().some(binding => binding.id === basename)
+    if (!known) return undefined
+    return this.deps.store.removeWorkspace(basename) ? basename : undefined
   }
 
   // ------------------------------------------------------------ remote contexts

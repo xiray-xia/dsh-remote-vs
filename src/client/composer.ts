@@ -37,10 +37,17 @@
  * - `remoteRelativePath`: POSIX-only prefix strip against `remoteRoot`
  *   (case-sensitive; outside/traversal refuses with `undefined`, never an
  *   absolute mention — the local `workspaceRelativePath` policy).
+ *   **`remoteRoot` is always the BINDING's workspace root, never the SCM
+ *   repo root.** The model resolves mentions against the session workspace
+ *   root, so rooting them at a selected repository would both drop every file
+ *   outside that repository and shift every file inside it by the repository
+ *   prefix (the repository may be a subdirectory of the workspace, or enclose
+ *   it).
  * - `insertRemoteReference`: the caller passes `remoteRoot` directly; there is
  *   no workspaces-membership lookup here because the binding gate lives in
  *   `use-remote-chat-target.ts` (current session must belong to the viewed
- *   binding, else the button is disabled).
+ *   binding, else the button is disabled). Callers must pass the workspace
+ *   root — `store.root`/the explorer's `root` — not `repoRoot`.
  * - `sameLocalDir`: Windows-tolerant alias-dir comparison for that gate.
  *
  * No ctx reads at module scope (explicit `ctx` params only) so every function
