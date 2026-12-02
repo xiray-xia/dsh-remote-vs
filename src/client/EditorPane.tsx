@@ -385,7 +385,7 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
     const entries = editorTabMenuEntries(tab, t, {
       copy: (text) => { void copyText(text) },
       toast: (message) => { toast(message) },
-      revealInExplorer: store.revealInExplorer,
+      revealFileInExplorer: store.revealFileInExplorer,
       openTerminalAt: store.openTerminalAt,
     })
     if (entries === undefined) return

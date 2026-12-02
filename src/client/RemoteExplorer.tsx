@@ -28,6 +28,7 @@ import { createDragExpander, type DragExpander } from './drag-expand.ts'
 import { insertRemoteReference, sameLocalDir } from './composer.ts'
 import { ListingRequests } from './listing-requests.ts'
 import { refreshGit, repoRelative, useExplorer } from './store.tsx'
+import { revealPlan } from './explorer-reveal.ts'
 import { planUpload, withDroppedDirs, type DroppedFile } from './upload-plan.ts'
 import { collectDroppedFiles, type EntryLike } from './upload-source.ts'
 import { useRemoteChatTarget } from './use-remote-chat-target.ts'
@@ -1215,6 +1216,11 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
    * its row into view. The scroll is retried rather than delayed once: over SFTP
    * a deep level can take a moment, and the request carries a monotonic id so
    * asking for the SAME folder again still re-scrolls.
+   *
+   * A FILE request expands only up to its parent (a file cannot be expanded, and
+   * `loadDir` on one would list a regular file) and then scrolls to, selects and
+   * focuses the file's OWN row: scroll-to-the-parent was what left the requested
+   * row below the fold.
    */
   useEffect(() => {
     const request = store.revealRequest
@@ -1224,16 +1230,10 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     // previous workspace's chain and scrolled the tree away from the user.
     if (!shouldConsumeReveal(lastRevealId.current, request.id)) return
     lastRevealId.current = request.id
-    const base = root.replace(/\/+$/, '')
-    const target = request.path.replace(/\/+$/, '')
-    if (target !== base && !target.startsWith(`${base}/`)) return
-    const chain: string[] = []
-    let walk = base
-    for (const part of target.slice(base.length).split('/')) {
-      if (part === '') continue
-      walk = `${walk}/${part}`
-      chain.push(walk)
-    }
+    const plan = revealPlan(request, root)
+    // Outside this workspace: the tree has nowhere to put it.
+    if (plan === undefined) return
+    const { chain, target, file: isFile } = plan
     for (const dir of chain) void loadDir(dir)
     if (chain.length > 0) {
       setExpanded((previous) => {
@@ -1242,6 +1242,14 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
         return next
       })
     }
+    // A file request also makes the row the current one: scrolling alone left
+    // the tree looking untouched. Selection is set EAGERLY (it is immediate
+    // feedback and nothing else owns it), but the roving focus stop is set when
+    // the row actually MOUNTS — see the retry below. Setting it here would be
+    // overwritten: the roving-tabindex effect re-homes `focusedPath` to the first
+    // row while `visibleRows` does not yet contain a target whose parent listing
+    // is still on the wire, which is exactly this moment.
+    if (isFile) setSelected(new Set([target]))
     let attempts = 0
     const timer = window.setInterval(() => {
       attempts += 1
@@ -1249,6 +1257,17 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       if (row !== null) {
         window.clearInterval(timer)
         row.scrollIntoView({ block: 'center' })
+        if (isFile) {
+          // The row exists now, so `nextFocusPath` will keep this value.
+          setFocusedPath(target)
+          // Do not pull focus out of a text field the user is typing in: the
+          // retry can land seconds after the click (a deep chain over SFTP), by
+          // which time they may well be editing something.
+          const active = document.activeElement
+          const typing = active instanceof HTMLElement
+            && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)
+          if (!typing) row.focus({ preventScroll: true })
+        }
         return
       }
       // Windowing: the target can be IN the flat list while being outside the
@@ -1257,7 +1276,9 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       // really arrived, and `scrollIntoView` still does the final centering.
       const index = entryRowIndex(target)
       if (index >= 0) scrollTreeToRow(index)
-      if (attempts > 20) window.clearInterval(timer)
+      // ~6 s rather than ~3 s: a file target needs its whole parent chain listed
+      // (one SFTP round trip per level) before the row can exist at all.
+      if (attempts > 40) window.clearInterval(timer)
     }, 150)
     return () => window.clearInterval(timer)
   }, [store.revealRequest, root, loadDir, entryRowIndex, scrollTreeToRow])

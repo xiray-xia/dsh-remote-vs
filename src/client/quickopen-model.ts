@@ -56,6 +56,21 @@ export const QUICKOPEN_INDEX_TIMEOUT_MS = 120_000
 /** Rows rendered in the result list. */
 export const QUICKOPEN_RESULT_LIMIT = 50
 
+/**
+ * Directories derived from the file index — deliberately UNBOUNDED.
+ *
+ * There used to be a 20 000 cap here, wrong twice over: the set can never exceed
+ * the number of indexed files (every directory in it is some file's parent), so
+ * the cap bought no memory; and it truncated SILENTLY. A 50 000-file tree with
+ * two files per folder has 25 000 directories, so the last 5 000 were simply not
+ * searchable and a query naming one answered "no matching file or folder" —
+ * while every other cap in this module has to announce itself.
+ *
+ * Deriving the whole set costs the same order of work as the index walk that
+ * produced it (measured: ~14 ms for 50 000 paths). `directoriesOf` still accepts
+ * a `limit` for tests; the panel passes none.
+ */
+
 /** Recent files remembered per host — paths only, never content. */
 export const QUICKOPEN_RECENT_LIMIT = 20
 
@@ -230,6 +245,86 @@ export function rankFiles(
   }
   scored.sort((left, right) => (right.score - left.score) || comparePaths(left.path, right.path))
   return { hits: scored.slice(0, cap).map(item => item.path), truncated: scored.length > cap }
+}
+
+/** One row quick open can act on: a file to open, or a folder to reveal. */
+export interface QuickOpenEntry {
+  kind: 'file' | 'dir'
+  /** Workspace-relative path, no trailing slash. */
+  path: string
+}
+
+/**
+ * Every directory implied by the file listing, sorted and capped.
+ *
+ * The remote command prints files only, so the folders the user can jump to are
+ * exactly the parents of those files — derived here instead of paying a second
+ * remote walk (and a second truncation story) for a list that is implied.
+ *
+ * @param paths - workspace-relative file paths (the index).
+ * @param limit - cap on the returned set.
+ */
+export function directoriesOf(paths: readonly string[], limit: number = Number.POSITIVE_INFINITY): string[] {
+  const cap = Math.max(0, Math.floor(limit))
+  const found = new Set<string>()
+  if (cap === 0) return []
+  for (const path of paths) {
+    let cut = path.lastIndexOf('/')
+    while (cut > 0) {
+      const dir = path.slice(0, cut)
+      // An already-known folder means its own parents are known too (they were
+      // added by the same upward walk), so the rest of this path is done.
+      if (found.has(dir)) break
+      found.add(dir)
+      if (found.size >= cap) break
+      cut = dir.lastIndexOf('/')
+    }
+    if (found.size >= cap) break
+  }
+  return Array.from(found).sort(comparePaths)
+}
+
+/**
+ * Rank files AND folders for one query.
+ *
+ * An empty query keeps the "recent files" contract: caller order, files only
+ * (the recent list is files someone opened, and folding folders into it would
+ * claim the user recently opened a directory).
+ *
+ * Ties are broken folder-first. The reason is asymmetry, not preference: a file
+ * hit inside its NAME already collects {@link SCORE_BASENAME}, so an ordinary
+ * filename query still puts files on top, while a tie is usually "the same
+ * letters name both a folder and a file's parent path" — and there the folder is
+ * the scarce, deliberate answer (there is one folder per many files).
+ * Equal kind still breaks by path, keeping the list stable between keystrokes.
+ */
+export function rankEntries(
+  query: string,
+  files: readonly string[],
+  directories: readonly string[],
+  limit: number,
+): { hits: QuickOpenEntry[]; truncated: boolean } {
+  const cap = Math.max(0, Math.floor(limit))
+  const needle = query.trim()
+  if (needle === '') {
+    return {
+      hits: files.slice(0, cap).map(path => ({ kind: 'file', path })),
+      truncated: files.length > cap,
+    }
+  }
+  const scored: { entry: QuickOpenEntry; score: number }[] = []
+  for (const path of files) {
+    const score = fuzzyScore(needle, path)
+    if (score !== undefined) scored.push({ entry: { kind: 'file', path }, score })
+  }
+  for (const path of directories) {
+    const score = fuzzyScore(needle, path)
+    if (score !== undefined) scored.push({ entry: { kind: 'dir', path }, score })
+  }
+  scored.sort((left, right) => (right.score - left.score)
+    || (left.entry.kind === right.entry.kind ? 0 : left.entry.kind === 'dir' ? -1 : 1)
+    || comparePaths(left.entry.path, right.entry.path))
+  return { hits: scored.slice(0, cap).map(item => item.entry), truncated: scored.length > cap }
 }
 
 /** Byte-ish, locale-independent path order (stable across machines). */

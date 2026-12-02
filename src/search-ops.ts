@@ -37,6 +37,33 @@ export interface ContentSearchOptions {
   /** Maximum result lines returned (a `head` cap, plus a truncation marker). */
   maxResults: number
   /** Per-line character cap: a minified file must not carry megabytes of one line. */
+  /**
+   * Honour the repository's ignore files (`.gitignore`, `.ignore`).
+   *
+   * ON by default, which is what keeps build output and vendored trees out of an
+   * interactive search. Turning it OFF passes `--no-ignore` to `rg` so an
+   * ignored file can still be found (the reason someone asks for this at all).
+   *
+   * `grep` has no ignore-file concept, so the fallback branch behaves the same
+   * either way — stated here because "the toggle does nothing on that host" must
+   * not look like a bug later.
+   */
+  respectGitignore: boolean
+  /**
+   * Extra EXCLUSION patterns (globs such as `*.min.js` or `vendor`).
+   *
+   * Applied on top of {@link PRUNE_DIRS}: those are always pruned, these are the
+   * user's own. Each entry is quoted before it reaches the shell.
+   */
+  excludes: readonly string[]
+  /**
+   * Workspace root, used to turn an ABSOLUTE exclusion pattern into the
+   * workspace-relative spelling `rg` can anchor (see {@link excludeGlobFor}).
+   *
+   * Optional: without it, absolute patterns are dropped as unusable rather than
+   * emitted in a form that matches nothing.
+   */
+  workspaceRoot?: string
   maxLineChars: number
   /** Extra directory names to prune. */
   prune?: readonly string[]
@@ -48,6 +75,178 @@ export const DEFAULT_CONTENT_OPTIONS: ContentSearchOptions = {
   wholeWord: false,
   maxResults: 400,
   maxLineChars: 500,
+  respectGitignore: true,
+  excludes: [],
+}
+
+/** Most exclusion patterns one search may carry (a wall of globs is a mistake). */
+export const MAX_EXCLUDE_PATTERNS = 32
+
+/** Longest single exclusion pattern accepted. */
+export const MAX_EXCLUDE_PATTERN_LENGTH = 200
+
+/**
+ * Parse the exclude field into clean glob patterns.
+ *
+ * One line in the UI, comma or whitespace separated (`*.min.js, vendor`). The
+ * returned list is safe to quote and hand to both tools:
+ * - a leading `!` is stripped, because every entry here EXCLUDES by definition
+ *   and `rg -g '!!x'` would silently match nothing;
+ * - control characters are refused by dropping the entry (a newline would split
+ *   the pattern into a second, unintended one);
+ * - duplicates collapse, order is kept (stable for the persisted preference),
+ *   and both the count and the length are capped.
+ */
+export function parseExcludeList(raw: string): string[] {
+  if (typeof raw !== 'string' || raw === '') return []
+  const out: string[] = []
+  const seen = new Set<string>()
+  // COMMA-separated only. Splitting on whitespace as well silently shredded a
+  // real path: a remote folder named `dir with space` became four patterns
+  // (`dir`, `with`, `space`) that match nothing, and the same list was re-split
+  // on every reload. A space is a legal character in a POSIX path, so it cannot
+  // double as a separator.
+  for (const piece of raw.split(',')) {
+    let pattern = piece.trim().replace(/^!+/, '')
+    if (pattern === '') continue
+    if (/[\0-\x1f\x7f]/.test(pattern)) continue
+    // Refuse an over-long pattern instead of truncating it: a truncated glob is
+    // a DIFFERENT pattern that quietly matches the wrong files.
+    if (pattern.length > MAX_EXCLUDE_PATTERN_LENGTH) continue
+    if (seen.has(pattern)) continue
+    seen.add(pattern)
+    out.push(pattern)
+    if (out.length >= MAX_EXCLUDE_PATTERNS) break
+  }
+  return out
+}
+
+/** Render the persisted patterns back into the single input line. */
+export function formatExcludeList(patterns: readonly string[]): string {
+  return patterns.join(', ')
+}
+
+/**
+ * Render one exclusion pattern as the glob `rg` actually needs.
+ *
+ * The measured rules (rg 15.2.0, and the reason the reported bug happened):
+ *
+ * 1. There is NO `cd` into the scope — `contentSearchCommand` passes an ABSOLUTE
+ *    directory argument, and the remote shell's cwd is the login home. So `rg`
+ *    prints ABSOLUTE paths, and a glob is matched against that spelling.
+ * 2. A glob WITHOUT `/` is matched against the basename at any depth, which is
+ *    why a bare `base` excludes every `base` directory (and the user's
+ *    `v_sys/frameworks/base` — a multi-segment relative path — matched nothing).
+ * 3. A relative multi-segment glob must therefore carry a leading double-star anchor:
+ *    `**` + `/` + `base/services` excludes it; without the anchor it does not. (A trailing
+ *    is NOT the fix: `base/**` excludes nothing either.)
+ * 4. Absolute patterns did not match on Windows in my measurements, so nothing
+ *    is emitted in absolute form: an absolute pattern inside the workspace is
+ *    first converted to workspace-relative, then anchored like any other.
+ *
+ * The consequence is that a pattern matches that path SUFFIX anywhere in the
+ * tree, not only under one scope. That is deliberate: it is the only spelling
+ * both tools' glob engines honour, and the alternative (silently excluding
+ * nothing) is exactly the defect being fixed.
+ *
+ * @returns the glob to hand to `rg`, or `undefined` when the pattern cannot be
+ *   expressed (an absolute path outside the workspace never matches a search
+ *   that runs inside it).
+ */
+export function excludeGlobFor(pattern: string, workspaceRoot: string): string | undefined {
+  const clean = pattern.trim()
+  if (clean === '') return undefined
+  // A Windows-style path (`C:\x`, `C:/x`) is not a remote POSIX path. Refusing it
+  // beats emitting a glob that can never match: the old code turned `C:\x` into a
+  // search for a directory literally named `C:\x` and answered "nothing found".
+  if (/^[A-Za-z]:[\\/]/.test(clean) || clean.includes('\\')) return undefined
+  const strip = (value: string): string => (value === '/' ? '' : value.replace(/\/+$/, ''))
+  const root = strip(workspaceRoot)
+  // Absolute inside the workspace → workspace-relative, so the `**/` rule below
+  // applies. Outside it, nothing can match: refuse rather than emit a dead glob.
+  if (clean.startsWith('/')) {
+    const target = strip(clean)
+    if (root === '') return target.startsWith('/') ? target.slice(1) : undefined
+    if (target === root) return undefined
+    if (!target.startsWith(`${root}/`)) return undefined
+    return excludeGlobFor(target.slice(root.length + 1), workspaceRoot)
+  }
+  // Already anchored, or a bare name / glob with no path separator: as typed.
+  if (clean.startsWith('**/') || !clean.includes('/')) return clean
+  return `**/${clean}`
+}
+
+/**
+ * The `grep` fallback's flags for one exclusion pattern.
+ *
+ * `grep` has no concept of a path-anchored exclusion: `--exclude-dir` compares
+ * DIRECTORY BASENAMES, and `--exclude` compares FILE basenames. A multi-segment
+ * pattern therefore cannot be honoured and returns `[]` — the caller reports the
+ * limitation instead of pretending (excluding every folder that shares the last
+ * segment would hide files the user asked to search).
+ */
+export function grepExcludeFlags(pattern: string): string[] {
+  const clean = pattern.trim()
+  if (clean === '' || clean.includes('/')) return []
+  return [`--exclude=${clean}`, `--exclude-dir=${clean}`]
+}
+
+/**
+ * The patterns the `grep` fallback cannot honour.
+ *
+ * Judged by what they become for `rg`: anything path-shaped needs the leading
+ * double-star anchor, which `grep` cannot express. The UI reports the count so a
+ * fallback host does not silently apply a shorter exclusion list than the field
+ * shows.
+ */
+export function unsupportedForGrep(patterns: readonly string[], workspaceRoot: string): string[] {
+  return patterns.filter(pattern => {
+    const glob = excludeGlobFor(pattern, workspaceRoot)
+    return glob !== undefined && glob.includes('/')
+  })
+}
+
+/**
+ * Resolve what the user typed in the "范围" field into an absolute scope.
+ *
+ * The field is a DRAFT in the UI (typing re-derived the value on every keystroke
+ * and the cursor jumped, so the box could not be typed into at all — the
+ * reported bug). Committing happens on Enter/blur and goes through this function:
+ * - empty (or the root itself) means "the whole workspace" (`''`);
+ * - a relative entry is joined to the workspace root;
+ * - an entry outside the workspace is REFUSED (`undefined`): the tree cannot
+ *   search another host's path, and silently clamping it to the root would run
+ *   the query somewhere the user did not ask for.
+ *
+ * @returns the absolute scope, or `undefined` when the input must be rejected.
+ */
+export function resolveScopeInput(raw: string, root: string): string | undefined {
+  const text = raw.trim()
+  const base = root.replace(/\/+$/, '')
+  if (text === '') return ''
+  if (base === '') return undefined
+  if (/[\0\n\r]/.test(text)) return undefined
+  const absolute = text.startsWith('/')
+    ? text
+    : `${base}/${text.replace(/^\.\//, '').replace(/^\/+/, '')}`
+  const normalized = normalizeScopePath(absolute)
+  if (normalized === base) return ''
+  if (!normalized.startsWith(`${base}/`)) return undefined
+  return normalized
+}
+
+/** Collapse `//`, drop `.` segments and resolve `..` (never above the root). */
+function normalizeScopePath(path: string): string {
+  const parts: string[] = []
+  for (const part of path.split('/')) {
+    if (part === '' || part === '.') continue
+    if (part === '..') {
+      parts.pop()
+      continue
+    }
+    parts.push(part)
+  }
+  return `/${parts.join('/')}`
 }
 
 /** Assert a search query (printable, bounded, no NUL/newline). */
@@ -90,9 +289,19 @@ export function contentSearchCommand(dir: string, query: string, options: Conten
   const max = Math.min(Math.max(Math.floor(options.maxResults), 1), 2000)
   const lineChars = Math.min(Math.max(Math.floor(options.maxLineChars), 80), 4000)
   const prune = [...PRUNE_DIRS, ...(options.prune ?? [])]
+  // The user's own exclusion patterns, de-duplicated and quoted for the shell.
+  // `!`-prefixed forms are stripped by the parser, so one leading `!` is what
+  // the tools expect here.
+  const workspaceRoot = options.workspaceRoot ?? ''
+  const excludes = [...new Set((options.excludes ?? []).filter(item => item !== ''))]
   const grepParts = [
     'grep -rIn --null --binary-files=without-match',
     ...prune.map(name => `--exclude-dir=${shQuote(name)}`),
+    // grep has no ignore-file support, so `respectGitignore` cannot change this
+    // branch. Its exclusions are BASENAME matches only: a path-shaped pattern
+    // cannot be expressed and is skipped (reported by `unsupportedForGrep`)
+    // rather than over-excluded by dropping to its last segment.
+    ...excludes.flatMap(item => grepExcludeFlags(item).map(flag => shQuote(flag))),
     options.caseSensitive ? '' : '-i',
     options.wholeWord ? '-w' : '',
     options.regex ? '-E' : '-F',
@@ -103,6 +312,17 @@ export function contentSearchCommand(dir: string, query: string, options: Conten
   const rgParts = [
     'rg -n --no-heading --null --color=never --with-filename --hidden',
     ...prune.map(name => `-g ${shQuote(`!**/${name}/**`)}`),
+    // `--no-ignore` is exactly the opt-out the toggle offers; the default stays
+    // "honour the ignore files" (see the option's docs).
+    options.respectGitignore ? '' : '--no-ignore',
+    // Each pattern goes through `excludeGlobFor`: a relative multi-segment path
+    // needs the double-star anchor or it matches nothing against `rg`'s absolute
+    // output (the reported bug). Unusable ones are dropped, never emitted dead,
+    // and two spellings of the same path collapse after conversion.
+    ...[...new Set(excludes
+      .map(item => excludeGlobFor(item, workspaceRoot))
+      .filter((glob): glob is string => glob !== undefined))]
+      .map(glob => `-g ${shQuote(`!${glob}`)}`),
     options.caseSensitive ? '' : '-i',
     options.wholeWord ? '-w' : '',
     // rg is regex by default, so literal mode is the one that needs a flag.
@@ -112,7 +332,40 @@ export function contentSearchCommand(dir: string, query: string, options: Conten
   ].filter(part => part !== '')
   const grep = `${grepParts.join(' ')} 2>/dev/null`
   const rg = `${rgParts.join(' ')} 2>/dev/null`
-  return `if command -v rg >/dev/null 2>&1; then ${rg}; else ${grep}; fi | cut -c1-${lineChars} | head -n ${max + 1}`
+  // The chosen tool is announced on stderr, OUTSIDE each branch's `2>/dev/null`:
+  // the panel has to know whether `rg` actually ran, because some exclusion
+  // patterns are only expressible there. Without this the warning was shown even
+  // on a host with ripgrep — a caveat about a fallback nobody used.
+  const announce = (tool: string): string => `printf '${SEARCH_TOOL_PREFIX}${tool}\\n' >&2;`
+  return `if command -v rg >/dev/null 2>&1; then ${announce('rg')} ${rg}; else ${announce('grep')} ${grep}; fi | cut -c1-${lineChars} | head -n ${max + 1}`
+}
+
+/**
+ * Stderr marker naming the tool the search actually used.
+ *
+ * Out of band on purpose: the stdout caps (`cut`/`head`) cannot eat it, and the
+ * client can tell "this exclusion list is fully honoured" from "it fell back to
+ * grep, where path-shaped exclusions do not work".
+ */
+const SEARCH_TOOL_PREFIX = 'RV-SEARCH-TOOL '
+
+/** Which tool ran, from the stderr marker; `undefined` when it was not reported. */
+export function searchToolFromStderr(stderr: string): 'rg' | 'grep' | undefined {
+  for (const line of stderr.split('\n')) {
+    const clean = line.endsWith('\r') ? line.slice(0, -1) : line
+    if (!clean.startsWith(SEARCH_TOOL_PREFIX)) continue
+    const tool = clean.slice(SEARCH_TOOL_PREFIX.length).trim()
+    return tool === 'rg' || tool === 'grep' ? tool : undefined
+  }
+  return undefined
+}
+
+/** Stderr with the tool marker removed (it is protocol, not prose for the user). */
+export function stripSearchToolMarker(stderr: string): string {
+  return stderr
+    .split('\n')
+    .filter(line => !line.replace(/\r$/, '').startsWith(SEARCH_TOOL_PREFIX))
+    .join('\n')
 }
 
 /** One content-search hit. */

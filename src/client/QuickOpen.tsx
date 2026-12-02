@@ -27,34 +27,51 @@ import {
   loadRecentFiles,
   matchPositions,
   quickOpenIndexState,
-  rankFiles,
+  directoriesOf,
+  rankEntries,
   relativeToRoot,
   rememberRecentFile,
   replaceQuickOpenIndexState,
   splitPath,
   subscribeQuickOpenIndex,
+  type QuickOpenEntry,
 } from './quickopen-model.ts'
 import { useExplorer } from './store.tsx'
 import { MiniSpinner } from './vsc/kit.tsx'
 
-/** One result row: directory dimmed, file name with the matched characters marked. */
+/**
+ * One result row: the parent path dimmed, the name with the matched characters
+ * marked. A folder row is distinguished by its trailing separator, the accent
+ * class and the glyph — a list where a folder looks like a file would make
+ * Enter unpredictable.
+ */
 function Row(props: {
   path: string
   query: string
+  dir: boolean
+  /** Tooltip for a folder row: what Enter does (the tree, not the editor). */
+  dirHint: string
   active: boolean
   index: number
   onPick: () => void
   onHover: () => void
 }): ReactNode {
-  const { dir, name } = splitPath(props.path)
+  const { dir: parent, name } = splitPath(props.path)
   const positions = useMemo(() => new Set(matchPositions(props.query, name)), [props.query, name])
   return (
     <div
-      className={props.active ? 'rvs-qo-row active' : 'rvs-qo-row'}
+      className={`rvs-qo-row${props.dir ? ' rvs-qo-row-dir' : ''}${props.active ? ' active' : ''}`}
       role="option"
       aria-selected={props.active}
       id={`rvs-qo-option-${props.index}`}
       data-qo-index={props.index}
+      data-qo-kind={props.dir ? 'dir' : 'file'}
+      title={props.dir ? props.dirHint : props.path}
+      // The chevron and the trailing slash are visual only; `title` is exposed as
+      // a DESCRIPTION, which several screen readers do not announce by default.
+      // Naming the row keeps "this is a folder, Enter reveals it" in the
+      // accessible name itself.
+      aria-label={props.dir ? `${props.path}/ — ${props.dirHint}` : undefined}
       // mousedown, not click: the list must not lose focus to the page before
       // the pick runs, and a click after a re-render could land on a different
       // row than the one the user pointed at.
@@ -64,7 +81,8 @@ function Row(props: {
       }}
       onMouseEnter={props.onHover}
     >
-      {dir !== '' && <span className="rvs-qo-dir" title={dir}>{dir}</span>}
+      {props.dir && <span className="rvs-qo-kind" aria-hidden="true">▸</span>}
+      {parent !== '' && <span className="rvs-qo-dir" title={parent}>{parent}</span>}
       <span className="rvs-qo-name">
         {/* `split('')` keeps the indices code-unit aligned with the offsets
             `matchPositions` produced (`Array.from` would iterate code points
@@ -74,6 +92,7 @@ function Row(props: {
             ? <mark key={at} className="rvs-qo-hit">{character}</mark>
             : <span key={at}>{character}</span>
         ))}
+        {props.dir && '/'}
       </span>
     </div>
   )
@@ -218,9 +237,23 @@ export function QuickOpen(props: { onClose: () => void }): ReactNode {
 
   const showingRecent = query.trim() === ''
   const candidates = showingRecent ? recent : (state.index?.paths ?? [])
+  /**
+   * Folders the user can jump to: the parents of the indexed files.
+   *
+   * Derived from the index rather than indexed remotely — the listing prints
+   * files, and asking the host for a second walk just to name the folders would
+   * buy a second truncation story for a set that is implied by the first.
+   *
+   * Only when a query can use them: the empty query shows recent FILES, so
+   * deriving ~25 000 directories there was pure cost paid on every open.
+   */
+  const directories = useMemo(
+    () => (showingRecent ? [] : directoriesOf(state.index?.paths ?? [])),
+    [state.index, showingRecent],
+  )
   const ranked = useMemo(
-    () => rankFiles(query, candidates, QUICKOPEN_RESULT_LIMIT),
-    [query, candidates],
+    () => rankEntries(query, candidates, showingRecent ? [] : directories, QUICKOPEN_RESULT_LIMIT),
+    [query, candidates, directories, showingRecent],
   )
   const count = ranked.hits.length
   const current = count === 0 ? -1 : Math.min(active, count - 1)
@@ -236,9 +269,21 @@ export function QuickOpen(props: { onClose: () => void }): ReactNode {
     row?.scrollIntoView?.({ block: 'nearest' })
   }, [current])
 
-  const pick = (relative: string): void => {
+  /**
+   * Act on one row.
+   *
+   * A folder is REVEALED in the tree (`revealInExplorer` expands it and scrolls
+   * its row into view) instead of being opened: the editor has no document for a
+   * directory. It is also not recorded as a recent FILE.
+   */
+  const pick = (entry: QuickOpenEntry): void => {
     if (alias === '' || root === '') return
-    const absolute = absoluteFromRoot(root, relative)
+    const absolute = absoluteFromRoot(root, entry.path)
+    if (entry.kind === 'dir') {
+      store.revealInExplorer(absolute)
+      props.onClose()
+      return
+    }
     rememberRecentFile(alias, absolute)
     store.openFile(absolute)
     props.onClose()
@@ -331,14 +376,16 @@ export function QuickOpen(props: { onClose: () => void }): ReactNode {
             <span className="rvs-qo-hint">{t('quickopen.hint')}</span>
           </div>
           <div className="rvs-qo-list" id="rvs-qo-list" role="listbox" ref={listRef}>
-            {ranked.hits.map((path, index) => (
+            {ranked.hits.map((entry, index) => (
               <Row
-                key={path}
-                path={path}
+                key={`${entry.kind}:${entry.path}`}
+                path={entry.path}
+                dir={entry.kind === 'dir'}
+                dirHint={t('quickopen.dirHint')}
                 query={query}
                 active={index === current}
                 index={index}
-                onPick={() => pick(path)}
+                onPick={() => pick(entry)}
                 onHover={() => setActive(index)}
               />
             ))}

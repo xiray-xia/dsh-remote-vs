@@ -30,8 +30,8 @@ export interface EditorTabMenuActions {
   copy: (text: string) => void
   /** Show a transient confirmation (the copy entries report success). */
   toast: (message: string) => void
-  /** Reveal a DIRECTORY in the remote tree. */
-  revealInExplorer: (dir: string) => void
+  /** Reveal a FILE in the remote tree: expand its parent, select/focus its row. */
+  revealFileInExplorer: (file: string) => void
   /** Open a terminal whose shell starts in `dir`. */
   openTerminalAt: (dir: string) => void
 }
@@ -79,9 +79,10 @@ export function editorTabMenuEntries(
       },
     },
     {
-      // "Open containing folder": the file's directory, revealed in the tree.
+      // "Open containing folder": expand the file's directory and land on the
+      // FILE's row (selection + focus), not on the folder's row.
       label: t('search.revealInExplorer'),
-      onSelect: () => actions.revealInExplorer(dir),
+      onSelect: () => actions.revealFileInExplorer(tab.fullPath),
       separated: true,
     },
     {

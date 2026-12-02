@@ -28,8 +28,8 @@ export interface EditorTabMenuActions {
     copy: (text: string) => void;
     /** Show a transient confirmation (the copy entries report success). */
     toast: (message: string) => void;
-    /** Reveal a DIRECTORY in the remote tree. */
-    revealInExplorer: (dir: string) => void;
+    /** Reveal a FILE in the remote tree: expand its parent, select/focus its row. */
+    revealFileInExplorer: (file: string) => void;
     /** Open a terminal whose shell starts in `dir`. */
     openTerminalAt: (dir: string) => void;
 }

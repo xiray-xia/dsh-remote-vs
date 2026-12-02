@@ -13,10 +13,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   DEFAULT_CONTENT_OPTIONS,
+  formatExcludeList,
+  parseExcludeList,
   contentSearchCommand,
   groupHits,
   parseContentHits,
+  resolveScopeInput,
   splitMatches,
+  unsupportedForGrep,
+  searchToolFromStderr,
+  stripSearchToolMarker,
   type ContentHit,
 } from '../search-ops.ts'
 import { searchFiles, type SearchHit } from './scm/actions.ts'
@@ -28,6 +34,7 @@ import {
   ContextMenu,
   FileIcon,
   IconCase,
+  IconClose,
   IconContentSearch,
   IconFileSearch,
   IconFindInFolder,
@@ -40,6 +47,7 @@ import {
   toast,
   useContextMenu,
 } from './vsc/kit.tsx'
+import { RemoteDirectoryPicker } from './RemoteDirectoryPicker.tsx'
 
 type Mode = 'name' | 'content'
 
@@ -50,6 +58,10 @@ interface ContentOptions {
   caseSensitive: boolean
   wholeWord: boolean
   regex: boolean
+  /** Honour the repository's ignore files (the toggle in the content row). */
+  respectGitignore: boolean
+  /** The user's own exclusion globs, parsed from {@link excludesDraft}. */
+  excludes: readonly string[]
 }
 
 function readMode(): Mode {
@@ -60,16 +72,40 @@ function readMode(): Mode {
   }
 }
 
+const DEFAULT_UI_OPTIONS: ContentOptions = {
+  caseSensitive: false,
+  wholeWord: false,
+  regex: false,
+  respectGitignore: true,
+  excludes: [],
+}
+
 function readOptions(): ContentOptions {
   try {
     const raw = localStorage.getItem(OPTIONS_KEY)
-    if (raw === null) return { caseSensitive: false, wholeWord: false, regex: false }
+    if (raw === null) return DEFAULT_UI_OPTIONS
     const parsed: unknown = JSON.parse(raw)
-    if (typeof parsed !== 'object' || parsed === null) return { caseSensitive: false, wholeWord: false, regex: false }
-    const { caseSensitive, wholeWord, regex } = parsed as Record<string, unknown>
-    return { caseSensitive: caseSensitive === true, wholeWord: wholeWord === true, regex: regex === true }
+    if (typeof parsed !== 'object' || parsed === null) return DEFAULT_UI_OPTIONS
+    const { caseSensitive, wholeWord, regex, respectGitignore, excludes } = parsed as Record<string, unknown>
+    return {
+      caseSensitive: caseSensitive === true,
+      wholeWord: wholeWord === true,
+      regex: regex === true,
+      // Absent (an older stored value) keeps the safe default: honour the ignore
+      // files, and exclude nothing extra.
+      respectGitignore: respectGitignore !== false,
+      // Trust the stored ARRAY, one entry per pattern — never re-parse a joined
+      // string: joining and splitting again re-broke any pattern that contains a
+      // separator character, and a real folder name may contain spaces.
+      excludes: Array.isArray(excludes)
+        ? excludes
+          .filter((item): item is string => typeof item === 'string')
+          .map(item => item.trim())
+          .filter(item => item !== '')
+        : [],
+    }
   } catch {
-    return { caseSensitive: false, wholeWord: false, regex: false }
+    return DEFAULT_UI_OPTIONS
   }
 }
 
@@ -194,6 +230,28 @@ export function SearchView(): ReactNode {
   /** Absolute remote directory the search runs in ('' = workspace root). */
   const [scope, setScope] = useState('')
   const [options, setOptions] = useState<ContentOptions>(readOptions)
+  /**
+   * What the scope box SHOWS while it is being typed.
+   *
+   * The box used to render a value DERIVED from `scope` and write `scope` on
+   * every keystroke; each character was re-normalized into a different string,
+   * so the caret jumped and the field could not be typed into at all (the
+   * reported 「范围…没法手动输入」). Typing now edits this draft, and Enter/blur
+   * commits it through `resolveScopeInput`.
+   */
+  const [scopeDraft, setScopeDraft] = useState(() => (scope === '' ? '' : relativeTo(root, scope)))
+  /** Same draft/commit split for the exclusion patterns (one comma-separated line). */
+  const [excludesDraft, setExcludesDraft] = useState(() => formatExcludeList(options.excludes))
+  /** The remote directory picker (double-click the scope box, or its folder button). */
+  const [showScopePicker, setShowScopePicker] = useState(false)
+  /**
+   * The same picker, raised from the EXCLUDES field.
+   *
+   * A separate flag rather than a "which field asked" string: the two pickers
+   * are never open together, and `onPick` is the only place that needs to know
+   * which field it is filling.
+   */
+  const [showExcludesPicker, setShowExcludesPicker] = useState(false)
 
   const [nameHits, setNameHits] = useState<SearchHit[]>([])
   const [nameTruncated, setNameTruncated] = useState(false)
@@ -205,6 +263,14 @@ export function SearchView(): ReactNode {
   const [error, setError] = useState<string | undefined>(undefined)
   /** Non-fatal stderr from the last answered content search. */
   const [warning, setWarning] = useState<string | undefined>(undefined)
+  /**
+   * Tool the last content search actually used.
+   *
+   * `undefined` until an answer arrives (or when an older Host does not report
+   * it). It gates the "path exclusions do not work here" note: that note is only
+   * true when `grep` ran, and showing it on a host WITH ripgrep was pure noise.
+   */
+  const [searchTool, setSearchTool] = useState<'rg' | 'grep' | undefined>(undefined)
   const seq = useRef(0)
   /** Aborts the in-flight content search when the query changes/clears. */
   const runAbort = useRef<AbortController | undefined>(undefined)
@@ -219,6 +285,27 @@ export function SearchView(): ReactNode {
     if (effectiveScope === root) return root
     return relativeTo(root, effectiveScope)
   }, [effectiveScope, root])
+
+  /**
+   * Keep the draft in step with the scope when something ELSE moves it: a
+   * "Find in Folder…" request from the tree, or a workspace switch that resets a
+   * scope the new root does not own.
+   */
+  useEffect(() => {
+    setScopeDraft(scope === '' ? '' : relativeTo(root, scope))
+  }, [scope, root])
+
+  /** Commit the typed scope; an outside-the-workspace entry is refused. */
+  const commitScope = useCallback((): void => {
+    const next = resolveScopeInput(scopeDraft, root)
+    if (next === undefined) {
+      // Refused: put back what is actually in effect, so the box never claims a
+      // scope the searches do not use.
+      setScopeDraft(scope === '' ? '' : relativeTo(root, scope))
+      return
+    }
+    setScope(next)
+  }, [scopeDraft, root, scope])
 
   const setMode = useCallback((next: Mode): void => {
     setModeState(next)
@@ -243,6 +330,21 @@ export function SearchView(): ReactNode {
       return next
     })
   }, [])
+
+  /** Commit the typed exclusion patterns (declared after `setOption` uses it). */
+  const commitExcludes = useCallback((): void => {
+    const next = parseExcludeList(excludesDraft)
+    // No-op commits must not disturb anything: `setOption` stores a NEW array, and
+    // the debounced run compares by identity — an unchanged blur would therefore
+    // re-run a full remote search and rewrite localStorage for nothing.
+    if (next.length === options.excludes.length
+      && next.every((item, index) => item === options.excludes[index])) {
+      setExcludesDraft(formatExcludeList(options.excludes))
+      return
+    }
+    setOption({ excludes: next })
+    setExcludesDraft(formatExcludeList(next))
+  }, [excludesDraft, options.excludes, setOption])
 
   const run = useCallback(async (text: string, activeMode: Mode, dir: string, opts: ContentOptions): Promise<void> => {
     const trimmed = text.trim()
@@ -296,6 +398,12 @@ export function SearchView(): ReactNode {
           caseSensitive: opts.caseSensitive,
           wholeWord: opts.wholeWord,
           regex: opts.regex,
+          respectGitignore: opts.respectGitignore,
+          excludes: opts.excludes,
+          // The builder turns each pattern into the glob `rg` can actually match
+          // (a leading double-star anchor for a relative path — see `excludeGlobFor`), and needs
+          // the workspace root to fold an absolute pattern first.
+          workspaceRoot: root,
         })
         // Replace (not just ignore) the previous search: abort first so the
         // remote process group stops, then run this one with its own controller.
@@ -304,13 +412,17 @@ export function SearchView(): ReactNode {
         runAbort.current = controller
         const result = await runContentSearch(alias, command, controller.signal)
         if (seq.current !== ticket) return
-        if (!result.success && result.stdout.trim() === '' && result.stderr.trim() !== '') {
+        // The tool that ran decides whether path-shaped exclusions applied at
+        // all, so record it (and keep the marker out of the prose below).
+        setSearchTool(searchToolFromStderr(result.stderr))
+        const cleanStderr = stripSearchToolMarker(result.stderr)
+        if (!result.success && result.stdout.trim() === '' && cleanStderr.trim() !== '') {
           // grep exits 1 when nothing matched — that is a result, not a failure,
           // so only a non-empty stderr with no output counts as an error.
           setContentHits([])
           setContentTruncated(false)
           setLinesClipped(false)
-          setError(result.stderr.trim())
+          setError(cleanStderr.trim())
         } else {
           // Pass the same caps the command above was built with, so the
           // "line clipped" flag reflects the real `cut` width.
@@ -325,7 +437,7 @@ export function SearchView(): ReactNode {
           setNameHits([])
           // Warnings with hits used to be dropped on the floor by the `else`
           // branch: keep them visible above the results.
-          setWarning(stderrWarning(result.stderr))
+          setWarning(stderrWarning(cleanStderr))
         }
         if (runAbort.current === controller) runAbort.current = undefined
       }
@@ -344,7 +456,10 @@ export function SearchView(): ReactNode {
     } finally {
       if (seq.current === ticket) setBusy(false)
     }
-  }, [alias])
+  // `root` is a dependency because the exclusion patterns are normalized against
+  // it; leaving it out of the array would let a workspace switch keep running
+  // with the previous root's prefix stripping.
+  }, [alias, root])
 
   // Debounced run on every input change (query, mode, scope, toggles).
   useEffect(() => {
@@ -477,6 +592,12 @@ export function SearchView(): ReactNode {
   // the flag belongs to the answer that is actually visible.
   const banners = visibleSearchBanners({ mode, ran, nameTruncated, contentTruncated, linesClipped })
 
+  /** Exclusion patterns the `grep` fallback cannot honour (reported above the list). */
+  const grepUnsupported = useMemo(
+    () => unsupportedForGrep(options.excludes, root),
+    [options.excludes, root],
+  )
+
   return (
     <div className="rvs-pane grow">
       <div className="rvs-header">
@@ -532,34 +653,136 @@ export function SearchView(): ReactNode {
         )}
       </div>
 
+      {/*
+        The scope row is shown in BOTH modes: "search only in this folder" is as
+        useful for a file-name search as for a content one, and hiding it in the
+        name mode was the reported gap.
+
+        It edits a DRAFT (`scopeDraft`) and commits on Enter/blur. Rendering a
+        derived value and writing the scope on every keystroke re-normalized each
+        character into a different string, so the caret jumped and the field
+        could not be typed into — the other half of the report.
+      */}
+      <div className="rvs-search-row rvs-search-row-tight">
+        <span className="rvs-scope-label" title={t('search.inFolderHint')}>{t('search.inFolder')}</span>
+        <input
+          className="rvs-input"
+          placeholder={t('search.inFolderPlaceholder')}
+          value={scopeDraft}
+          spellCheck={false}
+          // Double-click opens the remote directory picker. The typed path stays
+          // the primary way to set a scope (it is what the user asked to be able
+          // to type); browsing is the fallback for "I don't remember the path".
+          title={t('search.scopeDoubleClickHint')}
+          onDoubleClick={() => setShowScopePicker(true)}
+          onChange={(e) => setScopeDraft(e.target.value)}
+          onBlur={commitScope}
+          onKeyDown={(e) => {
+            // An IME candidate window owns Enter while composing.
+            if (e.nativeEvent.isComposing === true || e.keyCode === 229) return
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              commitScope()
+            } else if (e.key === 'Escape') {
+              setScopeDraft('')
+              setScope('')
+            }
+          }}
+        />
+        <button
+          type="button"
+          className="rvs-hbtn"
+          title={t('search.browseScope')}
+          aria-label={t('search.browseScope')}
+          onClick={() => setShowScopePicker(true)}
+        >
+          <IconFindInFolder size={14} />
+        </button>
+        <button
+          type="button"
+          className="rvs-hbtn"
+          title={t('search.resetScope')}
+          aria-label={t('search.resetScope')}
+          onClick={() => { setScopeDraft(''); setScope('') }}
+        >
+          <IconClose size={13} />
+        </button>
+      </div>
+
       {mode === 'content' && (
-        <div className="rvs-search-row" style={{ paddingTop: 2 }}>
-          <span className="rvs-scope-label" title={t('search.inFolder')}>{t('search.inFolder')}</span>
-          <input
-            className="rvs-input"
-            placeholder={t('search.inFolderPlaceholder')}
-            value={scopeLabel}
-            spellCheck={false}
-            onChange={(e) => {
-              const value = e.target.value.trim()
-              if (value === '' || value === root) {
-                setScope('')
-                return
-              }
-              setScope(value.startsWith('/') ? value : `${root.replace(/\/+$/, '')}/${value.replace(/^\.?\//, '')}`)
-            }}
-            onKeyDown={(e) => { if (e.key === 'Escape') setScope('') }}
-          />
-          <button type="button" className="rvs-hbtn" title={t('search.resetScope')} onClick={() => setScope('')}>
-            <IconFindInFolder size={14} />
-          </button>
-        </div>
+        <>
+          <div className="rvs-search-row rvs-search-row-tight">
+            <span className="rvs-scope-label" title={t('search.excludesHint')}>{t('search.excludes')}</span>
+            <input
+              className="rvs-input"
+              placeholder={t('search.excludesPlaceholder')}
+              value={excludesDraft}
+              spellCheck={false}
+              title={t('search.excludesHint')}
+              // Same affordance as the scope field: the two rows look identical,
+              // so a double-click that works in one and does nothing in the other
+              // reads as a broken control (the reported gap).
+              onDoubleClick={() => setShowExcludesPicker(true)}
+              onChange={(e) => setExcludesDraft(e.target.value)}
+              onBlur={commitExcludes}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing === true || e.keyCode === 229) return
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  commitExcludes()
+                } else if (e.key === 'Escape') {
+                  setExcludesDraft(formatExcludeList(options.excludes))
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="rvs-hbtn"
+              title={t('search.browseExcludes')}
+              aria-label={t('search.browseExcludes')}
+              onClick={() => setShowExcludesPicker(true)}
+            >
+              <IconFindInFolder size={14} />
+            </button>
+          </div>
+          {/*
+            A real checkbox, not the `.rvs-toggle` button: that style belongs to
+            the grouped `Aa / ab_ / .*` strip (22 px tall, right border only), so
+            standalone it was shorter than the inputs next to it and showed a
+            stray edge — the reported 「没对齐」. A checkbox also states the state
+            the user is choosing ("is the ignore list followed?"), which the
+            previous 「忽略清单」 label did not.
+          */}
+          <label className="rvs-check" title={t('search.respectGitignoreHint')}>
+            <input
+              type="checkbox"
+              checked={options.respectGitignore}
+              onChange={(e) => setOption({ respectGitignore: e.target.checked })}
+            />
+            <span>{t('search.respectGitignore')}</span>
+          </label>
+        </>
       )}
 
       {error !== undefined && <div className="rvs-banner error">{error}</div>}
       {warning !== undefined && <div className="rvs-banner warn">{t('search.stderrWarn').replace('{detail}', warning)}</div>}
       {banners.contentTruncated && <div className="rvs-banner warn">{t('search.truncated')}</div>}
       {banners.linesClipped && <div className="rvs-banner warn">{t('search.linesClipped')}</div>}
+
+      {/*
+        Only when the search REALLY fell back to `grep`: it compares basenames
+        only, so a path-shaped exclusion cannot be expressed there. This note used
+        to be shown whenever such a pattern existed — on hosts with ripgrep too,
+        where it was a caveat about a fallback nobody used (reported as 「显示的
+        这一行是啥意思」). Saying it when it applies beats both alternatives:
+        silently applying a shorter list, or silently over-excluding by the last
+        segment.
+      */}
+      {mode === 'content' && searchTool === 'grep' && grepUnsupported.length > 0 && (
+        <div className="rvs-banner warn">
+          {t('search.excludesNoGrepFallback').replace('{count}', String(grepUnsupported.length))}
+        </div>
+      )}
 
       <div className="rvs-scroll">
         {!ran && query.trim() === '' && (
@@ -641,6 +864,62 @@ export function SearchView(): ReactNode {
       {menu.menu !== undefined && (
         <ContextMenu x={menu.menu.x} y={menu.menu.y} entries={menu.menu.entries} onClose={menu.close} />
       )}
+      {/*
+        The browse fallback for the scope box: the same remote directory picker
+        the workspace wizard uses, so "pick a folder" looks and behaves the same
+        everywhere in this plugin. A picked folder becomes the scope; picking the
+        workspace root means "the whole workspace", which is the empty scope.
+      */}
+      <RemoteDirectoryPicker
+        t={t}
+        open={showScopePicker}
+        title={t('search.browseScopeTitle')}
+        alias={alias}
+        initialPath={effectiveScope === '' ? root : effectiveScope}
+        onPick={(picked) => {
+          setShowScopePicker(false)
+          const next = picked === root.replace(/\/+$/, '') ? '' : picked
+          setScope(next)
+          setScopeDraft(next === '' ? '' : relativeTo(root, next))
+        }}
+        onCancel={() => setShowScopePicker(false)}
+      />
+      {/* Same picker, filling the exclusion list instead of the scope. */}
+      <RemoteDirectoryPicker
+        t={t}
+        open={showExcludesPicker}
+        title={t('search.browseExcludesTitle')}
+        alias={alias}
+        initialPath={effectiveScope === '' ? root : effectiveScope}
+        onPick={(picked) => {
+          setShowExcludesPicker(false)
+          /**
+           * A picked FOLDER is added as its WORKSPACE-RELATIVE path — the
+           * spelling the tree shows, and the one `excludeGlobFor` anchors with
+           * a leading double-star anchor when it builds the glob.
+           *
+           * Measured (rg 15.2.0, absolute directory argument as the command
+           * sends): a multi-segment relative pattern matches NOTHING against
+           * `rg`'s absolute output (`v_sys/frameworks/base` was the reported
+           * bug), while the same pattern prefixed with a double-star anchor matches, and a bare
+           * name matches by basename at any depth. So the stored form stays the
+           * human spelling and the COMMAND converts it.
+           *
+           * Added to what is TYPED, not to the last committed list: the field may
+           * hold edits that were never applied (blur is the commit).
+           */
+          const relative = relativeTo(root, picked)
+          if (relative === undefined || relative === '') return
+          const typed = parseExcludeList(excludesDraft)
+          // Append to the parsed list directly — do NOT join the two and parse
+          // again: re-parsing splits any pattern containing the separator, so a
+          // picked folder whose name contains a space became two broken entries.
+          const next = typed.includes(relative) ? typed : [...typed, relative]
+          setOption({ excludes: next })
+          setExcludesDraft(formatExcludeList(next))
+        }}
+        onCancel={() => setShowExcludesPicker(false)}
+      />
     </div>
   )
 }

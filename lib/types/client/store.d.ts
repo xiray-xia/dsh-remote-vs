@@ -155,8 +155,17 @@ export interface SearchRequest {
 export interface RevealRequest {
     /** Monotonic id so asking for the same folder twice still re-triggers. */
     id: number;
-    /** Absolute remote DIRECTORY to expand and scroll to. */
+    /** Absolute remote path to expand and scroll to. */
     path: string;
+    /**
+     * Whether `path` names a FILE rather than a directory.
+     *
+     * The tree can only EXPAND directories, so for a file the chain stops at its
+     * parent and the row that gets scrolled to (and selected) is the file itself.
+     * Defaulting to a directory keeps every existing caller — a search hit, a
+     * terminal path click — exactly as it was.
+     */
+    kind: 'dir' | 'file';
 }
 /** One "open a terminal here" request. */
 export interface TerminalRequest {
@@ -247,6 +256,12 @@ export interface ExplorerValue {
      * results' "open containing folder" entry.
      */
     revealInExplorer: (dir: string) => void;
+    /**
+     * Show one remote FILE in the explorer: expand its parent chain, then scroll
+     * to, select and focus the FILE's own row. Raised by the editor tab's
+     * "open containing folder" entry.
+     */
+    revealFileInExplorer: (file: string) => void;
     /**
      * Open a fresh terminal tab whose shell `cd`s into `dir`. Raised by the
      * search results' "open in terminal" entry.
@@ -456,6 +471,18 @@ export declare function requestSearch(request: {
  * @param dir - absolute remote DIRECTORY (a file's parent for a file hit).
  */
 export declare function revealInExplorer(dir: string): void;
+/**
+ * Show one remote FILE in the explorer: expand its parent chain and land on the
+ * file's own row.
+ *
+ * Distinct from {@link revealInExplorer} because the tree expands DIRECTORIES:
+ * handing a file to the directory path expanded its parent and then scrolled the
+ * PARENT's row into view, which left the file below the fold — the row the user
+ * asked for was the one thing not on screen.
+ *
+ * @param file - absolute remote path of the file to select and focus.
+ */
+export declare function revealFileInExplorer(file: string): void;
 /** Outcome of one terminal path click (see `jumpToTerminalPath`). */
 export type TerminalPathJump = 'revealed' | 'missing' | 'outside' | 'blocked';
 /**

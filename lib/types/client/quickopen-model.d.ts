@@ -51,6 +51,20 @@ export declare const QUICKOPEN_MAX_BYTES = 1200000;
 export declare const QUICKOPEN_INDEX_TIMEOUT_MS = 120000;
 /** Rows rendered in the result list. */
 export declare const QUICKOPEN_RESULT_LIMIT = 50;
+/**
+ * Directories derived from the file index — deliberately UNBOUNDED.
+ *
+ * There used to be a 20 000 cap here, wrong twice over: the set can never exceed
+ * the number of indexed files (every directory in it is some file's parent), so
+ * the cap bought no memory; and it truncated SILENTLY. A 50 000-file tree with
+ * two files per folder has 25 000 directories, so the last 5 000 were simply not
+ * searchable and a query naming one answered "no matching file or folder" —
+ * while every other cap in this module has to announce itself.
+ *
+ * Deriving the whole set costs the same order of work as the index walk that
+ * produced it (measured: ~14 ms for 50 000 paths). `directoriesOf` still accepts
+ * a `limit` for tests; the panel passes none.
+ */
 /** Recent files remembered per host — paths only, never content. */
 export declare const QUICKOPEN_RECENT_LIMIT = 20;
 /** localStorage key: `{ [alias]: string[] }`. Prefix kept for the panel's own data. */
@@ -102,6 +116,41 @@ export declare function fuzzyScore(query: string, path: string): number | undefi
  */
 export declare function rankFiles(query: string, paths: readonly string[], limit: number): {
     hits: string[];
+    truncated: boolean;
+};
+/** One row quick open can act on: a file to open, or a folder to reveal. */
+export interface QuickOpenEntry {
+    kind: 'file' | 'dir';
+    /** Workspace-relative path, no trailing slash. */
+    path: string;
+}
+/**
+ * Every directory implied by the file listing, sorted and capped.
+ *
+ * The remote command prints files only, so the folders the user can jump to are
+ * exactly the parents of those files — derived here instead of paying a second
+ * remote walk (and a second truncation story) for a list that is implied.
+ *
+ * @param paths - workspace-relative file paths (the index).
+ * @param limit - cap on the returned set.
+ */
+export declare function directoriesOf(paths: readonly string[], limit?: number): string[];
+/**
+ * Rank files AND folders for one query.
+ *
+ * An empty query keeps the "recent files" contract: caller order, files only
+ * (the recent list is files someone opened, and folding folders into it would
+ * claim the user recently opened a directory).
+ *
+ * Ties are broken folder-first. The reason is asymmetry, not preference: a file
+ * hit inside its NAME already collects {@link SCORE_BASENAME}, so an ordinary
+ * filename query still puts files on top, while a tie is usually "the same
+ * letters name both a folder and a file's parent path" — and there the folder is
+ * the scarce, deliberate answer (there is one folder per many files).
+ * Equal kind still breaks by path, keeping the list stable between keystrokes.
+ */
+export declare function rankEntries(query: string, files: readonly string[], directories: readonly string[], limit: number): {
+    hits: QuickOpenEntry[];
     truncated: boolean;
 };
 /**

@@ -4406,6 +4406,53 @@ body[data-ds-dark-theme] .rvs-modal-btn.danger {
   border-bottom: 1px solid var(--rvs-border);
 }
 
+/**
+ * One option per line, controls on the same baseline.
+ *
+ * The option rows used to be a plain `.rvs-search-row` with an inline
+ * `paddingTop: 2`, so the label, the input and a lone toggle button each sat at
+ * their own height and read as misaligned (the reported 「没对齐」). Centring
+ * every child in the row is what fixes it, without touching each control.
+ */
+.rvs-search-row-tight {
+  align-items: center;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  border-bottom: none;
+}
+
+/**
+ * A standalone checkbox row ("follow .gitignore").
+ *
+ * Deliberately NOT `.rvs-toggle`: that style is the grouped `Aa / ab_ / .*`
+ * strip (22 px tall, `border-right` only, square ends), so a lone one stood
+ * shorter than the input beside it and drew a stray edge. A checkbox also names
+ * the STATE being chosen, which the old 「忽略清单」 label did not.
+ */
+.rvs-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 6px;
+  font-size: 11.5px;
+  color: var(--rvs-fg2);
+  cursor: pointer;
+  user-select: none;
+}
+
+.rvs-check:hover {
+  color: var(--rvs-fg);
+}
+
+.rvs-check input {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--rvs-brand);
+  cursor: pointer;
+}
+
 /* --------------------------------------------------------- search options */
 
 .rvs-toggles {
@@ -6900,6 +6947,29 @@ body:not([data-ds-dark-theme]) .rvs-qo-mask {
   color: var(--rvs-fg);
   font-family: var(--rvs-mono);
   font-size: 12px;
+}
+
+/**
+ * A FOLDER row in the quick-open list.
+ *
+ * Folders and files share the list (the query may name either), so the kind has
+ * to be readable at a glance: the row carries a chevron glyph, and the name ends
+ * with the folder separator. The accent keeps a folder from reading as "a file
+ * with a trailing slash" while the name colour stays the same as a file's (the
+ * matched characters must remain the loudest thing on the row).
+ */
+.rvs-qo-kind {
+  flex: none;
+  color: var(--rvs-brand);
+  font-size: 10px;
+}
+
+.rvs-qo-row-dir .rvs-qo-name {
+  /* Names a folder: the separator and the chevron already say "directory", so
+     weight is what makes the row read as a destination rather than a document.
+     (A colour here would be the same `--rvs-fg` the plain name already uses —
+     a rule that renders identically is a rule that does nothing.) */
+  font-weight: 600;
 }
 
 .rvs-qo-hit {

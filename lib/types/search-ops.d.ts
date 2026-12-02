@@ -8,11 +8,119 @@ export interface ContentSearchOptions {
     /** Maximum result lines returned (a `head` cap, plus a truncation marker). */
     maxResults: number;
     /** Per-line character cap: a minified file must not carry megabytes of one line. */
+    /**
+     * Honour the repository's ignore files (`.gitignore`, `.ignore`).
+     *
+     * ON by default, which is what keeps build output and vendored trees out of an
+     * interactive search. Turning it OFF passes `--no-ignore` to `rg` so an
+     * ignored file can still be found (the reason someone asks for this at all).
+     *
+     * `grep` has no ignore-file concept, so the fallback branch behaves the same
+     * either way — stated here because "the toggle does nothing on that host" must
+     * not look like a bug later.
+     */
+    respectGitignore: boolean;
+    /**
+     * Extra EXCLUSION patterns (globs such as `*.min.js` or `vendor`).
+     *
+     * Applied on top of {@link PRUNE_DIRS}: those are always pruned, these are the
+     * user's own. Each entry is quoted before it reaches the shell.
+     */
+    excludes: readonly string[];
+    /**
+     * Workspace root, used to turn an ABSOLUTE exclusion pattern into the
+     * workspace-relative spelling `rg` can anchor (see {@link excludeGlobFor}).
+     *
+     * Optional: without it, absolute patterns are dropped as unusable rather than
+     * emitted in a form that matches nothing.
+     */
+    workspaceRoot?: string;
     maxLineChars: number;
     /** Extra directory names to prune. */
     prune?: readonly string[];
 }
 export declare const DEFAULT_CONTENT_OPTIONS: ContentSearchOptions;
+/** Most exclusion patterns one search may carry (a wall of globs is a mistake). */
+export declare const MAX_EXCLUDE_PATTERNS = 32;
+/** Longest single exclusion pattern accepted. */
+export declare const MAX_EXCLUDE_PATTERN_LENGTH = 200;
+/**
+ * Parse the exclude field into clean glob patterns.
+ *
+ * One line in the UI, comma or whitespace separated (`*.min.js, vendor`). The
+ * returned list is safe to quote and hand to both tools:
+ * - a leading `!` is stripped, because every entry here EXCLUDES by definition
+ *   and `rg -g '!!x'` would silently match nothing;
+ * - control characters are refused by dropping the entry (a newline would split
+ *   the pattern into a second, unintended one);
+ * - duplicates collapse, order is kept (stable for the persisted preference),
+ *   and both the count and the length are capped.
+ */
+export declare function parseExcludeList(raw: string): string[];
+/** Render the persisted patterns back into the single input line. */
+export declare function formatExcludeList(patterns: readonly string[]): string;
+/**
+ * Render one exclusion pattern as the glob `rg` actually needs.
+ *
+ * The measured rules (rg 15.2.0, and the reason the reported bug happened):
+ *
+ * 1. There is NO `cd` into the scope — `contentSearchCommand` passes an ABSOLUTE
+ *    directory argument, and the remote shell's cwd is the login home. So `rg`
+ *    prints ABSOLUTE paths, and a glob is matched against that spelling.
+ * 2. A glob WITHOUT `/` is matched against the basename at any depth, which is
+ *    why a bare `base` excludes every `base` directory (and the user's
+ *    `v_sys/frameworks/base` — a multi-segment relative path — matched nothing).
+ * 3. A relative multi-segment glob must therefore carry a leading double-star anchor:
+ *    `**` + `/` + `base/services` excludes it; without the anchor it does not. (A trailing
+ *    is NOT the fix: `base/**` excludes nothing either.)
+ * 4. Absolute patterns did not match on Windows in my measurements, so nothing
+ *    is emitted in absolute form: an absolute pattern inside the workspace is
+ *    first converted to workspace-relative, then anchored like any other.
+ *
+ * The consequence is that a pattern matches that path SUFFIX anywhere in the
+ * tree, not only under one scope. That is deliberate: it is the only spelling
+ * both tools' glob engines honour, and the alternative (silently excluding
+ * nothing) is exactly the defect being fixed.
+ *
+ * @returns the glob to hand to `rg`, or `undefined` when the pattern cannot be
+ *   expressed (an absolute path outside the workspace never matches a search
+ *   that runs inside it).
+ */
+export declare function excludeGlobFor(pattern: string, workspaceRoot: string): string | undefined;
+/**
+ * The `grep` fallback's flags for one exclusion pattern.
+ *
+ * `grep` has no concept of a path-anchored exclusion: `--exclude-dir` compares
+ * DIRECTORY BASENAMES, and `--exclude` compares FILE basenames. A multi-segment
+ * pattern therefore cannot be honoured and returns `[]` — the caller reports the
+ * limitation instead of pretending (excluding every folder that shares the last
+ * segment would hide files the user asked to search).
+ */
+export declare function grepExcludeFlags(pattern: string): string[];
+/**
+ * The patterns the `grep` fallback cannot honour.
+ *
+ * Judged by what they become for `rg`: anything path-shaped needs the leading
+ * double-star anchor, which `grep` cannot express. The UI reports the count so a
+ * fallback host does not silently apply a shorter exclusion list than the field
+ * shows.
+ */
+export declare function unsupportedForGrep(patterns: readonly string[], workspaceRoot: string): string[];
+/**
+ * Resolve what the user typed in the "范围" field into an absolute scope.
+ *
+ * The field is a DRAFT in the UI (typing re-derived the value on every keystroke
+ * and the cursor jumped, so the box could not be typed into at all — the
+ * reported bug). Committing happens on Enter/blur and goes through this function:
+ * - empty (or the root itself) means "the whole workspace" (`''`);
+ * - a relative entry is joined to the workspace root;
+ * - an entry outside the workspace is REFUSED (`undefined`): the tree cannot
+ *   search another host's path, and silently clamping it to the root would run
+ *   the query somewhere the user did not ask for.
+ *
+ * @returns the absolute scope, or `undefined` when the input must be rejected.
+ */
+export declare function resolveScopeInput(raw: string, root: string): string | undefined;
 /** Assert a search query (printable, bounded, no NUL/newline). */
 export declare function assertQuery(query: string): string;
 /**
@@ -41,6 +149,10 @@ export declare function assertQuery(query: string): string;
  * result count (asked for one more than the cap so "truncated" is detectable).
  */
 export declare function contentSearchCommand(dir: string, query: string, options?: ContentSearchOptions): string;
+/** Which tool ran, from the stderr marker; `undefined` when it was not reported. */
+export declare function searchToolFromStderr(stderr: string): 'rg' | 'grep' | undefined;
+/** Stderr with the tool marker removed (it is protocol, not prose for the user). */
+export declare function stripSearchToolMarker(stderr: string): string;
 /** One content-search hit. */
 export interface ContentHit {
     /** Absolute remote path. */
