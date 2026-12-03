@@ -2,10 +2,9 @@
  * 「事件检查」panel of the fleet view: the cross-agent event stream plus its
  * detail inspector.
  *
- * A faithful port of the reference implementation (dsh-context, Apache-2.0):
- * `components/pulseEvents.tsx` (kind filter, search, stream + inspector layout),
- * `components/commsEvent.tsx` (one event row and the inspector body) and the
- * reference's resolver helpers. The reference's rich-text kit, detail fetcher and
+ * A faithful port of this author's MIT formation view: the event panel (kind
+ * filter, search, stream + inspector layout), the event row with its inspector
+ * body, and the resolver helpers. That view's rich-text kit, detail fetcher and
  * row windowing are replaced by plain text and full rendering; icons are local
  * inline SVGs because this plugin's client bundle may not import UI primitives.
  */

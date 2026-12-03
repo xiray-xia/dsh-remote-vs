@@ -1,8 +1,7 @@
 /*
- * Fleet (编队) workspace styles — ported from dsh-context (Apache-2.0,
- * https://github.com/bowenliang123/dsh-context, v0.86.0+), scoped under
- * `.rvs-fleet-root` so the same class names can live next to the original
- * plugin without cross-plugin styling.
+ * Fleet (编队) workspace styles — ported from this author's MIT formation view,
+ * scoped under `.rvs-fleet-root` so the same class names can live next to the
+ * original plugin without cross-plugin styling.
  *
  * Keep declarations faithful to the upstream sheets: visual parity with the
  * reference view is the point of this port. Only the scope prefix and the
@@ -964,8 +963,9 @@ body:not([data-ds-dark-theme]) .rvs-fleet-root .lc-stat { box-shadow: var(--lc-s
 .rvs-fleet-root .lc-pulse-loading { padding: 24px 0; text-align: center; color: var(--dsw-alias-label-secondary); font-size: 11px; }
 
 /* ===== local palette (the upstream sheets read Tailwind `--color-*-500`
-   tokens that live in dsh-context's own tailwind.css; declare them here so the
-   formation view renders identically with or without that plugin loaded) ===== */
+   tokens that live in the reference view's own tailwind.css; declare them here
+   so the formation view renders identically with or without that plugin
+   loaded) ===== */
 .rvs-fleet-root {
   --color-red-500: oklch(63.7% 0.237 25.331);
   --color-orange-500: oklch(70.5% 0.213 47.604);

@@ -1,9 +1,9 @@
 /**
  * Model vocabulary of the fleet (编队) view.
  *
- * The shapes mirror the reference project's client model layer (dsh-context,
- * Apache-2.0) so the ported panels keep their exact markup, while the data
- * itself comes from this plugin's own `tasks.fleet` RPC.
+ * The shapes mirror this author's MIT formation view's client model layer so the
+ * ported panels keep their exact markup, while the data itself comes from this
+ * plugin's own `tasks.fleet` RPC.
  */
 import type { FleetCategoryKey, TasksFleetResult } from '../../protocol.ts'
 

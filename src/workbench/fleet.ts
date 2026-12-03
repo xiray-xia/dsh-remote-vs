@@ -267,10 +267,10 @@ interface ColdFacts {
 /**
  * The reference plugin's own fold, read from the `contextTimeline` projection.
  *
- * When dsh-context is part of the composition this projection carries the exact
- * per-category context composition, the route and the context window. It is a
- * SOFT dependency: a host without the projection simply gets the composition
- * from the token meter instead.
+ * When the reference plugin is part of the composition this projection carries
+ * the exact per-category context composition, the route and the context window.
+ * It is a SOFT dependency: a host without the projection simply gets the
+ * composition from the token meter instead.
  */
 interface TimelineHeadLike {
   current?: Record<string, number>

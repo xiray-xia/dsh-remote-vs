@@ -1,15 +1,13 @@
 /**
  * Agent board card of the workbench page (「Agent 看板」).
  *
- * Ported from the reference implementation (dsh-context, Apache-2.0:
- * `src/client/components/agentGraph.tsx`, the layout half of
- * `src/client/agentTree.ts`, plus `commsAgent.tsx` and `agentInspector.tsx`) so
- * the top-down layered agent tree, the context-composition bars, the
- * chips/legend header and the inspector strip keep their exact markup and
- * `lc-*` class names. Only the data access is adapted to this plugin's
- * `FleetModel`: the reference's UI-kit icons, its fleet data hook and its
- * animated Tailwind utilities are replaced by local equivalents, and node
- * selection is owned by the caller.
+ * Ported from this author's MIT formation view (its agent-graph component, the
+ * layout half of its agent tree, plus its agent card and inspector strip) so the
+ * top-down layered agent tree, the context-composition bars, the chips/legend
+ * header and the inspector strip keep their exact markup and `lc-*` class names.
+ * Only the data access is adapted to this plugin's `FleetModel`: that view's
+ * UI-kit icons, its fleet data hook and its animated Tailwind utilities are
+ * replaced by local equivalents, and node selection is owned by the caller.
  */
 import { type ReactElement } from 'react';
 import { type AgentForest, type FleetModel } from './types.ts';

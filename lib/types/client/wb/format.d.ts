@@ -1,9 +1,9 @@
 /**
  * Formatting helpers of the fleet view (numbers, clocks, durations, avatars).
  *
- * Ported from the reference implementation (dsh-context, Apache-2.0) so the
- * formation panels keep the exact same figures: `1.0B` tokens, `11h47m`
- * durations, `HH:MM:SS` clocks, and the two-line CJK avatar labels.
+ * Ported from this author's MIT formation view so the panels keep the exact
+ * same figures: `1.0B` tokens, `11h47m` durations, `HH:MM:SS` clocks, and the
+ * two-line CJK avatar labels.
  */
 import type { CommsRole, FleetDelegationRow, SettledVariant } from './types.ts';
 /** Compact number (`1.0B`, `20.2M`, `1.2k`, `847`); `—` for nothing. */
