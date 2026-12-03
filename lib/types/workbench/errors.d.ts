@@ -30,3 +30,13 @@ export declare class WorkbenchBadRequest extends Error {
 export declare class WorkbenchNotFound extends Error {
     constructor(message: string);
 }
+/**
+ * The feature is not composed on this host (no workbench services mounted).
+ *
+ * NOT a caller mistake and not a failure of anything the caller asked for: the
+ * page simply is not installed. Answers 503 so the panel can say "not available
+ * in this deployment" instead of blaming the request (400) or the host (502).
+ */
+export declare class WorkbenchUnavailable extends Error {
+    constructor(message: string);
+}

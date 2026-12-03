@@ -64,6 +64,16 @@ const MAX_TASKS = 200
 const MAX_MESSAGES_PER_SESSION = 60
 
 /**
+ * How many sessions' event folds are retained.
+ *
+ * Same ceiling as the cold-facts cache: a long-lived host meets one session per
+ * conversation, and every fold holds up to {@link MAX_MESSAGES_PER_SESSION}
+ * message excerpts, so an uncapped map grows with the user's history. An evicted
+ * fold is simply re-seeded from its log on next use (see `foldFor`).
+ */
+const MAX_FOLDS = 64
+
+/**
  * Hard ceiling of an ON-DEMAND full message read.
  *
  * The snapshot excerpt is {@link FLEET_MESSAGE_TEXT_MAX} (800) because a family
@@ -89,6 +99,10 @@ const COLD_FAILURE_BACKOFF_MS = 60_000
  * `subagents.listDescendants` walks the catalog (one observation per child),
  * which measured several hundred milliseconds — too much for a 3 s poll. The
  * family only changes when a child is spawned, and that event clears the cache.
+ *
+ * A FAILED read is cached for this same window (with its warning), because the
+ * read sits on the request path: without it, a catalog that keeps timing out
+ * would burn its whole 4 s deadline on every poll and delay every snapshot.
  */
 const CATALOG_CACHE_MS = 5_000
 
@@ -787,10 +801,27 @@ export class FleetService {
   private readonly coldInflight = new Map<string, Promise<void>>()
   /** Detached members whose read failed, with the retry backoff window. */
   private readonly coldFailures = new Map<string, number>()
+  /**
+   * Warnings produced by BACKGROUND cold reads, waiting for the next snapshot.
+   *
+   * A cold read finishes after the request that started it answered, so it
+   * cannot report into that request's `warnings` (already serialized). Stashing
+   * them here and draining on the next assemble() reports each failure exactly
+   * once, in a snapshot a client actually receives.
+   */
+  private readonly coldWarnings = new Map<string, string[]>()
   /** Descendant-catalog reads, every root recent enough to matter. */
-  private readonly catalogCache = new Map<string, { at: number; rows: CatalogRow[] }>()
+  private readonly catalogCache = new Map<string, { at: number; rows: CatalogRow[]; failure?: string }>()
   private readonly snapshots = new Map<string, { at: number; value: TasksFleetResult }>()
   private readonly inflight = new Map<string, Promise<TasksFleetResult>>()
+  /**
+   * Per-session seq → event KIND table, for pricing the context-composition bar.
+   *
+   * Cached separately from {@link folds} because it answers a different question
+   * (which event owns a surface node's seq) and is keyed by the log length, so it
+   * can never serve a stale table: a grown log rebuilds it.
+   */
+  private readonly seqKinds = new Map<string, { length: number; kinds: Map<number, { type: string; data?: unknown }> }>()
   private readonly disposers: Array<() => void> = []
   private disposed = false
 
@@ -828,9 +859,11 @@ export class FleetService {
     this.coldFacts.clear()
     this.coldInflight.clear()
     this.coldFailures.clear()
+    this.coldWarnings.clear()
     this.catalogCache.clear()
     this.snapshots.clear()
     this.inflight.clear()
+    this.seqKinds.clear()
   }
 
   /** The whole family of one session, ready for the formation view. */
@@ -967,6 +1000,9 @@ export class FleetService {
 
     if (members.length > MAX_AGENTS) warnings.push(`family truncated to ${MAX_AGENTS} agents`)
     if (teamFailure !== undefined) warnings.push(`team board: ${teamFailure}`)
+    // Background cold reads from EARLIER polls report here (exactly once): their
+    // own request is long gone by the time they finish.
+    this.drainColdWarnings(warnings)
 
     // Names/labels are resolved last so every row sees the whole family.
     for (const agent of agents) {
@@ -1096,10 +1132,17 @@ export class FleetService {
       if (Date.now() - failedAt < COLD_FAILURE_BACKOFF_MS) return
       this.coldFailures.delete(member.id)
     }
-    const pending = this.readCold(member, warnings)
+    // The read finishes AFTER this request answered, so its warnings must not go
+    // into the caller's array: that array is already serialized into the cached
+    // snapshot, and appending to it later both mutates a published object and
+    // describes a failure no client ever sees. Collect them into the pending
+    // entry instead; the NEXT snapshot picks them up (see `drainColdWarnings`).
+    const collected: string[] = []
+    const pending = this.readCold(member, collected)
       .then((facts) => {
         if (facts === null) {
           this.coldFailures.set(member.id, Date.now())
+          this.stashColdWarnings(member.id, collected)
           return
         }
         this.coldFacts.set(member.id, facts)
@@ -1112,11 +1155,39 @@ export class FleetService {
       })
       .catch(() => {
         this.coldFailures.set(member.id, Date.now())
+        this.stashColdWarnings(member.id, collected)
       })
       .finally(() => {
         this.coldInflight.delete(member.id)
       })
     this.coldInflight.set(member.id, pending)
+  }
+
+  /** Hold one background read's warnings until a snapshot can report them. */
+  private stashColdWarnings(memberId: string, warnings: readonly string[]): void {
+    if (warnings.length === 0) return
+    const known = this.coldWarnings.get(memberId) ?? []
+    this.coldWarnings.set(memberId, [...known, ...warnings])
+    while (this.coldWarnings.size > 64) {
+      const oldest = this.coldWarnings.keys().next()
+      if (oldest.done === true) break
+      this.coldWarnings.delete(oldest.value)
+    }
+  }
+
+  /**
+   * Move every stashed background warning into this snapshot's list.
+   *
+   * Draining (not reading) is what makes it appear exactly once: a background
+   * read reports one failure, and repeating it on every 3 s poll would turn one
+   * unreadable child into permanent noise.
+   */
+  private drainColdWarnings(warnings: string[]): void {
+    if (this.coldWarnings.size === 0) return
+    for (const [memberId, rows] of this.coldWarnings) {
+      for (const row of rows) warnings.push(`${shortId(memberId)}: ${row}`)
+    }
+    this.coldWarnings.clear()
   }
 
   /** Read a live family member. */
@@ -1303,14 +1374,41 @@ export class FleetService {
     }
   }
 
-  /** The retained fold of one live session, seeded from its log on first use. */
+  /**
+   * The retained fold of one live session, re-seeded from its log when stale.
+   *
+   * A fold is seeded once and then grown by `session/event`, which is what keeps
+   * a 3 s poll from re-reading a whole log every tick. That optimisation has two
+   * ways to go wrong, and this method answers both:
+   *
+   * 1. **The feed can drop an event.** `session/event` dispatch has per-listener
+   *    containment: one throwing handler silently loses that event for this
+   *    listener, and a fold that never re-reads would then be short forever. So
+   *    the retained fold is CHECKED against the live log (length + last seq) and
+   *    re-seeded when they disagree — which is what `count`/`cursor` are for.
+   * 2. **The map can grow without bound.** A long-lived host sees one session per
+   *    conversation, and each fold holds up to 60 excerpts. The cap matches the
+   *    cold-facts cache; the oldest fold simply gets re-seeded on its next use.
+   */
   private foldFor(sessionId: string, session: LiveSessionLike): SessionFold {
-    const known = this.folds.get(sessionId)
-    if (known !== undefined) return known
-    const fold = emptyFold()
     const events = eventsOfSession(session)
+    const known = this.folds.get(sessionId)
+    if (known !== undefined && events !== undefined) {
+      const last = asRecord(events[events.length - 1])
+      const cursor = asFiniteNumber(last?.seq) ?? -1
+      if (known.count === events.length && known.cursor === cursor) return known
+    }
+    const fold = emptyFold()
     if (Array.isArray(events)) foldEvents(fold, events, sessionId)
+    // Re-inserting moves the key to the end: FIFO eviction then drops the
+    // sessions nobody has looked at, not the one on screen.
+    this.folds.delete(sessionId)
     this.folds.set(sessionId, fold)
+    while (this.folds.size > MAX_FOLDS) {
+      const oldest = this.folds.keys().next()
+      if (oldest.done === true) break
+      this.folds.delete(oldest.value)
+    }
     return fold
   }
 
@@ -1367,16 +1465,10 @@ export class FleetService {
     }
     const nodes = asRecord(measured)?.nodes
     if (!Array.isArray(nodes)) return empty
-    const fold = this.folds.get(sessionId)
-    const events = eventsOfSession(session)
-    const bySeq = new Map<number, unknown>()
-    if (Array.isArray(events)) {
-      for (const event of events) {
-        const seq = asFiniteNumber(asRecord(event)?.seq)
-        if (seq !== undefined) bySeq.set(seq, event)
-      }
-    }
-    void fold
+    // The surface nodes name the events they price by DURABLE SEQ, so the
+    // classification needs a seq → kind lookup. Building it here is fine (it is
+    // one pass over the nodes that actually carry tokens); it is the per-EVENT
+    // index of the whole log that must not be rebuilt per agent.
     const buckets = emptyParts()
     buckets.system = empty.system
     buckets.tools = empty.tools
@@ -1389,7 +1481,7 @@ export class FleetService {
       const tokens = asFiniteNumber(record?.tokens) ?? 0
       if (tokens <= 0) continue
       const seq = asFiniteNumber(record?.seq)
-      const event = seq === undefined ? undefined : bySeq.get(seq)
+      const event = seq === undefined ? undefined : this.eventAt(session, sessionId, seq)
       const category = categoryOf(event)
       if (category === 'system' || category === 'tools') continue
       messageBuckets[category] += tokens
@@ -1407,6 +1499,46 @@ export class FleetService {
       }
     }
     return buckets
+  }
+
+  /**
+   * The event behind one durable seq, for pricing its surface node.
+   *
+   * The seq → kind table is cached per session (keyed by the log LENGTH, so a
+   * grown log rebuilds it and an unchanged one is free). Without the cache this
+   * walked the whole log once per agent per snapshot, which on a 40-agent family
+   * is tens of thousands of map writes every tick — and the 1.5 s snapshot TTL
+   * guarantees the client's 3 s poll always recomputes.
+   *
+   * Only the KIND is retained, not the event: that is all `categoryOf` reads, and
+   * keeping the events themselves would defeat the point of the cache.
+   */
+  private eventAt(session: LiveSessionLike, sessionId: string, seq: number): { type: string; data?: unknown } | undefined {
+    const events = eventsOfSession(session)
+    if (!Array.isArray(events)) return undefined
+    const cached = this.seqKinds.get(sessionId)
+    let kinds: Map<number, { type: string; data?: unknown }>
+    if (cached !== undefined && cached.length === events.length) {
+      kinds = cached.kinds
+    } else {
+      kinds = new Map()
+      for (const event of events) {
+        const record = asRecord(event)
+        const eventSeq = asFiniteNumber(record?.seq)
+        const type = asString(record?.type)
+        // `categoryOf` needs the type plus (for user/message) the source kind.
+        if (eventSeq === undefined || type === undefined) continue
+        kinds.set(eventSeq, { type, data: record?.data })
+      }
+      this.seqKinds.delete(sessionId)
+      this.seqKinds.set(sessionId, { length: events.length, kinds })
+      while (this.seqKinds.size > MAX_FOLDS) {
+        const oldest = this.seqKinds.keys().next()
+        if (oldest.done === true) break
+        this.seqKinds.delete(oldest.value)
+      }
+    }
+    return kinds.get(seq)
   }
 
   /**
@@ -1468,7 +1600,12 @@ export class FleetService {
   /** Durable catalog of one session's whole subagent family. */
   private async catalogDescendants(rootId: string, warnings: string[]): Promise<CatalogRow[]> {
     const cached = this.catalogCache.get(rootId)
-    if (cached !== undefined && Date.now() - cached.at < CATALOG_CACHE_MS) return cached.rows
+    if (cached !== undefined && Date.now() - cached.at < CATALOG_CACHE_MS) {
+      // A retained failure replays its warning too, or the panel would show the
+      // truncated family with no explanation on the ticks that hit the cache.
+      if (cached.failure !== undefined) warnings.push(cached.failure)
+      return cached.rows
+    }
     const service = readService<SubagentsServiceLike>(this.ctx, 'subagents')
     const list = service?.listDescendants
     if (service === undefined || typeof list !== 'function') return []
@@ -1478,10 +1615,22 @@ export class FleetService {
       const rows: CatalogRow[] = []
       for (const entry of value) {
         const record = asRecord(entry)
-        if (record === undefined || record.kind !== 'child') continue
+        if (record === undefined) continue
+        // A diagnostic entry is a SOFT failure the host reports instead of a
+        // child (corrupt / unavailable / unsupported catalog). It carries the
+        // reason the family is incomplete, so it belongs in `warnings` — not
+        // silently dropped, which made a truncated family look like a complete
+        // one with fewer agents.
+        if (record.kind !== 'child') {
+          const reason = asString(record.reason) ?? asString(record.message) ?? asString(record.kind)
+          if (reason !== undefined) warnings.push(`subagent catalog: ${reason}`)
+          continue
+        }
         const id = asString(record.id)
         const parentId = asString(record.parentId)
-        if (id === undefined || parentId === undefined) return rows
+        // One malformed row must not truncate its SIBLINGS: skip it and keep
+        // reading (returning here used to drop every later child).
+        if (id === undefined || parentId === undefined) continue
         const mode = record.mode
         rows.push({
           id,
@@ -1495,17 +1644,35 @@ export class FleetService {
           running: asString(record.activity) === 'running',
         })
       }
-      this.catalogCache.delete(rootId)
-      this.catalogCache.set(rootId, { at: Date.now(), rows })
-      while (this.catalogCache.size > 8) {
-        const oldest = this.catalogCache.keys().next()
-        if (oldest.done === true) break
-        this.catalogCache.delete(oldest.value)
-      }
+      this.rememberCatalog(rootId, { at: Date.now(), rows })
       return rows
     } catch (error) {
-      warnings.push(`subagent catalog unavailable: ${error instanceof Error ? error.message : String(error)}`)
+      const failure = `subagent catalog unavailable: ${error instanceof Error ? error.message : String(error)}`
+      warnings.push(failure)
+      // Cache the FAILURE for a short window too: the catalog read is on the
+      // request path (familyOf awaits it), so a persistently slow/failing
+      // `listDescendants` would otherwise pay its whole 4 s deadline on EVERY 3 s
+      // poll and starve the snapshot. Matches the cold-read failure backoff in
+      // spirit, with a shorter window because the family changes often.
+      this.rememberCatalog(rootId, { at: Date.now(), rows: [], failure })
       return []
+    }
+  }
+
+  /**
+   * Store one catalog answer (rows or a cached failure), keeping the map bounded.
+   *
+   * Delete-then-set so re-reading a family moves it to the end: the cache is a
+   * plain FIFO, and without the delete a re-read root stays in its original slot
+   * and gets evicted while stale entries survive.
+   */
+  private rememberCatalog(rootId: string, value: { at: number; rows: CatalogRow[]; failure?: string }): void {
+    this.catalogCache.delete(rootId)
+    this.catalogCache.set(rootId, value)
+    while (this.catalogCache.size > 8) {
+      const oldest = this.catalogCache.keys().next()
+      if (oldest.done === true) break
+      this.catalogCache.delete(oldest.value)
     }
   }
 }

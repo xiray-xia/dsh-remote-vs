@@ -20,7 +20,8 @@ export declare class WorkbenchError extends Error {
  * The route answers `{ok: true, result}` on success and its own error envelope
  * otherwise, so a failure is raised with the host's status AND code: the event
  * inspector needs to tell "this row aged out of the log window" (`not-found`,
- * keep the excerpt) apart from "the host is broken" (show the failure).
+ * keep the excerpt) apart from "the host is broken" (show the failure), and
+ * `unavailable` (the page is not composed in this deployment) apart from both.
  */
 export declare function callWorkbench<T>(method: WorkbenchMethod, sessionId: string | undefined, params?: Record<string, unknown>): Promise<T>;
 /** Readable message from an unknown thrown value. */
@@ -51,17 +52,33 @@ export interface WorkbenchPoll {
  * @returns the newest answers, their error and a manual refresh.
  */
 export declare function useWorkbenchPoll(sessionId: string | undefined, active: boolean): WorkbenchPoll;
+/** Outcome of one full-body read, so the caller can say WHY it is not there. */
+export type FullMessageRead = {
+    ok: true;
+    text: string;
+    truncated: boolean;
+}
+/**
+ * `not-found`: the row aged out of the host's log window (a normal ending).
+ * `unavailable`: this host/profile does not serve the read at all.
+ * `failed`: anything else.
+ */
+ | {
+    ok: false;
+    reason: 'not-found' | 'unavailable' | 'failed';
+};
 /**
  * Read one excerpted message's full body.
  *
  * The snapshot ships a capped excerpt per cross-agent message, so the event
- * inspector asks for the one body the user opened. `undefined` answers (no
- * reader available, or a row that aged out) keep whatever the caller renders.
+ * inspector asks for the one body the user opened.
+ *
+ * The outcome is a TAG, not `undefined`: the inspector shows 「正在读取全文…」
+ * while the read is out, so a bare `undefined` left that note on screen forever
+ * and made its own failure copy unreachable. The reason also lets a row that
+ * merely aged out say so, instead of reading as a broken host.
  */
-export declare function readFullMessage(sessionId: string | undefined, key: string): Promise<{
-    text: string;
-    truncated: boolean;
-} | undefined>;
+export declare function readFullMessage(sessionId: string | undefined, key: string): Promise<FullMessageRead>;
 /** Bounded output tail of one job (non-consuming; the model cursor is untouched). */
 export declare function readJobOutput(sessionId: string | undefined, id: string): Promise<TasksOutputResult>;
 /** Terminate one background job. Returns the host's honest outcome. */

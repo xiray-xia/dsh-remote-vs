@@ -27,7 +27,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { JobInfo, TasksListResult, TasksOutputResult } from '../protocol.ts'
-import { WorkbenchBadRequest, WorkbenchNotFound } from './errors.ts'
+import { WorkbenchBadRequest, WorkbenchNotFound, WorkbenchUnavailable } from './errors.ts'
 
 /** Characters of a job's output returned by `tasks.output`. */
 const OUTPUT_MAX_CHARS = 64 * 1024
@@ -52,6 +52,8 @@ interface JobViewLike {
   owner?: string
   startedAt?: number
   finishedAt?: number
+  /** `JobView.exitCode`: the authoritative exit status, when the host reports one. */
+  exitCode?: number
   /** `JobView.output.total`: absolute byte offset the next chunk starts at. */
   outputTotal: number
 }
@@ -61,16 +63,6 @@ interface JobsServiceLike {
   list?: (caller?: string) => unknown
   readAt?: (id: string, from: number, caller?: string) => unknown
   kill?: (id: string, caller?: string, reason?: string) => unknown
-}
-
-/** Structural view of `ctx.sessions`. */
-interface SessionsServiceLike {
-  list?: () => unknown
-}
-
-/** One live session header distilled to the fields the job union needs. */
-interface LiveSessionRow {
-  id: string
 }
 
 // ---------------------------------------------------------------------------
@@ -157,6 +149,7 @@ function jobViewOf(record: Record<string, unknown>): JobViewLike | undefined {
     owner: asString(record.owner),
     startedAt: asFiniteNumber(record.startedAt),
     finishedAt: asFiniteNumber(record.finishedAt),
+    exitCode: asFiniteNumber(record.exitCode),
     outputTotal: asFiniteNumber(asRecord(record.output)?.total) ?? 0,
   }
 }
@@ -170,13 +163,38 @@ function jobStatusOf(status: string): JobInfo['status'] {
   return 'unknown'
 }
 
-/** Pull `exit code: N` out of a `JobView.detail` string (the projection has no code field). */
-function exitCodeOf(detail: string | undefined): number | null {
+/**
+ * Exit code of one job: the STRUCTURED field first, the rendered detail second.
+ *
+ * `JobView.exitCode` is the authoritative number. The old form only scraped
+ * `detail`, which is documented as a status line rendered for humans
+ * (`exit code: 3`, but also `max-tokens`) — so a producer that words it
+ * differently silently reported "no exit code". The scrape stays as a fallback
+ * for a host generation that predates the structured field.
+ */
+function exitCodeOf(record: Record<string, unknown>, detail: string | undefined): number | null {
+  const structured = asFiniteNumber(record.exitCode)
+  if (structured !== undefined) return structured
   if (detail === undefined) return null
   const match = /exit code:\s*(-?\d+)/i.exec(detail)
   if (match === null) return null
   const code = Number(match[1])
   return Number.isFinite(code) ? code : null
+}
+
+/**
+ * Classify a failure that happened AFTER a job was successfully resolved.
+ *
+ * The job registry resolves a job and then acts on it in two steps, so a job can
+ * settle and leave the registry in between. That is an ordinary ending, not a
+ * caller mistake and not a broken host: it answers 404 `not-found` so the panel
+ * keeps what it already shows. Anything with a recognisable "not found" shape
+ * maps there; the rest is re-thrown for the route to report as 502.
+ */
+function jobRacedOut(error: unknown, message: string): never {
+  const text = error instanceof Error ? error.message : String(error)
+  if (/not.?found|unknown|no longer|missing|already/i.test(text)) throw new WorkbenchNotFound(message)
+  throw error
 }
 
 /** Sort a job list: running work first, then newest first. */
@@ -216,7 +234,7 @@ export class TaskService {
     const service = readService<JobsServiceLike>(this.ctx, 'jobs')
     const readAt = service?.readAt
     if (service === undefined || typeof readAt !== 'function') {
-      throw new WorkbenchBadRequest('background job output is not available in this deployment', 'unavailable')
+      throw new WorkbenchUnavailable('background job output is not available in this deployment')
     }
     const view = this.visibleJob(service, sessionId, id)
     const from = Math.max(0, view.outputTotal - OUTPUT_MAX_CHARS * BYTES_PER_CHAR)
@@ -224,10 +242,11 @@ export class TaskService {
     try {
       raw = this.readOutput(service, view, from, sessionId)
     } catch (error) {
-      throw new WorkbenchBadRequest(
-        `background job output is unavailable: ${error instanceof Error ? error.message : String(error)}`,
-        'unavailable',
-      )
+      // The job was resolved a moment ago, so a throw here usually means it
+      // settled and left the registry between `visibleJob` and the read — a
+      // normal ending, not a caller mistake. Anything else is a real host
+      // failure and stays unmapped (the route answers 502).
+      throw jobRacedOut(error, 'background job output is no longer readable')
     }
     const text = chunksText(raw)
     const truncated = from > 0 || isLossyRead(raw) || text.length > OUTPUT_MAX_CHARS
@@ -245,7 +264,7 @@ export class TaskService {
     const service = readService<JobsServiceLike>(this.ctx, 'jobs')
     const kill = service?.kill
     if (service === undefined || typeof kill !== 'function') {
-      throw new WorkbenchBadRequest('background job termination is not available in this deployment', 'unavailable')
+      throw new WorkbenchUnavailable('background job termination is not available in this deployment')
     }
     // Resolve through the caller's visible list first: the registry fences a
     // kill by owner, so a job scoped to another session is not ours to stop.
@@ -254,10 +273,7 @@ export class TaskService {
       const outcome = kill.call(service, view.id, sessionId, 'cancelled from the sidebar task manager')
       return outcome === 'already-finished' ? 'already-finished' : 'requested'
     } catch (error) {
-      throw new WorkbenchBadRequest(
-        `background job termination failed: ${error instanceof Error ? error.message : String(error)}`,
-        'unavailable',
-      )
+      throw jobRacedOut(error, 'background job is no longer stoppable')
     }
   }
 
@@ -285,9 +301,15 @@ export class TaskService {
     if (sessionId !== undefined) {
       collect(sessionId)
     } else {
-      // `list()` alone sees only unowned jobs, so union the live sessions.
-      for (const live of this.liveSessions()) collect(live.id)
-      collect(undefined)
+      // NO session means NO job list, on purpose.
+      //
+      // The original (local-sidebar) form unioned every live session here,
+      // because that task panel was a cross-session manager. This page is
+      // session-domain: its fleet half answers EMPTY without a session, so a
+      // union here would be the one way to enumerate another conversation's
+      // jobs — and `label`/`detail` carry command text and paths. One endpoint,
+      // one scope.
+      return { jobs: [], truncated: false }
     }
 
     const rows: JobInfo[] = []
@@ -297,7 +319,7 @@ export class TaskService {
         kind: view.kind,
         title: view.label,
         status: jobStatusOf(view.status),
-        exitCode: exitCodeOf(view.detail),
+        exitCode: exitCodeOf({ exitCode: view.exitCode }, view.detail),
         ...(view.startedAt === undefined ? {} : { startedAt: view.startedAt }),
         ...(view.finishedAt === undefined ? {} : { endedAt: view.finishedAt }),
       })
@@ -347,29 +369,5 @@ export class TaskService {
       if (view.id === id) return view
     }
     throw new WorkbenchNotFound(`unknown background job: ${id}`)
-  }
-
-  /** Live session ids (empty when the session store is not mounted). */
-  private liveSessions(): LiveSessionRow[] {
-    const service = readService<SessionsServiceLike>(this.ctx, 'sessions')
-    const list = service?.list
-    if (typeof list !== 'function') return []
-    let raw: unknown
-    try {
-      raw = list.call(service)
-    } catch {
-      return []
-    }
-    if (!Array.isArray(raw)) return []
-    const rows: LiveSessionRow[] = []
-    for (const item of raw) {
-      const session = asRecord(item)
-      if (session === undefined) continue
-      const header = asRecord(session.header)
-      const id = asString(header?.id) ?? asString(session.id)
-      if (id === undefined) continue
-      rows.push({ id })
-    }
-    return rows
   }
 }

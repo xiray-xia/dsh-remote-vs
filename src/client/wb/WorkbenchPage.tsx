@@ -26,7 +26,7 @@
  * repaint the other.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { TasksFleetResult } from '../../protocol.ts'
 import { tOr } from '../i18n.ts'
 import { FleetEvents } from './events.tsx'
@@ -39,6 +39,19 @@ import './workbench.css'
 
 /** Translate function handed to the page. */
 type TFn = (key: string) => string
+
+/**
+ * The two ported panels are MEMOIZED, and neither takes the clock.
+ *
+ * The page runs a 1 s clock because the job block counts elapsed time. Without
+ * memo the tick re-rendered the graph (40 cards plus every SVG link) and the
+ * event stream (up to 200 rows) once a second for nothing — neither panel reads
+ * the clock, and on a narrow, always-visible rail that is a permanently visible
+ * cost. 
+ow is therefore passed ONLY to the job block.
+ */
+const MemoFleetGraph = memo(FleetGraph)
+const MemoFleetEvents = memo(FleetEvents)
 
 /** Duration clock tick: running agents keep counting between polls. */
 const CLOCK_TICK_MS = 1000
@@ -107,6 +120,15 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactNode {
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   /** A kill/copy failure reported by the job block (the page shows it). */
   const [jobError, setJobError] = useState<string | undefined>(undefined)
+
+  // A session switch clears every per-session bit, including the page-level
+  // ones: a failed kill in the previous conversation must not sit on the new
+  // one's page until the next successful kill happens to clear it.
+  useEffect(() => {
+    setSelectedAgentId(null)
+    setSelectedKey(null)
+    setJobError(undefined)
+  }, [sessionId])
 
   // A vanished agent must not stay selected across polls.
   useEffect(() => {
@@ -189,16 +211,15 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactNode {
         : (
           <>
             {/* ---- block 1: Agent 看板 ---- */}
-            <FleetGraph
+            <MemoFleetGraph
               model={model}
               t={t}
               selectedAgentId={selectedAgentId}
               onSelectAgent={setSelectedAgentId}
               onOpenSession={onOpenSession}
-              now={now}
             />
             {/* ---- block 2: 事件检查 ---- */}
-            <FleetEvents
+            <MemoFleetEvents
               model={model}
               t={t}
               selectedKey={selectedKey}
@@ -206,7 +227,6 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactNode {
               selectedAgentId={selectedAgentId}
               onSelectAgent={setSelectedAgentId}
               onOpenSession={onOpenSession}
-              now={now}
               readFullMessage={readFull}
             />
           </>

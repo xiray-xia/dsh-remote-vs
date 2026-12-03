@@ -598,6 +598,10 @@ function Shell(props: { ctx: Context; visible: boolean }): ReactNode {
       className={`rvs-rail-btn${view === id ? ' active' : ''}`}
       title={title}
       aria-label={title}
+      // The rail is a set of mutually exclusive destinations, so the current one
+      // must be announced as such — the `.active` class alone says nothing to a
+      // screen reader (and the whole rail was missing this, not just the new chip).
+      aria-current={view === id ? 'page' : undefined}
       onClick={() => go(id)}
     >
       {icon}

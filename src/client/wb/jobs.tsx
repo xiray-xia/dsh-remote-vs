@@ -15,6 +15,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { JobInfo, TasksOutputResult } from '../../protocol.ts'
 import { killJob, readJobOutput, workbenchMessageOf, WORKBENCH_OUTPUT_POLL_MS } from './data.ts'
+import { confirmDialog } from '../vsc/kit.tsx'
+import { tOr } from '../i18n.ts'
 import {
   exitIsFailure,
   exitLabel,
@@ -138,8 +140,18 @@ export function WorkbenchJobs(props: WorkbenchJobsProps): React.ReactNode {
 
   /** Terminate one running job after an explicit browser confirmation. */
   const terminate = useCallback(async (job: JobInfo): Promise<void> => {
-    const prompt = t('jobs.killConfirm').replace('{title}', jobTitle(job))
-    if (!window.confirm(prompt)) return
+    // Themed, keyboard-trapped, focus-restoring dialog instead of the native
+    // window.confirm: the native one ignores the plugin theme, escapes the
+    // dialog layering the rest of this surface uses, and cannot mark an action
+    // as destructive — which "stop a running job another agent started" is.
+    const prompt = tOr(t, 'jobs.killConfirm', '终止后台任务「{title}」？').replace('{title}', jobTitle(job))
+    const confirmed = await confirmDialog({
+      title: tOr(t, 'jobs.kill', '终止任务'),
+      text: prompt,
+      danger: true,
+      okText: tOr(t, 'jobs.kill', '终止任务'),
+    })
+    if (!confirmed) return
     try {
       const outcome = await killJob(sessionId, job.id)
       onError(undefined)

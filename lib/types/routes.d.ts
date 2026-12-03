@@ -74,8 +74,8 @@ export interface RemoteRoutesDeps {
      * background jobs of the viewed session and never touch a remote host.
      *
      * Optional so a route-only probe (the gates build `makeRoutes` with the
-     * minimum they need, and a profile may disable the page) answers 502 instead
-     * of pretending the feature exists.
+     * minimum they need, and a profile may disable the page) answers 503
+     * `unavailable` instead of pretending the feature exists.
      */
     workbench?: {
         fleet?: {

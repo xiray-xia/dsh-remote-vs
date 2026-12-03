@@ -61,10 +61,27 @@ export declare class FleetService {
     private readonly coldInflight;
     /** Detached members whose read failed, with the retry backoff window. */
     private readonly coldFailures;
+    /**
+     * Warnings produced by BACKGROUND cold reads, waiting for the next snapshot.
+     *
+     * A cold read finishes after the request that started it answered, so it
+     * cannot report into that request's `warnings` (already serialized). Stashing
+     * them here and draining on the next assemble() reports each failure exactly
+     * once, in a snapshot a client actually receives.
+     */
+    private readonly coldWarnings;
     /** Descendant-catalog reads, every root recent enough to matter. */
     private readonly catalogCache;
     private readonly snapshots;
     private readonly inflight;
+    /**
+     * Per-session seq → event KIND table, for pricing the context-composition bar.
+     *
+     * Cached separately from {@link folds} because it answers a different question
+     * (which event owns a surface node's seq) and is keyed by the log length, so it
+     * can never serve a stale table: a grown log rebuilds it.
+     */
+    private readonly seqKinds;
     private readonly disposers;
     private disposed;
     /**
@@ -120,6 +137,16 @@ export declare class FleetService {
     private readMember;
     /** Kick one detached member's read (deduplicated) and cache its result. */
     private startColdRead;
+    /** Hold one background read's warnings until a snapshot can report them. */
+    private stashColdWarnings;
+    /**
+     * Move every stashed background warning into this snapshot's list.
+     *
+     * Draining (not reading) is what makes it appear exactly once: a background
+     * read reports one failure, and repeating it on every 3 s poll would turn one
+     * unreadable child into permanent noise.
+     */
+    private drainColdWarnings;
     /** Read a live family member. */
     private readLive;
     /**
@@ -145,7 +172,22 @@ export declare class FleetService {
      * the fleet root on its own conversation and a child member of the lead's.
      */
     private coldRead;
-    /** The retained fold of one live session, seeded from its log on first use. */
+    /**
+     * The retained fold of one live session, re-seeded from its log when stale.
+     *
+     * A fold is seeded once and then grown by `session/event`, which is what keeps
+     * a 3 s poll from re-reading a whole log every tick. That optimisation has two
+     * ways to go wrong, and this method answers both:
+     *
+     * 1. **The feed can drop an event.** `session/event` dispatch has per-listener
+     *    containment: one throwing handler silently loses that event for this
+     *    listener, and a fold that never re-reads would then be short forever. So
+     *    the retained fold is CHECKED against the live log (length + last seq) and
+     *    re-seeded when they disagree — which is what `count`/`cursor` are for.
+     * 2. **The map can grow without bound.** A long-lived host sees one session per
+     *    conversation, and each fold holds up to 60 excerpts. The cap matches the
+     *    cold-facts cache; the oldest fold simply gets re-seeded on its next use.
+     */
     private foldFor;
     /** Extend a cached fold with one committed event (`session/event`). */
     private rememberEvent;
@@ -158,6 +200,19 @@ export declare class FleetService {
      * breakdown projection unchanged.
      */
     private partsOf;
+    /**
+     * The event behind one durable seq, for pricing its surface node.
+     *
+     * The seq → kind table is cached per session (keyed by the log LENGTH, so a
+     * grown log rebuilds it and an unchanged one is free). Without the cache this
+     * walked the whole log once per agent per snapshot, which on a 40-agent family
+     * is tens of thousands of map writes every tick — and the 1.5 s snapshot TTL
+     * guarantees the client's 3 s poll always recomputes.
+     *
+     * Only the KIND is retained, not the event: that is all `categoryOf` reads, and
+     * keeping the events themselves would defeat the point of the cache.
+     */
+    private eventAt;
     /**
      * Composition of a detached session when the reference fold is unavailable.
      *
@@ -173,4 +228,12 @@ export declare class FleetService {
     private agentRunning;
     /** Durable catalog of one session's whole subagent family. */
     private catalogDescendants;
+    /**
+     * Store one catalog answer (rows or a cached failure), keeping the map bounded.
+     *
+     * Delete-then-set so re-reading a family moves it to the end: the cache is a
+     * plain FIFO, and without the delete a re-read root stays in its original slot
+     * and gets evicted while stale entries survive.
+     */
+    private rememberCatalog;
 }

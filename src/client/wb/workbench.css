@@ -979,7 +979,9 @@ body:not([data-ds-dark-theme]) .rvs-fleet-root .lc-stat { box-shadow: var(--lc-s
   --color-pink-500: oklch(65.6% 0.241 354.308);
   --color-neutral-500: oklch(55.6% 0 none);
 }
-.rvs-tasks > .rvs-fleet-root { flex: 1 1 auto; min-height: 0; height: auto; }
+/* The page is a rail-column block, not a nested flex child of the ported task
+   shell: it owns its own height inside the column. */
+.rvs-fleet-root { flex: 1 1 auto; }
 
 /* ===== compact card rows: keep the 92px footprint the graph layout assumes =====
    The host page inherits a 20px line-height; in a fixed-height flex column that
@@ -1034,6 +1036,32 @@ body:not([data-ds-dark-theme]) .rvs-fleet-root .lc-stat { box-shadow: var(--lc-s
 }
 
 /* =====================================================================
+   「事件检查」的窄栏回退（本插件的工作台页专用）
+
+   THE PORTED SHEET'S `@container pulse` RULES NEVER MATCH HERE. The reference
+   implementation wraps its whole panel in a `.lc-pulse` element that declares
+   `container: pulse / inline-size` (see the `===== pulse.css =====` block above),
+   and every narrow-width rule under `@container pulse (max-width: 850px)` relies
+   on it. This page renders the event panel as a top-level block, so no such
+   ancestor exists — and the loss is not cosmetic: the two-column grid wants
+   minmax(250px) + 8 + minmax(300px) = 558px, while a 400px sidebar leaves about
+   332px of content box. `.lc-pulse-events` also sets `contain: layout paint`, so
+   the overflow was CLIPPED rather than scrollable and the detail inspector became
+   unreachable.
+
+   Declaring the same container on the panel itself restores every one of those
+   rules. The `--lc-pulse-*` variables move with it: the sheet declares them on
+   `.lc-pulse`, and the colors they feed (borders, lane accents) are used INSIDE
+   the panel, so without this they resolved to nothing.
+   ===================================================================== */
+.rvs-fleet-root .lc-pulse-events {
+  container: pulse / inline-size;
+  --lc-pulse-violet: var(--color-violet-500, var(--dsw-alias-state-business-primary));
+  --lc-pulse-cyan: var(--color-teal-500, var(--dsw-alias-brand-primary));
+  --lc-pulse-line: color-mix(in srgb, var(--lc-pulse-violet) 22%, var(--dsw-alias-border-l2));
+}
+
+/* =====================================================================
    Page shell + 「后台任务」block (new in this plugin; the two agent blocks
    above are the ported sheets, unchanged apart from the root prefix).
 
@@ -1043,21 +1071,26 @@ body:not([data-ds-dark-theme]) .rvs-fleet-root .lc-stat { box-shadow: var(--lc-s
    ===================================================================== */
 
 /* The page root. Doubling the class is NOT a specificity trick: the ported
-   sheet above sets `padding`/`overflow-y` on the same element, and this rule
-   must win without an `!important` (which would then beat the container
-   queries that size the cards on a narrow sidebar). */
+   sheet above sets `padding` on the same element, and this rule must win
+   without an `!important` (which would then beat the container queries that
+   size the cards on a narrow sidebar). */
 .rvs-fleet-root.rvs-fleet-root {
   /* The page is one column of stacked cards, not the sidebar's grid: the three
      blocks read top-to-bottom at any width. */
   display: flex;
   flex-direction: column;
   gap: var(--lc-gap, 8px);
-  /* The ported rule makes the page itself the scroller. That was right for the
-     sidebar (one full-height panel); here the page is three stacked blocks, so
-     keeping it as the scroll container would trap the inner panels' own
-     scrollers inside it. `min-height: 0` lets the column shrink correctly. */
+  /* The ported rule makes the page itself the scroller (overflow-y:auto +
+     height:100%). That stays true here: the three blocks together are taller
+     than the rail column, so the page is the scroll container and each block
+     keeps its own inner scroller below it. */
   min-height: 0;
 }
+
+/* The ported sheets put a bottom margin on every card; on a one-column page the
+   flex gap already separates the blocks, so keeping both doubled every gap and
+   left a stray tail after the last block. */
+.rvs-fleet-root.rvs-fleet-root > .lc-card { margin-bottom: 0; }
 
 .rvs-wb-head {
   display: flex;
@@ -1085,15 +1118,6 @@ body:not([data-ds-dark-theme]) .rvs-fleet-root .lc-stat { box-shadow: var(--lc-s
   gap: 8px;
   flex: none;
 }
-
-.rvs-wb-block { margin-bottom: 0; }
-.rvs-wb-block > .lc-card-title { margin-bottom: 8px; }
-
-/* The section headings the two agent panels do NOT provide (the graph and the
-   event stream each draw their own card chrome, so the outer section is a bare
-   wrapper there). */
-.rvs-wb-block > .lc-pulse,
-.rvs-wb-block > .lc-agents { margin: 0; }
 
 .rvs-wb-skel {
   min-height: 180px;

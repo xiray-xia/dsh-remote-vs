@@ -48,7 +48,7 @@ import {
   freeArchiveName,
   isExtractableArchive,
 } from './compress.ts'
-import { WorkbenchBadRequest, WorkbenchNotFound } from './workbench/errors.ts'
+import { WorkbenchBadRequest, WorkbenchNotFound, WorkbenchUnavailable } from './workbench/errors.ts'
 
 /**
  * One workbench request body: the method plus its own params.
@@ -308,8 +308,8 @@ export interface RemoteRoutesDeps {
    * background jobs of the viewed session and never touch a remote host.
    *
    * Optional so a route-only probe (the gates build `makeRoutes` with the
-   * minimum they need, and a profile may disable the page) answers 502 instead
-   * of pretending the feature exists.
+   * minimum they need, and a profile may disable the page) answers 503
+   * `unavailable` instead of pretending the feature exists.
    */
   workbench?: {
     fleet?: { fleet(sessionId: string | undefined): Promise<unknown>; message(sessionId: string | undefined, key: string): Promise<unknown> }
@@ -390,13 +390,13 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
   const terminalSessions = new TerminalSessionRegistry(pool)
   /**
    * Session-domain workbench services (the「Agent 看板」/「事件检查」/「后台任务」
-   * page). Constructed HERE, not by the caller, for the same reason the monitor
-   * is: both are pure service facades over `ctx.get()` reads with no timers and
-   * no listeners of their own, so a route rebuild losing them costs one snapshot.
+   * page), taken from the caller rather than constructed here.
    *
-   * `FleetService` DOES subscribe to `session/event`; that listener is owned by
-   * the fiber effect in `index.ts` (see `fleet.dispose()`), not by this factory,
-   * so a route rebuild must not construct a fourth instance.
+   * That split is load-bearing for `FleetService`: it subscribes to
+   * `session/event` and keeps incremental folds, so a SECOND instance would
+   * double the event handling and split the cache. `index.ts` therefore owns
+   * exactly one of each (behind a fiber effect that disposes them) and passes
+   * them in. A route-only probe passes nothing and the page answers 503.
    */
   const workbenchFleet = deps.workbench?.fleet
   const workbenchJobs = deps.workbench?.jobs
@@ -413,11 +413,11 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
   ): Promise<unknown> => {
     switch (method as WorkbenchMethod) {
       case 'workbench.fleet': {
-        if (workbenchFleet === undefined) throw new WorkbenchBadRequest('the workbench is not mounted', 'unavailable')
+        if (workbenchFleet === undefined) throw new WorkbenchUnavailable('the workbench is not mounted')
         return await workbenchFleet.fleet(sessionId)
       }
       case 'workbench.message': {
-        if (workbenchFleet === undefined) throw new WorkbenchBadRequest('the workbench is not mounted', 'unavailable')
+        if (workbenchFleet === undefined) throw new WorkbenchUnavailable('the workbench is not mounted')
         const key = requireWorkbenchString(params, 'key')
         const found = await workbenchFleet.message(sessionId, key)
         // A key that no longer names a row (a rotated log window, a family that
@@ -426,20 +426,25 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
         return found
       }
       case 'workbench.jobs': {
-        if (workbenchJobs === undefined) throw new WorkbenchBadRequest('the job list is not mounted', 'unavailable')
+        if (workbenchJobs === undefined) throw new WorkbenchUnavailable('the job list is not mounted')
         return await workbenchJobs.list(sessionId)
       }
       case 'workbench.jobsOutput': {
-        if (workbenchJobs === undefined) throw new WorkbenchBadRequest('the job list is not mounted', 'unavailable')
+        if (workbenchJobs === undefined) throw new WorkbenchUnavailable('the job list is not mounted')
         return await workbenchJobs.output(sessionId, requireWorkbenchString(params, 'id'))
       }
       case 'workbench.jobsKill': {
-        if (workbenchJobs === undefined) throw new WorkbenchBadRequest('the job list is not mounted', 'unavailable')
+        if (workbenchJobs === undefined) throw new WorkbenchUnavailable('the job list is not mounted')
         const outcome = await workbenchJobs.kill(sessionId, requireWorkbenchString(params, 'id'))
         return { ok: true, outcome }
       }
       default:
-        throw new BadRequestError(`unknown workbench method: ${method}`)
+        // MUST be the WORKBENCH error class. This dispatch's catch maps only
+        // `Workbench*` onto 4xx/503 and treats everything else as a host
+        // failure, so throwing the host-side `BadRequestError` here answered 502
+        // — reporting an old client bundle (the most likely cause of an unknown
+        // method) as "the host is broken".
+        throw new WorkbenchBadRequest(`unknown workbench method: ${method}`)
     }
   }
   // Cache/counters only (no timers, no listeners): a route rebuild losing it
@@ -2403,11 +2408,17 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           const result = await dispatchWorkbench(body.method, sessionId, params)
           writeJson(res, 200, { ok: true, result })
         } catch (error) {
-          // A request the caller got wrong is 400; something that aged out of
-          // the log/registry is 404 with a stable code, so the panel can keep
-          // what it already renders instead of reporting a transport failure.
+          // Four outcomes, four statuses: a request the caller got wrong (400),
+          // a row that aged out of the log/registry (404 — the panel keeps what
+          // it already renders), a feature this profile did not compose (503),
+          // and a genuine host-side failure (502). Collapsing the middle two into
+          // 502 is what makes a version skew look like a broken host.
           if (error instanceof WorkbenchNotFound) {
             writeJson(res, 404, { error: error.message, code: 'not-found' })
+            return
+          }
+          if (error instanceof WorkbenchUnavailable) {
+            writeJson(res, 503, { error: error.message, code: 'unavailable' })
             return
           }
           if (error instanceof WorkbenchBadRequest) {

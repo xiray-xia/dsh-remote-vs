@@ -70,6 +70,4 @@ export declare class TaskService {
     private safeListJobs;
     /** Resolve a job the given session can see, or fail with a stable code. */
     private visibleJob;
-    /** Live session ids (empty when the session store is not mounted). */
-    private liveSessions;
 }

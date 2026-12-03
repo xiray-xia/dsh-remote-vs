@@ -1115,7 +1115,7 @@ const zh: Record<string, string> = {
   // --------------------------------------------------------- workbench (ported)
   // 「Agent 看板」/「事件检查」/「后台任务」移植自同作者的 MIT 编队视图，
   // 键名保持与那边一致，文案改动可以逐行对照。
-  'agents.billed': '累计计费 {n}',
+  'agents.billed': '累计用量 {n}',
   'agents.chip.count': '{n} 个 Agent',
   'agents.chip.running': '{n} 个运行中',
   'agents.chip.tokens': '上下文合计 {n}',
@@ -1144,11 +1144,11 @@ const zh: Record<string, string> = {
   'fleet.comms.detail.bodyTruncated': '这条消息过长，正文已按上限截断',
   'fleet.comms.detail.diagnostic': '诊断信息',
   'fleet.comms.detail.excerptLoading': '正在读取全文…',
-  'fleet.comms.detail.excerptOnly': '仅显示摘录',
   'fleet.comms.detail.excerptUnavailable': '仅显示摘录（全文读取失败）',
+  'fleet.comms.detail.excerptExpired': '仅显示摘录（这条消息已不在宿主日志窗口内）',
+  'fleet.comms.detail.excerptDisabled': '仅显示摘录（此部署未启用全文读取）',
   'fleet.comms.detail.excerptUnwired': '仅显示摘录（本版宿主不支持读取全文）',
   'fleet.comms.detail.filter': '只看该 Agent',
-  'fleet.comms.detail.loading': '正在读取完整内容…',
   'fleet.comms.detail.log': '记录于 {name} 的会话日志',
   'fleet.comms.detail.noBody': '这条消息没有正文',
   'fleet.comms.detail.noReport': '这条结算记录没有附带完成报告',
@@ -2233,7 +2233,7 @@ const en: Record<string, string> = {
   // --------------------------------------------------------- workbench (ported)
   // 「Agent 看板」/「事件检查」/「后台任务」移植自同作者的 MIT 编队视图，
   // 键名保持与那边一致，文案改动可以逐行对照。
-  'agents.billed': '{n} billed',
+  'agents.billed': '{n} tokens billed',
   'agents.chip.count': '{n} agents',
   'agents.chip.running': '{n} running',
   'agents.chip.tokens': '{n} tokens in context',
@@ -2261,11 +2261,11 @@ const en: Record<string, string> = {
   'fleet.comms.detail.bodyTruncated': 'This message is very long; the body is capped',
   'fleet.comms.detail.diagnostic': 'Diagnostic',
   'fleet.comms.detail.excerptLoading': 'Loading the full text…',
-  'fleet.comms.detail.excerptOnly': 'Excerpt only',
   'fleet.comms.detail.excerptUnavailable': 'Excerpt only (the full text could not be read)',
+  'fleet.comms.detail.excerptExpired': 'Excerpt only (this message has left the host log window)',
+  'fleet.comms.detail.excerptDisabled': 'Excerpt only (this deployment does not serve full-text reads)',
   'fleet.comms.detail.excerptUnwired': 'Excerpt only (this host build cannot read the full text)',
   'fleet.comms.detail.filter': 'Filter to this agent',
-  'fleet.comms.detail.loading': 'Loading the full text…',
   'fleet.comms.detail.log': 'Recorded in the log of {name}',
   'fleet.comms.detail.noBody': 'This message has no text',
   'fleet.comms.detail.noReport': 'This settlement carried no closing report',

@@ -11,6 +11,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react'
 import { tOr } from '../i18n.ts'
+import type { FullMessageRead } from './data.ts'
 import {
   avatarLabelOf,
   fmtDateTime,
@@ -315,8 +316,21 @@ function includesAgent(row: CommsRow, id: string): boolean {
   return fromPartyOf(row) === id || row.to === id
 }
 
+/**
+ * DOM id of one row's detail panel.
+ *
+ * The key is <session>:<seq>:<time>:<kind>, so a naive "strip non-word chars"
+ * collapses /b and :b into the same id and ria-controls then points two
+ * rows at one panel. A short hash of the ORIGINAL key keeps the id readable while
+ * staying collision-free for the ids this table actually produces.
+ */
 function detailIdOf(key: string): string {
-  return 'lc-comms-detail-' + key.replace(/[^a-zA-Z0-9_-]+/g, '-')
+  let hash = 0
+  for (let index = 0; index < key.length; index += 1) {
+    hash = (hash * 31 + key.charCodeAt(index)) | 0
+  }
+  const readable = key.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 40)
+  return `lc-comms-detail-${readable}-${(hash >>> 0).toString(36)}`
 }
 
 /** Row summary of a settled report (`summary`, then its text). */
@@ -490,7 +504,7 @@ export interface CommsEventDetailProps {
   onClose: () => void
   t: TFn
   /** Fetch the full body of this row (see {@link FleetEventsProps.readFullMessage}). */
-  readFullMessage?: ((key: string) => Promise<{ text: string; truncated: boolean } | undefined>) | undefined
+  readFullMessage?: ((key: string) => Promise<FullMessageRead>) | undefined
 }
 
 /** Inspector body of one message row: participants, outcome, body and extras. */
@@ -518,8 +532,15 @@ export function CommsEventDetail(props: CommsEventDetailProps): ReactElement {
    * onto the next one.
    */
   const [full, setFull] = useState<{ key: string; text: string; truncated: boolean } | undefined>(undefined)
-  /** Key whose expansion failed (or the sentinel `''` for "this build cannot"). */
-  const [fullFailed, setFullFailed] = useState<string | undefined>(undefined)
+  /**
+   * Why this row's body is not expanded.
+   *
+   * `'wired'` is the sentinel for "no reader in this build"; a key is a real
+   * failure for that row. The distinction matters because the note must stop
+   * saying 「正在读取全文…」 the moment the read settles — a bare "no answer"
+   * used to leave the loading copy on screen forever.
+   */
+  const [fullFailed, setFullFailed] = useState<{ key: string; reason: 'unwired' | 'not-found' | 'unavailable' | 'failed' } | undefined>(undefined)
   useEffect(() => {
     setFull(undefined)
     setFullFailed(undefined)
@@ -527,19 +548,23 @@ export function CommsEventDetail(props: CommsEventDetailProps): ReactElement {
     if (props.readFullMessage === undefined) {
       // No reader wired (an older host): say so instead of claiming an
       // expansion that can never happen.
-      setFullFailed('')
+      setFullFailed({ key: row.key, reason: 'unwired' })
       return
     }
     let cancelled = false
     void props.readFullMessage(row.key)
       .then((answer) => {
-        if (cancelled || answer === undefined) return
-        setFull({ key: row.key, text: answer.text, truncated: answer.truncated })
-      })
-      .catch(() => {
+        if (cancelled) return
+        if (answer.ok) {
+          setFull({ key: row.key, text: answer.text, truncated: answer.truncated })
+          return
+        }
         // The excerpt is still on screen, so a failed expansion is a hint, not
         // an error state: say the body could not be read, keep the excerpt.
-        if (!cancelled) setFullFailed(row.key)
+        setFullFailed({ key: row.key, reason: answer.reason })
+      })
+      .catch(() => {
+        if (!cancelled) setFullFailed({ key: row.key, reason: 'failed' })
       })
     return () => { cancelled = true }
   }, [excerptOnly, props.readFullMessage, row.key])
@@ -547,12 +572,17 @@ export function CommsEventDetail(props: CommsEventDetailProps): ReactElement {
   const expanded = full !== undefined && full.key === row.key
   const bodyText = expanded ? full.text : body
   // Only claim "excerpt" while the excerpt is what is actually rendered.
+  const failureNote = fullFailed !== undefined && fullFailed.key === row.key ? fullFailed.reason : undefined
   const loadingNote = excerptOnly && !expanded
-    ? fullFailed === undefined
+    ? failureNote === undefined
       ? text(t, 'fleet.comms.detail.excerptLoading', '正在读取全文…')
-      : fullFailed === ''
+      : failureNote === 'unwired'
         ? text(t, 'fleet.comms.detail.excerptUnwired', '仅显示摘录（本版宿主不支持读取全文）')
-        : text(t, 'fleet.comms.detail.excerptUnavailable', '仅显示摘录（全文读取失败）')
+        : failureNote === 'not-found'
+          ? text(t, 'fleet.comms.detail.excerptExpired', '仅显示摘录（这条消息已不在宿主日志窗口内）')
+          : failureNote === 'unavailable'
+            ? text(t, 'fleet.comms.detail.excerptDisabled', '仅显示摘录（此部署未启用全文读取）')
+            : text(t, 'fleet.comms.detail.excerptUnavailable', '仅显示摘录（全文读取失败）')
     : null
   const people = from.id === to.id ? [from] : [from, to]
   const kindClass = `lc-comms-kind-${row.kind}` + (resolvedVariant !== null ? ` lc-comms-tone-${resolvedTone}` : '')
@@ -844,7 +874,6 @@ export interface FleetEventsProps {
   selectedAgentId: string | null
   onSelectAgent: (id: string | null) => void
   onOpenSession: (id: string) => void
-  now: number
   /**
    * Read the FULL body behind one excerpted row.
    *
@@ -853,7 +882,7 @@ export interface FleetEventsProps {
    * and must not ride along with the 3 s poll), so the inspector asks for the
    * one body the user opened. Absent = the panel keeps showing the excerpt.
    */
-  readFullMessage?: (key: string) => Promise<{ text: string; truncated: boolean } | undefined>
+  readFullMessage?: (key: string) => Promise<FullMessageRead>
 }
 
 /**

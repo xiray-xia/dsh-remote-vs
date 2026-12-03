@@ -393,12 +393,14 @@ export function apply(ctx: Context, config?: ResolvedConfig): void {
    * Session-domain workbench services (the「Agent 看板」/「事件检查」/「后台任务」
    * page).
    *
-   * Both sit OUTSIDE `makeRoutes` because `FleetService` subscribes to
-   * `session/event`: `sync()` rebuilds the route table on every volatile
-   * settings edit, and a listener re-created per rebuild would either leak or
-   * lose every fold (the exact class of bug the forwards comment above
-   * describes). Constructing them once per mount keeps one fold cache and one
-   * subscription for the plugin's whole life.
+   * Both sit OUTSIDE `makeRoutes`, exactly one per mount, because
+   * `FleetService` subscribes to `session/event` and keeps incremental folds:
+   * two instances would handle every event twice and split the cache. `sync()`
+   * today only re-registers the SAME route array (it never calls `makeRoutes`),
+   * so this is not a live bug — it is a contract the wiring must keep. If a
+   * future change moves `makeRoutes` inside `sync()`, these two constructs would
+   * start running per settings edit; the fiber effect below is what keeps them
+   * singular and disposed exactly once.
    *
    * Neither service reads a remote host: they answer from DSH's own session,
    * subagent, projection and job services, which is what makes the page work for

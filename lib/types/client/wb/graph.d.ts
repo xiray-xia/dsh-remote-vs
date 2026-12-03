@@ -1,5 +1,5 @@
 /**
- * Agent network card of the fleet panel (「Agent 网络」).
+ * Agent board card of the workbench page (「Agent 看板」).
  *
  * Ported from the reference implementation (dsh-context, Apache-2.0:
  * `src/client/components/agentGraph.tsx`, the layout half of
@@ -58,7 +58,6 @@ export interface FleetGraphProps {
     selectedAgentId: string | null;
     onSelectAgent: (id: string | null) => void;
     onOpenSession: (id: string) => void;
-    now: number;
 }
 /**
  * Render the agent network card of the fleet panel.

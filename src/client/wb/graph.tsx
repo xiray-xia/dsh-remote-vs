@@ -1,5 +1,5 @@
 /**
- * Agent network card of the fleet panel (「Agent 网络」).
+ * Agent board card of the workbench page (「Agent 看板」).
  *
  * Ported from the reference implementation (dsh-context, Apache-2.0:
  * `src/client/components/agentGraph.tsx`, the layout half of
@@ -795,7 +795,6 @@ export interface FleetGraphProps {
   selectedAgentId: string | null
   onSelectAgent: (id: string | null) => void
   onOpenSession: (id: string) => void
-  now: number
 }
 
 /**
@@ -930,7 +929,7 @@ const inspected: AgentNode | undefined = pinnedNode
       <div className="lc-card-title">
         <span className="lc-card-title-text">
           <IconAgentNetwork size={14} />
-          {tOr(t, 'agents.title', 'Agent 网络')}
+          {tOr(t, 'agents.title', 'Agent 看板')}
         </span>
         <span className="lc-agents-tools">
           <span className="lc-card-sub">

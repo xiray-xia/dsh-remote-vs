@@ -10,6 +10,7 @@
  * inline SVGs because this plugin's client bundle may not import UI primitives.
  */
 import { type CSSProperties, type ReactElement, type ReactNode } from 'react';
+import type { FullMessageRead } from './data.ts';
 import type { CommsAgent, CommsKindFilter, CommsRow, FleetDelegationRow, FleetModel, PulseTimelineItem, SettledVariant } from './types.ts';
 /** Translate function handed to the fleet panels. */
 type TFn = (key: string) => string;
@@ -77,10 +78,7 @@ export interface CommsEventDetailProps {
     onClose: () => void;
     t: TFn;
     /** Fetch the full body of this row (see {@link FleetEventsProps.readFullMessage}). */
-    readFullMessage?: ((key: string) => Promise<{
-        text: string;
-        truncated: boolean;
-    } | undefined>) | undefined;
+    readFullMessage?: ((key: string) => Promise<FullMessageRead>) | undefined;
 }
 /** Inspector body of one message row: participants, outcome, body and extras. */
 export declare function CommsEventDetail(props: CommsEventDetailProps): ReactElement;
@@ -111,7 +109,6 @@ export interface FleetEventsProps {
     selectedAgentId: string | null;
     onSelectAgent: (id: string | null) => void;
     onOpenSession: (id: string) => void;
-    now: number;
     /**
      * Read the FULL body behind one excerpted row.
      *
@@ -120,10 +117,7 @@ export interface FleetEventsProps {
      * and must not ride along with the 3 s poll), so the inspector asks for the
      * one body the user opened. Absent = the panel keeps showing the excerpt.
      */
-    readFullMessage?: (key: string) => Promise<{
-        text: string;
-        truncated: boolean;
-    } | undefined>;
+    readFullMessage?: (key: string) => Promise<FullMessageRead>;
 }
 /**
  * 「事件检查」panel: the cross-agent event stream on the left, its detail on the right.
