@@ -120,10 +120,19 @@ class BadRequestError extends Error {
   }
 }
 
-/** One required string field of a workbench request body. */
+/**
+ * One required string field of a workbench request body.
+ *
+ * Throws the WORKBENCH class, not the host-side `BadRequestError`: a missing or
+ * empty field is the caller's mistake, and the workbench handler's catch maps
+ * only `Workbench*` onto its four statuses — anything else falls through to 502.
+ * Using the host class here was the same defect as the unknown-method branch
+ * above (one caller error reported as "the host is broken"), just on the
+ * parameter path.
+ */
 function requireWorkbenchString(params: Record<string, unknown>, name: string): string {
   const value = params[name]
-  if (typeof value !== 'string' || value === '') throw new BadRequestError(`${name} is required`)
+  if (typeof value !== 'string' || value === '') throw new WorkbenchBadRequest(`${name} is required`)
   return value
 }
 
