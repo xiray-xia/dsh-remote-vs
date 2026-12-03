@@ -1,6 +1,7 @@
 import type { ServerResponse } from 'node:http';
 import type { RemotePool } from './pool.ts';
 import type { RemoteFileEntry, RemoteRead, RemoteWriteConflict, RemoteWriteResult } from './protocol.ts';
+import { type TransferProgress } from './transfer.ts';
 /** Single-read cap (matches the fs-ssh 8 MiB window). */
 export declare const READ_CAP: number;
 /**
@@ -14,6 +15,35 @@ export declare const READ_CAP: number;
 export declare const LIST_ENTRY_CAP = 20000;
 /** Largest single upload accepted (matches the client-side planner cap). */
 export declare const UPLOAD_MAX_BYTES: number;
+/**
+ * Ceiling on entries one cross-host transfer may walk.
+ *
+ * A folder copy expands a selection into every file under it, and a runaway tree
+ * (a symlinked loop the walk refused, a spool with millions of files) would
+ * otherwise hold two SFTP sessions and grow the work list without bound.
+ */
+export declare const TRANSFER_MAX_ENTRIES = 100000;
+/** What one finished cross-host transfer did. */
+export interface TransferResult {
+    /** Files copied in full. */
+    files: number;
+    /** Destination directories created (or confirmed). */
+    dirs: number;
+    /** Bytes copied. */
+    bytes: number;
+    /** Total bytes the walk found, so a progress bar has a denominator. */
+    bytesPlanned: number;
+    /** Total files the walk found. */
+    filesPlanned: number;
+    /** Per-path failures and refusals, already formatted for the summary. */
+    failed: string[];
+    /** Files left alone because the name was taken and overwrite was not granted. */
+    skipped: number;
+    /** The paths those skipped files would have written (for the overwrite prompt). */
+    skippedPaths: string[];
+    /** Path currently/last on the wire. */
+    current?: string;
+}
 /**
  * The remote file changed after the bytes the caller saved against were read.
  *
@@ -196,6 +226,31 @@ export declare class RemoteFiles {
      * @param res - HTTP response to write the file into.
      */
     download(alias: string, file: string, res: ServerResponse): Promise<void>;
+    /**
+     * Copy one entry (file or directory tree) between TWO hosts.
+     *
+     * The bytes go remote→remote through this process: the source is read and the
+     * destination written in bounded chunks (see `copyRemoteFile`), so the file
+     * never has to fit in memory and the Host never writes it to its own disk.
+     *
+     * Both sides hold their own SFTP session for the whole copy. They are
+     * acquired in a fixed order (source first, then destination) so two transfers
+     * in opposite directions cannot deadlock on each other's channel budgets.
+     *
+     * @param sourceAlias - host the selected entries live on.
+     * @param targetAlias - host that receives them.
+     * @param sources - absolute source paths.
+     * @param into - absolute destination directory on `targetAlias`.
+     * @param opts - overwrite consent, progress sink, cancel poll.
+     */
+    transferBetween(sourceAlias: string, targetAlias: string, sources: readonly {
+        path: string;
+        isDir: boolean;
+    }[], into: string, opts: {
+        overwrite: boolean;
+        onProgress?: (progress: TransferProgress) => void;
+        cancelled?: () => boolean;
+    }): Promise<TransferResult>;
     mkdir(alias: string, dir: string): Promise<void>;
     remove(alias: string, target: string, recursive: boolean): Promise<void>;
     rename(alias: string, oldPath: string, newPath: string): Promise<void>;

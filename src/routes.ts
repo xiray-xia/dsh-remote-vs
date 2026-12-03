@@ -21,6 +21,7 @@ import {
   type RemoteProcessesResult,
   type RemoteHostMetrics,
   type RemoteTimeouts,
+  type WorkbenchMethod,
 } from './protocol.ts'
 import type { HostPayload, RemoteStore } from './store.ts'
 import type { RemotePool } from './pool.ts'
@@ -38,6 +39,30 @@ import { PROCESSES_TIMEOUT_MS, assertProcessPid, isKillSignal, killCommand, pars
 import type { SessionChanges } from './changes/recorder.ts'
 import { DEFAULT_TIMEOUTS, clampExecTimeout } from './timeouts.ts'
 import { RemoteViewSettingsStore } from './view-settings.ts'
+import { RateMeter, TransferCancelled } from './transfer.ts'
+import {
+  compressCommand,
+  compressSelectionCommand,
+  extractCommand,
+  extractDirOf,
+  freeArchiveName,
+  isExtractableArchive,
+} from './compress.ts'
+import { WorkbenchBadRequest, WorkbenchNotFound } from './workbench/errors.ts'
+
+/**
+ * One workbench request body: the method plus its own params.
+ *
+ * A single POST endpoint (not one URL per method) because every call shares the
+ * same envelope, and because the page asks for a whole family snapshot every
+ * three seconds — one route keeps the request log readable.
+ */
+interface WorkbenchRequest {
+  method?: string
+  /** The viewed session: the family scope and the job-list caller. */
+  sessionId?: string
+  params?: Record<string, unknown>
+}
 
 function queryParam(url: URL, name: string): string | undefined {
   const value = url.searchParams.get(name)
@@ -93,6 +118,13 @@ class BadRequestError extends Error {
     super(message)
     this.name = 'BadRequestError'
   }
+}
+
+/** One required string field of a workbench request body. */
+function requireWorkbenchString(params: Record<string, unknown>, name: string): string {
+  const value = params[name]
+  if (typeof value !== 'string' || value === '') throw new BadRequestError(`${name} is required`)
+  return value
 }
 
 /**
@@ -190,6 +222,29 @@ export function archiveFailureMessage(exitCode: number | null | undefined, stder
   return new Error(`tar failed (${code}): ${detail}`)
 }
 
+/**
+ * The message for a finished compress/extract run, or undefined on success.
+ *
+ * These runs go through `pool.exec`, which enforces the budget ITSELF: on a
+ * timeout it closes the channel and reports `timedOut: true` with a null exit
+ * code. Feeding that into {@link archiveFailureMessage} would print
+ * `tar failed (signal)` — the one reading that is both wrong and unactionable,
+ * since the user's real problem is that the operation did not finish in time
+ * (2026-12-02 review, SHOULD).
+ */
+export function archiveRunFailure(result: {
+  success: boolean
+  exitCode: number | null
+  timedOut: boolean
+  stderr: string
+  error?: string
+}): string | undefined {
+  if (result.success) return undefined
+  if (result.timedOut) return `archive timed out after ${ARCHIVE_TIMEOUT_SECONDS}s`
+  if (result.error !== undefined) return result.error
+  return archiveFailureMessage(result.exitCode, result.stderr).message
+}
+
 /** This plugin's version from the shipped package.json (Settings display). */
 let cachedVersion: string | undefined
 
@@ -247,6 +302,23 @@ export interface RemoteRoutesDeps {
    * costs nothing until a request actually asks.
    */
   viewSettings?: RemoteViewSettingsStore
+  /**
+   * Session-domain workbench services (the「Agent 看板」/「事件检查」/「后台任务」
+   * page). Both are HOST-side facades: they read the agent family and the
+   * background jobs of the viewed session and never touch a remote host.
+   *
+   * Optional so a route-only probe (the gates build `makeRoutes` with the
+   * minimum they need, and a profile may disable the page) answers 502 instead
+   * of pretending the feature exists.
+   */
+  workbench?: {
+    fleet?: { fleet(sessionId: string | undefined): Promise<unknown>; message(sessionId: string | undefined, key: string): Promise<unknown> }
+    jobs?: {
+      list(sessionId?: string): Promise<unknown>
+      output(sessionId: string | undefined, id: string): Promise<unknown>
+      kill(sessionId: string | undefined, id: string): Promise<unknown>
+    }
+  }
 }
 
 /** Package name our loader row is mounted from (ns discovery key). */
@@ -316,6 +388,60 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
   const timeouts = (): RemoteTimeouts => deps.timeouts?.() ?? DEFAULT_TIMEOUTS
   const files = new RemoteFiles(pool)
   const terminalSessions = new TerminalSessionRegistry(pool)
+  /**
+   * Session-domain workbench services (the「Agent 看板」/「事件检查」/「后台任务」
+   * page). Constructed HERE, not by the caller, for the same reason the monitor
+   * is: both are pure service facades over `ctx.get()` reads with no timers and
+   * no listeners of their own, so a route rebuild losing them costs one snapshot.
+   *
+   * `FleetService` DOES subscribe to `session/event`; that listener is owned by
+   * the fiber effect in `index.ts` (see `fleet.dispose()`), not by this factory,
+   * so a route rebuild must not construct a fourth instance.
+   */
+  const workbenchFleet = deps.workbench?.fleet
+  const workbenchJobs = deps.workbench?.jobs
+  /**
+   * Answer one workbench method.
+   *
+   * Split out of the route handler so the dispatch table reads as a table and
+   * the HTTP concerns (fence, method, body) stay in one place above it.
+   */
+  const dispatchWorkbench = async (
+    method: string,
+    sessionId: string | undefined,
+    params: Record<string, unknown>,
+  ): Promise<unknown> => {
+    switch (method as WorkbenchMethod) {
+      case 'workbench.fleet': {
+        if (workbenchFleet === undefined) throw new WorkbenchBadRequest('the workbench is not mounted', 'unavailable')
+        return await workbenchFleet.fleet(sessionId)
+      }
+      case 'workbench.message': {
+        if (workbenchFleet === undefined) throw new WorkbenchBadRequest('the workbench is not mounted', 'unavailable')
+        const key = requireWorkbenchString(params, 'key')
+        const found = await workbenchFleet.message(sessionId, key)
+        // A key that no longer names a row (a rotated log window, a family that
+        // changed) is a normal miss: the client keeps the excerpt it already has.
+        if (found === undefined) throw new WorkbenchNotFound('that message is no longer readable')
+        return found
+      }
+      case 'workbench.jobs': {
+        if (workbenchJobs === undefined) throw new WorkbenchBadRequest('the job list is not mounted', 'unavailable')
+        return await workbenchJobs.list(sessionId)
+      }
+      case 'workbench.jobsOutput': {
+        if (workbenchJobs === undefined) throw new WorkbenchBadRequest('the job list is not mounted', 'unavailable')
+        return await workbenchJobs.output(sessionId, requireWorkbenchString(params, 'id'))
+      }
+      case 'workbench.jobsKill': {
+        if (workbenchJobs === undefined) throw new WorkbenchBadRequest('the job list is not mounted', 'unavailable')
+        const outcome = await workbenchJobs.kill(sessionId, requireWorkbenchString(params, 'id'))
+        return { ok: true, outcome }
+      }
+      default:
+        throw new BadRequestError(`unknown workbench method: ${method}`)
+    }
+  }
   // Cache/counters only (no timers, no listeners): a route rebuild losing it
   // costs one extra sample, so it is safe to construct here instead of owning a
   // fiber-scoped effect like the forward manager.
@@ -1263,6 +1389,292 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
         await streamArchive(alias, command, res, selectionDownloadName(paths.length))
       },
     },
+    // ---------------------------------------------------------- transfer
+    {
+      kind: 'exact',
+      path: REMOTE_API.transfer,
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) {
+          writeJson(res, 403, { error: 'forbidden: loopback-only' })
+          return
+        }
+        if (req.method !== 'POST') {
+          writeJson(res, 405, { error: `method not allowed: ${req.method}` })
+          return
+        }
+        const read = await readBodyOrError<{
+          sourceAlias?: unknown
+          targetAlias?: unknown
+          into?: unknown
+          sources?: unknown
+          overwrite?: unknown
+        }>(req, res, { objectOnly: true })
+        if (!read.ok) return
+        const body = read.body
+        if (body === null
+          || typeof body.sourceAlias !== 'string' || body.sourceAlias === ''
+          || typeof body.targetAlias !== 'string' || body.targetAlias === ''
+          || typeof body.into !== 'string' || body.into === ''
+          || !Array.isArray(body.sources)) {
+          writeJson(res, 400, { error: 'sourceAlias, targetAlias, into and sources are required' })
+          return
+        }
+        if (!body.into.startsWith('/')) {
+          writeJson(res, 400, { error: `into must be absolute: ${body.into}` })
+          return
+        }
+        // The shape is validated entry by entry: a malformed element would
+        // otherwise travel into the planner and be reported as a path error.
+        const sources: Array<{ path: string; isDir: boolean }> = []
+        for (const raw of body.sources) {
+          if (typeof raw !== 'object' || raw === null) {
+            writeJson(res, 400, { error: 'each source must be an object with path and isDir' })
+            return
+          }
+          const entry = raw as { path?: unknown; isDir?: unknown }
+          if (typeof entry.path !== 'string' || entry.path === '' || typeof entry.isDir !== 'boolean') {
+            writeJson(res, 400, { error: 'each source needs a non-empty path and a boolean isDir' })
+            return
+          }
+          sources.push({ path: entry.path, isDir: entry.isDir })
+        }
+        try {
+          // A cross-host copy runs for minutes: the reply is an SSE stream so the
+          // panel can show the file, the byte count and the live rate instead of
+          // a spinner. The final `done` frame carries the same summary a JSON
+          // reply would have, so a client that ignores progress still works.
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache, no-transform',
+            Connection: 'keep-alive',
+            // A reverse proxy must not buffer an event stream into uselessness.
+            'X-Accel-Buffering': 'no',
+          })
+          res.flushHeaders()
+          let closed = false
+          let ended = false
+          /** Set when the client went away: the copy must stop, not run blind. */
+          let cancelled = false
+          const send = (event: unknown): void => {
+            if (closed) return
+            try {
+              res.write(`data: ${JSON.stringify(event)}\n\n`)
+            } catch {
+              closed = true
+              cancelled = true
+            }
+          }
+          const heartbeat = setInterval(() => {
+            if (closed) return
+            try {
+              res.write(': ping\n\n')
+            } catch {
+              closed = true
+              cancelled = true
+            }
+          }, 15_000)
+          heartbeat.unref?.()
+          const stop = (): void => {
+            if (ended) return
+            ended = true
+            closed = true
+            clearInterval(heartbeat)
+            try {
+              res.end()
+            } catch {
+              // Already gone.
+            }
+          }
+          res.on('close', () => {
+            // Tab closed / cancel: stop the copy at the next chunk boundary
+            // rather than finishing a transfer nobody is watching.
+            cancelled = true
+            stop()
+          })
+          // The rate is measured over a short window so it describes the link
+          // NOW; a whole-transfer average starts at the handshake and ends at the
+          // tail of the last file, i.e. it is never the current speed.
+          const meter = new RateMeter()
+          let lastSent = 0
+          try {
+            const result = await files.transferBetween(
+              body.sourceAlias,
+              body.targetAlias,
+              sources,
+              body.into,
+              {
+                overwrite: body.overwrite === true,
+                cancelled: () => cancelled,
+                onProgress: (progress) => {
+                  // Throttle to ~10/s: a per-chunk frame (256 KiB) would flood
+                  // the socket on a fast link without telling the user anything
+                  // the next frame does not.
+                  const now = Date.now()
+                  if (now - lastSent < 100) return
+                  lastSent = now
+                  send({ t: 'progress', ...progress, rate: meter.record(progress.bytes) })
+                },
+              },
+            )
+            send({ t: 'done', ok: result.failed.length === 0, ...result })
+          } catch (error) {
+            // A cancel is an ANSWER, not a failure: sending `error` made the
+            // client raise "HTTP 500" for a copy the user themselves stopped,
+            // and it had to sniff `controller.signal.aborted` to tell the two
+            // apart — which it cannot do when the socket drops before the ✕.
+            if (error instanceof TransferCancelled || cancelled) {
+              send({ t: 'cancelled' })
+            } else {
+              send({
+                t: 'error',
+                error: error instanceof Error ? error.message : String(error),
+              })
+            }
+          } finally {
+            stop()
+          }
+        } catch (error) {
+          writeRouteError(res, error)
+        }
+      },
+    },
+    // ----------------------------------------------------------- archive
+    {
+      kind: 'exact',
+      path: REMOTE_API.archive,
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) {
+          writeJson(res, 403, { error: 'forbidden: loopback-only' })
+          return
+        }
+        if (req.method !== 'POST') {
+          writeJson(res, 405, { error: `method not allowed: ${req.method}` })
+          return
+        }
+        const read = await readBodyOrError<{
+          op?: unknown
+          alias?: unknown
+          path?: unknown
+          paths?: unknown
+          into?: unknown
+        }>(req, res, { objectOnly: true })
+        if (!read.ok) return
+        const body = read.body
+        if (body === null || typeof body.alias !== 'string' || body.alias === '') {
+          writeJson(res, 400, { error: 'alias is required' })
+          return
+        }
+        const archiveAlias = body.alias
+        try {
+          if (body.op === 'compress') {
+            // A single path may be a file or a directory; `paths` is the
+            // multi-selection form. Both end in ONE `.tar.gz` next to the
+            // selection, named after it (or after the single entry).
+            const raw = body.paths !== undefined
+              ? body.paths
+              : (typeof body.path === 'string' ? [body.path] : undefined)
+            if (!Array.isArray(raw) || raw.length === 0 || !raw.every(entry => typeof entry === 'string' && entry !== '')) {
+              writeJson(res, 400, { error: 'path (or a non-empty paths array) is required' })
+              return
+            }
+            const sources = raw as string[]
+            for (const source of sources) await files.stat(archiveAlias, source)
+            // The archive lands beside the FIRST entry, named after it. A
+            // multi-selection spanning directories uses that same parent: the
+            // members keep their own trees inside the archive, so the file's
+            // location is the only sensible place to put it.
+            const first = sources[0] as string
+            const parent = first.replace(/\/+$/, '').split('/').slice(0, -1).join('/') || '/'
+            const base = sources.length === 1
+              ? (first.replace(/\/+$/, '').split('/').slice(-1)[0] || 'archive')
+              : 'archive'
+            // Never overwrite an existing archive — a silent replace is data
+            // loss. The existence probe is a `stat` per candidate rather than a
+            // directory listing: `list` is capped (and says nothing when it
+            // truncates), so a huge directory could hide the archive and this
+            // would hand back a taken name.
+            // ONE join for this route: `freeArchiveName` answers with a NAME, and
+            // the same expression turns it into the path that is both probed and
+            // used, so the probe can never test a different path than the one the
+            // command writes.
+            const at = (name: string): string => (parent === '/' ? `/${name}` : `${parent}/${name}`)
+            const target = await freeArchiveName(parent, base, async (name) => {
+              return files.stat(archiveAlias, at(name)).then(
+                () => true,
+                () => false,
+              )
+            })
+            const command = sources.length === 1
+              ? compressCommand(first, target)
+              : compressSelectionCommand(sources, target)
+            const result = await pool.exec(archiveAlias, command, { timeoutMs: ARCHIVE_TIMEOUT_SECONDS * 1_000 })
+            const failure = archiveRunFailure(result)
+            if (failure !== undefined) {
+              writeJson(res, 500, { error: failure })
+              return
+            }
+            writeJson(res, 200, { ok: true, archive: target })
+            return
+          }
+          if (body.op === 'extract') {
+            if (typeof body.path !== 'string' || body.path === '') {
+              writeJson(res, 400, { error: 'path is required' })
+              return
+            }
+            const archivePath = body.path
+            // Refuse before running anything: a directory named `x.tar.gz` is not
+            // an archive, and an unsupported suffix would fail inside tar with a
+            // message about gzip rather than about the file.
+            if (!isExtractableArchive(archivePath)) {
+              writeJson(res, 400, { error: `not a supported archive: ${archivePath}` })
+              return
+            }
+            const entry = await files.stat(archiveAlias, archivePath)
+            if (entry.isDir) {
+              writeJson(res, 400, { error: `not an archive: ${archivePath} is a directory` })
+              return
+            }
+            /**
+             * The destination is ALWAYS derived here.
+             *
+             * `body.into` used to be accepted from the caller, which made a
+             * second, unvalidated entry point for the one value the safety of the
+             * whole operation rests on — and no client ever sent it. The client
+             * asks `extractTarget` for the derivation instead, so there is exactly
+             * one rule in exactly one place (2026-12-02 review, SHOULD).
+             */
+            const into = extractDirOf(archivePath)
+            const command = extractCommand(archivePath, into)
+            const result = await pool.exec(archiveAlias, command, { timeoutMs: ARCHIVE_TIMEOUT_SECONDS * 1_000 })
+            const failure = archiveRunFailure(result)
+            if (failure !== undefined) {
+              writeJson(res, 500, { error: failure })
+              return
+            }
+            writeJson(res, 200, { ok: true, into })
+            return
+          }
+          if (body.op === 'extractTarget') {
+            // The destination the client shows BEFORE confirming. It runs no
+            // command: one derivation lives here, and the client asks for it
+            // rather than keeping a second copy that can drift.
+            if (typeof body.path !== 'string' || body.path === '') {
+              writeJson(res, 400, { error: 'path is required' })
+              return
+            }
+            if (!isExtractableArchive(body.path)) {
+              writeJson(res, 400, { error: `not a supported archive: ${body.path}` })
+              return
+            }
+            writeJson(res, 200, { ok: true, into: extractDirOf(body.path) })
+            return
+          }
+          writeJson(res, 400, { error: `unknown op: ${String(body.op)}` })
+        } catch (error) {
+          writeRouteError(res, error)
+        }
+      },
+    },
     // -------------------------------------------------------- workspaces
     {
       kind: 'exact',
@@ -1947,6 +2359,62 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           }
           writeJson(res, 200, { hosts })
         } catch (error) {
+          writeJson(res, 502, { error: error instanceof Error ? error.message : String(error) })
+        }
+      },
+    },
+    // -------------------------------------------------------- workbench
+    // The「Agent 看板」/「事件检查」/「后台任务」page: ONE POST endpoint with the
+    // method in the body, because every call is session-domain and shares the
+    // same envelope (session id + params).
+    //
+    // Nothing here touches a remote host. The agent family of a session and the
+    // background jobs it owns are HOST-side DSH facts, which is why this page
+    // can show them for a remote session at all — the local sidebar refuses a
+    // remote session outright, so it could never render this.
+    //
+    // Every method is fenced by `isLoopbackRequest` like the rest of this route
+    // family, and the session id is only ever used to scope a READ (a job kill
+    // additionally has to resolve inside that session's visible list).
+    {
+      kind: 'exact',
+      path: REMOTE_API.workbench,
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) {
+          writeJson(res, 403, { error: 'forbidden: loopback-only' })
+          return
+        }
+        if (req.method !== 'POST') {
+          writeJson(res, 405, { error: `method not allowed: ${req.method}` })
+          return
+        }
+        const read = await readBodyOrError<WorkbenchRequest>(req, res, { objectOnly: true })
+        if (!read.ok) return
+        const body = read.body
+        if (body === null || typeof body.method !== 'string') {
+          writeJson(res, 400, { error: 'method is required' })
+          return
+        }
+        const sessionId = typeof body.sessionId === 'string' && body.sessionId !== '' ? body.sessionId : undefined
+        const params = typeof body.params === 'object' && body.params !== null
+          ? body.params as Record<string, unknown>
+          : {}
+        try {
+          const result = await dispatchWorkbench(body.method, sessionId, params)
+          writeJson(res, 200, { ok: true, result })
+        } catch (error) {
+          // A request the caller got wrong is 400; something that aged out of
+          // the log/registry is 404 with a stable code, so the panel can keep
+          // what it already renders instead of reporting a transport failure.
+          if (error instanceof WorkbenchNotFound) {
+            writeJson(res, 404, { error: error.message, code: 'not-found' })
+            return
+          }
+          if (error instanceof WorkbenchBadRequest) {
+            writeJson(res, 400, { error: error.message, code: error.code })
+            return
+          }
+          // Anything else is a genuine host-side failure.
           writeJson(res, 502, { error: error instanceof Error ? error.message : String(error) })
         }
       },

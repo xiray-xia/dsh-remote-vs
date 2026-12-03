@@ -22,6 +22,10 @@ export declare const REMOTE_API: {
     readonly downloadDir: "/api/dsh-remote/download-dir";
     /** Streaming multi-selection download: one remote tar of repeated `path` params. */
     readonly downloadMany: "/api/dsh-remote/download-many";
+    /** Cross-host transfer: copy a selection from one host to another's directory. */
+    readonly transfer: "/api/dsh-remote/transfer";
+    /** Compress a selection into a `.tar.gz`, or extract one, on the remote host. */
+    readonly archive: "/api/dsh-remote/archive";
     readonly workspaces: "/api/dsh-remote/workspaces";
     readonly deploy: "/api/dsh-remote/deploy";
     readonly importSshConfig: "/api/dsh-remote/import-ssh-config";
@@ -47,7 +51,19 @@ export declare const REMOTE_API: {
     readonly metrics: "/api/dsh-remote/metrics";
     /** One bounded process table for the monitor page, plus TERM/KILL actions. */
     readonly processes: "/api/dsh-remote/processes";
+    /**
+     * The workbench family/session RPC (one POST, method in the body).
+     *
+     * Everything under it is SESSION-domain, not host-domain: the agent family of
+     * the viewed session and the background jobs it owns. None of it reads the
+     * remote host, so it works for a remote session exactly like for a local one —
+     * which is the whole reason this page lives in this plugin instead of the
+     * local sidebar (that one refuses remote sessions outright).
+     */
+    readonly workbench: "/api/dsh-remote/workbench";
 };
+/** Methods the {@link REMOTE_API.workbench} route answers. */
+export type WorkbenchMethod = 'workbench.fleet' | 'workbench.message' | 'workbench.jobs' | 'workbench.jobsOutput' | 'workbench.jobsKill';
 /**
  * Most entries one multi-selection download may archive. The selection rides in
  * the request URL (one `path` param per entry), so this bounds both the archive
@@ -514,6 +530,54 @@ export interface RemoteWriteResult {
      * tab conflict with itself.
      */
     mtime: number | null;
+}
+/**
+ * What one cross-host transfer did.
+ *
+ * `failed` is a list of formatted `path: reason` strings rather than a count:
+ * a batch that copied 300 of 400 files must be able to say WHICH 100 did not
+ * make it, and the client shows them verbatim.
+ */
+export interface RemoteTransferResult {
+    /**
+     * True when nothing FAILED.
+     *
+     * A skipped name (the destination already had it and overwrite was declined)
+     * is not a failure — it is the answer the user gave. Look at `skipped` for
+     * that, and at `failed` for the paths that really did not make it.
+     */
+    ok: boolean;
+    /** Files copied in full. */
+    files: number;
+    /** Destination directories created (or already present). */
+    dirs: number;
+    /** Bytes copied across the batch. */
+    bytes: number;
+    /** Per-path failures/refusals, already formatted. */
+    failed: string[];
+    /** Files left untouched because the name was taken and overwrite was refused. */
+    skipped: number;
+    /** The paths those files would have written; used for the overwrite prompt. */
+    skippedPaths: string[];
+}
+/**
+ * One progress frame of a running cross-host transfer.
+ *
+ * `bytes`/`bytesPlanned` give the bar its fill, `rate` is measured over a short
+ * window (a whole-transfer average would report the handshake at the start and
+ * the tail of one file at the end, never the current speed), and `current` names
+ * the file on the wire so a slow copy is visibly working on something.
+ */
+export interface RemoteTransferProgress {
+    t: 'progress';
+    files: number;
+    filesPlanned: number;
+    dirs: number;
+    bytes: number;
+    bytesPlanned: number;
+    /** Bytes per second, measured over the last few seconds. */
+    rate: number;
+    current: string;
 }
 /**
  * The remote file changed since the baseline the caller saved against.
@@ -1096,4 +1160,229 @@ export interface RemoteHostMetrics {
 /** The monitor route's answer (`alias` omitted = every configured host). */
 export interface RemoteMetricsResult {
     hosts: RemoteHostMetrics[];
+}
+/**
+ * One background job row.
+ *
+ * Deliberately header-only: a row never carries output. The host used to read a
+ * 2 000-character preview per row on every list poll although no view rendered
+ * it (removed 2026-11-04); full output is fetched on demand through
+ * {@link TasksOutputResult}.
+ */
+export interface JobInfo {
+    id: string;
+    kind: string;
+    title: string;
+    status: 'running' | 'done' | 'failed' | 'killed' | 'unknown';
+    exitCode?: number | null;
+    startedAt?: number;
+    endedAt?: number;
+}
+/** `tasks.list` result. */
+export interface TasksListResult {
+    /** Rows after "running first, newest next" sorting; capped at the host row limit. */
+    jobs: JobInfo[];
+    /**
+     * True when the job list was capped: the rows keep the most relevant ones
+     * (running first, then newest). Absent or false means the list is complete.
+     * The host always sends the flag (false included) so a client can show
+     * "list truncated" without guessing.
+     */
+    truncated?: boolean;
+}
+/** `tasks.output` result: bounded output tail of one job. */
+export interface TasksOutputResult {
+    text: string;
+    truncated: boolean;
+}
+/**
+ * Answer of `tasks.kill`.
+ *
+ * `requested` means the host asked the job's owner to stop; `already-finished`
+ * means the job had already settled (a normal answer, not an error) — the UI
+ * must not report "terminated" in that case (review 2026-11-04, F14).
+ */
+export interface TasksKillResult {
+    ok: boolean;
+    outcome: 'requested' | 'already-finished';
+}
+/**
+ * Characters of one cross-agent message that a family snapshot carries.
+ *
+ * Lives here (not in the host-only `local/fleet.ts`) because the client needs
+ * it too: it decides whether a body is worth a `tasks.message` round-trip.
+ * The host also keeps a far larger CEILING for that on-demand read, so the two
+ * numbers answer different questions and must not be collapsed into one.
+ */
+export declare const FLEET_MESSAGE_TEXT_MAX = 800;
+/**
+ * One bucket of the "what is in the context window" composition bar.
+ *
+ * The keys mirror the reference implementation's categories so the ported UI can
+ * keep one colour palette: `system` / `tools` come from DSH's own
+ * `contextBreakdown` projection, the five message buckets are classified from
+ * the token-meter surface per event kind.
+ */
+export type FleetCategoryKey = 'system' | 'tools' | 'user' | 'inject' | 'skill' | 'assistant' | 'tool';
+/** How one agent session is named (the label carries a different provenance). */
+export type FleetLabelSource = 'name' | 'label' | 'title' | 'preset' | 'id';
+/** Token accounting of one agent (disjoint provider buckets, like DSH's). */
+export interface FleetUsage {
+    uncachedInputTokens: number;
+    outputTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+    /** Sum of every bucket — the "billed tokens" figure the lane card shows. */
+    total: number;
+}
+/** Context-window occupancy and composition of one agent. */
+export interface FleetContext {
+    /** Prompt size the next request would carry (provider-anchored when possible). */
+    used: number;
+    /** Route capacity, absent when the adapter never advertised one. */
+    window?: number;
+    /** `used / window` in percent with one decimal, `null` without a window. */
+    pct: number | null;
+    /** Composition by category, in raw tokens (not scaled to `used`). */
+    parts: Record<FleetCategoryKey, number>;
+}
+/** One agent (session) in the formation. */
+export interface FleetAgentInfo {
+    /** Session id. */
+    id: string;
+    parentId?: string;
+    /** 0 for the lead (the viewed session), 1+ for its descendants. */
+    depth: number;
+    /** Display name: team member name, subagent label, title or a short id. */
+    label: string;
+    labelSource: FleetLabelSource;
+    description?: string;
+    /** `lead` = the viewed session. */
+    role: 'lead' | 'teammate';
+    /** True for the session the sidebar is looking at. */
+    isSelf: boolean;
+    subagent: boolean;
+    running: boolean;
+    /** True when the child finished and has no live run. */
+    completed: boolean;
+    /** Delegation mode reported by the catalog (`continuable` = team member). */
+    mode?: 'one-shot' | 'continuable' | 'external' | 'unknown';
+    provider?: string;
+    /** Model id of the newest selection/request. */
+    model?: string;
+    /** Provider id that served the model. */
+    modelProvider?: string;
+    reasoningEffort?: string;
+    createdAt?: number;
+    updatedAt: number;
+    usage: FleetUsage;
+    /**
+     * Money cost, only when the host could price every bucket. DSH itself ships no
+     * price book, so this stays absent unless the deployment provides one.
+     */
+    cost?: number;
+    currency?: 'cny' | 'usd';
+    /** Closed steps (`step/end` count) — DSH's own step definition. */
+    steps: number;
+    turns: number;
+    /** Wall time the model and the tools were busy (sum, may overlap). */
+    busyMs?: number;
+    /** Wall time from the first to the last observed event. */
+    durationMs?: number;
+    context: FleetContext;
+    /** Cross-agent traffic touching this agent. */
+    counts: {
+        messages: number;
+        delegations: number;
+        tasks: number;
+    };
+}
+/** One cross-agent message as the timeline/event panels need it. */
+export interface FleetMessageRow {
+    /** Stable row key: `<to>:<seq>:<time>:<kind>`. */
+    key: string;
+    /** Receiving session id. */
+    to: string;
+    seq: number;
+    time: number;
+    kind: 'relay' | 'mailbox' | 'settled';
+    /** Sending session id when the envelope named one. */
+    from?: string;
+    fromName?: string;
+    text: string;
+    /**
+     * True when `text` is an EXCERPT of the recorded message.
+     *
+     * A family snapshot carries every cross-agent message of the window, so the
+     * text is capped ({@link FLEET_MESSAGE_TEXT_MAX} chars on the host): measured
+     * 2026-12-03, 767 of 930 real messages exceed that cap and the whole text of
+     * the worst family is ~215 KB — far too much to ship on every 3 s poll. The
+     * full body is read on demand through {@link TasksMessageResult}.
+     */
+    clipped?: boolean;
+    summary?: string;
+    report?: string;
+    structured?: string;
+    diagnostic?: string;
+}
+/** One delegation fact (a child session was started by its parent). */
+export interface FleetDelegationRow {
+    /** Stable row key: `<from>:<seq>:<to>`. */
+    key: string;
+    from: string;
+    to: string;
+    seq: number;
+    time: number;
+    mode: 'one-shot' | 'continuable' | 'external' | 'unknown';
+    label?: string;
+}
+/** One shared task-board item (DSH Agent Teams `agentTeam` projection). */
+export interface FleetTaskInfo {
+    id: string;
+    revision: number;
+    subject: string;
+    description: string;
+    status: 'pending' | 'in_progress' | 'completed';
+    ownerId?: string;
+    ownerName?: string;
+    blockedBy: string[];
+    writeScopes: string[];
+    /** True when every blocker is completed (DSH's own readiness rule). */
+    ready: boolean;
+    warnings: string[];
+}
+/** `tasks.fleet` result: one session family, ready for the formation UI. */
+export interface TasksFleetResult {
+    /** The viewed session id (the lead). */
+    rootId: string;
+    generatedAt: number;
+    agents: FleetAgentInfo[];
+    messages: FleetMessageRow[];
+    delegations: FleetDelegationRow[];
+    tasks: FleetTaskInfo[];
+    /** False when the session has no Agent Teams board. */
+    teamEnabled: boolean;
+    /** True when any list hit its host-side cap. */
+    truncated: boolean;
+    /** Soft failures (a session whose log could not be read, etc.). */
+    warnings: string[];
+    /** Host-side wall time spent assembling this snapshot. */
+    readMs: number;
+}
+/**
+ * `tasks.message` result: the FULL body of one cross-agent message.
+ *
+ * The family snapshot ships a capped excerpt per row (see
+ * {@link FleetMessageRow.clipped}) because a whole family's worth of text is far
+ * too much for a 3 s poll. The event inspector asks for the one body the user
+ * actually opened, so the promise the UI makes (展开可读取全文) is kept without
+ * inflating every poll.
+ */
+export interface TasksMessageResult {
+    /** The row key the caller asked for (echoed for request/answer matching). */
+    key: string;
+    /** Full recorded text, still bounded by the host's hard ceiling. */
+    text: string;
+    /** True when even the full read hit that ceiling (pathological message). */
+    truncated: boolean;
 }

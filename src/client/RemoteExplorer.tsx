@@ -55,6 +55,7 @@ import {
   useContextMenu,
   type MenuEntry,
 } from './vsc/kit.tsx'
+import { RemoteTransferDialog, type TransferTarget } from './RemoteTransferDialog.tsx'
 
 interface Clipboard {
   paths: string[]
@@ -161,6 +162,33 @@ export function writeEntriesDisabled(transferActive: boolean): boolean {
 /** True when `path` is `prefix` itself or a descendant of it. */
 export function pathUnder(path: string, prefix: string): boolean {
   return path === prefix || path.startsWith(`${prefix}/`)
+}
+
+/**
+ * Whether a file name is an archive the "Extract here" entry applies to.
+ *
+ * The client keeps its own copy of this suffix test on purpose: the authoritative
+ * one lives in `compress.ts` (host side, `node:path` in scope) and must not be
+ * imported into the bundle just to decide whether a menu item shows. Both are
+ * asserted by `check-compress`, so they cannot drift apart unnoticed.
+ */
+export function looksExtractable(name: string): boolean {
+  return /\.(?:tar\.gz|tgz|tar\.bz2|tbz2|tar\.xz|txz)$/i.test(name)
+}
+
+/**
+ * A directory as the drop hint should name it: relative to the workspace root.
+ *
+ * The hint used to print only the last path segment, so `/home/me/proj/src` and
+ * `/home/me/other/src` looked identical — and the whole complaint here is that a
+ * drop into a SUBDIRECTORY must be visibly distinguished from one into the root.
+ * The root itself keeps its own name; anything outside it falls back to the full
+ * path rather than inventing a `..` chain.
+ */
+export function relativeToRoot(root: string, path: string): string {
+  if (path === root) return root.split('/').slice(-1)[0] || path
+  if (root !== '' && path.startsWith(`${root}/`)) return path.slice(root.length + 1)
+  return path.split('/').slice(-1)[0] || path
 }
 
 /**
@@ -297,6 +325,34 @@ function shortSize(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
   if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`
   return `${bytes} B`
+}
+
+/**
+ * The cross-host transfer bar: destination, file progress, percent, bytes, rate.
+ *
+ * The RATE is the point of this line. A remote→remote copy is bounded by the
+ * SLOWER of two links (and by a different box's disk), so "is it moving and how
+ * fast" is the only question the user has — a counter that only advances per
+ * file looks identical to a hang on one big file.
+ *
+ * Everything is shown behind a null-guard: the first frame (right after the
+ * walk) has a total but no rate, and a zero total must not print `NaN%`.
+ */
+function formatTransferLabel(
+  t: (key: string) => string,
+  progress: { host: string; files: number; total: number; bytes: number; bytesPlanned: number; rate: number },
+): string {
+  const head = t('transfer.running').replace('{host}', progress.host)
+  const counter = progress.total > 0 ? ` ${progress.files}/${progress.total}` : ` ${progress.files}`
+  if (progress.bytesPlanned > 0) {
+    const percent = Math.min(100, Math.floor((progress.bytes / progress.bytesPlanned) * 100))
+    const rate = progress.rate > 0 ? ` · ${shortSize(progress.rate)}/s` : ''
+    return `${head}${counter} · ${percent}% · ${shortSize(progress.bytes)}/${shortSize(progress.bytesPlanned)}${rate}`
+  }
+  // The walk has not finished, so there is no denominator yet: say what is known
+  // rather than printing a 0% bar that never moves.
+  const rate = progress.rate > 0 ? ` · ${shortSize(progress.rate)}/s` : ''
+  return `${head}${counter} · ${shortSize(progress.bytes)}${rate}`
 }
 
 /**
@@ -949,6 +1005,37 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
    * uncancellable wait with no progress at all.
    */
   const [deleteProgress, setDeleteProgress] = useState<{ done: number; total: number; name: string } | undefined>(undefined)
+  /**
+   * Open "send to host" dialog, with the selection it will send.
+   *
+   * The selection is captured when the menu entry is chosen, not read from
+   * component state at send time: the dialog can stay open across a re-render
+   * (a background git refresh, an unrelated click), and "what gets sent" must
+   * not quietly follow whatever is selected when the user finally confirms.
+   */
+  const [transferRequest, setTransferRequest] = useState<{
+    sources: Array<{ path: string; isDir: boolean }>
+    label: string
+  } | undefined>(undefined)
+  /** Live cross-host transfer, for the bar under the header. */
+  const [transferProgress, setTransferProgress] = useState<{
+    host: string
+    files: number
+    total: number
+    current: string
+    bytes: number
+    bytesPlanned: number
+    rate: number
+  } | undefined>(undefined)
+  /**
+   * A compress/extract batch is running.
+   *
+   * These are `tar` runs on the remote host, so they hold the single write slot
+   * exactly like uploads and transfers do — but they also drive a bar, because a
+  * big tree is minutes of silence otherwise.
+  */
+  const [compressPhase, setCompressPhase] = useState<'compress' | 'extract' | undefined>(undefined)
+  const compressBusy = compressPhase !== undefined
   const dragPaths = useRef<string[]>([])
   /** Directory the pending hidden-input pick uploads into. */
   const uploadInto = useRef<string>('')
@@ -2056,6 +2143,38 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
   // --------------------------------------------------------------- upload
 
   /**
+   * Take the single write slot and open this batch's abort handle.
+   *
+   * The handle must exist from the FIRST moment of the batch, not from the
+   * first byte: walking a dropped folder tree is the long part of a big drop,
+   * and while it ran there was no controller to abort, so the bar's ✕ was dead
+   * during exactly the phase that takes minutes (2026-12-02 user report:
+   * 拖放很多文件时点 ✕ 取消不掉). `transferRef` is held for the whole walk as
+   * well, so a second drop cannot overwrite the handle.
+   */
+  const beginBatch = (): AbortController | undefined => {
+    if (!writeAllowed(transferRef.current)) return undefined
+    transferRef.current = true
+    const controller = new AbortController()
+    uploadAbort.current = controller
+    return controller
+  }
+
+  /**
+   * Release the slot and the handle, but only if THIS batch still owns them.
+   *
+   * The identity check is load-bearing: `runUpload` releases before its (slow)
+   * refresh tail, so by the time the caller's `finally` runs a NEW batch may
+   * already hold the slot — a blind `transferRef.current = false` would hand the
+   * slot away from a transfer that is still running.
+   */
+  const endBatch = (controller: AbortController): void => {
+    if (uploadAbort.current !== controller) return
+    uploadAbort.current = undefined
+    transferRef.current = false
+  }
+
+  /**
    * Upload one batch into `dir`.
    *
    * The order is deliberate: plan (pure, normalizes every path) → probe the
@@ -2066,24 +2185,29 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
    *
    * @param dir - absolute remote directory that receives the batch.
    * @param entries - files with paths relative to `dir`.
-   * @param extraDirs - directories the drop walked (keeps empty folders).
-   */
+    * @param batch - the slot/handle the CALLER already owns (see `beginBatch`).
+    *   `runUpload` never ACQUIRES it; it does release it, from every exit path,
+    *   because by the time it is called the caller has handed ownership over.
+    * @param extraDirs - directories the drop walked (keeps empty folders).
+    */
   const runUpload = async (
     dir: string,
     entries: DroppedFile[],
     blobs: Map<string, Blob>,
+    batch: AbortController,
     extraDirs: string[],
   ): Promise<void> => {
     dropLog('runUpload', { dir, alias, entries: entries.length })
-    if (alias === '' || dir === '') return
-    // One write batch at a time: a second upload would overwrite the single
-    // `uploadAbort` slot (the first then cannot be cancelled) and the two
-    // progress bars would fight over one state object.
-    if (!writeAllowed(transferRef.current)) {
-      toast(t('files.transferBusy'), true)
+    /** The one exit for "this batch is over, nothing was sent". */
+    const finish = (): void => {
+      endBatch(batch)
+      setUpload(undefined)
+      setBusy(false)
+    }
+    if (alias === '' || dir === '') {
+      finish()
       return
     }
-    transferRef.current = true
     /**
      * The plan runs BEFORE the transfer's own try/finally, so a throw here used
      * to leave the write lock ON: `transferRef` stayed true and the upload bar
@@ -2096,27 +2220,24 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     try {
       plan = withDroppedDirs(planUpload(entries), extraDirs)
     } catch (error) {
-      uploadAbort.current = undefined
-      transferRef.current = false
-      setUpload(undefined)
-      setBusy(false)
+      finish()
       toast(error instanceof Error ? error.message : String(error), true)
       return
     }
     dropLog('plan', { files: plan.files.length, dirs: plan.dirs.length, skipped: plan.skipped.length })
     if (plan.files.length === 0 && plan.dirs.length === 0) {
       if (plan.skipped.length > 0) toast(t('files.uploadSkipped'), true)
-      transferRef.current = false
-      setUpload(undefined)
+      finish()
       return
     }
     const remoteOf = (rel: string): string => joinAbs(dir, rel)
 
     // The cancel handle exists for the WHOLE batch, not just the transfer: the
-    // conflict prompt is a modal that can sit unanswered, and ✕ used to do
-    // nothing while it was up (2026-10-20 "不能取消").
-    const controller = new AbortController()
-    uploadAbort.current = controller
+    // conflict prompt is a modal that can sit unanswered, the probe ahead of it
+    // is one round trip per file, and every loop below re-tests it. It is owned
+    // by the caller (`beginBatch`), so ✕ works from the walk onward.
+    const controller = batch
+    const aborted = (): boolean => controller.signal.aborted
 
     // Conflict probe: one stat per file, bounded concurrency (a folder drop can
     // hold thousands of files and the host has a channel ceiling). Every probe is
@@ -2134,6 +2255,9 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       }
     }
     for (let index = 0; index < plan.files.length; index += 16) {
+      // One round trip per file means the probe alone is minutes for a big
+      // folder: a cancel that is only tested after it cannot be the answer.
+      if (aborted()) break
       const slice = plan.files.slice(index, index + 16)
       const flags = await Promise.all(slice.map(file => probe(file.rel)))
       for (let offset = 0; offset < flags.length; offset += 1) {
@@ -2141,6 +2265,11 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       }
     }
     dropLog('probe-done', { conflicts: conflicts.length, planned: plan.files.length })
+    if (aborted()) {
+      finish()
+      toast(`${t('files.uploadAbort')}: 0/${plan.files.length}`, false)
+      return
+    }
     let overwrite = false
     if (conflicts.length > 0) {
       // Name the wait in the bar: an unanswered modal behind a bar that still
@@ -2162,9 +2291,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       ])
       if (!ok) {
         // ✕ during the prompt (or a dismissed modal) ends the batch here.
-        uploadAbort.current = undefined
-        transferRef.current = false
-        setUpload(undefined)
+        finish()
         return
       }
       overwrite = true
@@ -2235,8 +2362,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       // Clear the bar BEFORE any refresh. `afterWrite()` runs a full git status,
       // which takes ~60 s on this tree; keeping the bar up through it made a
       // finished (or cancelled) upload look stuck and made ✕ look dead.
-      uploadAbort.current = undefined
-      transferRef.current = false
+      endBatch(controller)
       setUpload(undefined)
       setBusy(false)
     }
@@ -2254,14 +2380,32 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
 
   /** Turn a DataTransfer into relative file paths (folder drops included). */
   const uploadFromDataTransfer = useCallback(async (dir: string, transfer: DataTransfer): Promise<void> => {
+    // The slot and the abort handle are taken BEFORE the tree walk. Walking a
+    // big folder is the longest phase of a big drop and it used to run with no
+    // controller at all, so ✕ did nothing for exactly that time (2026-12-02).
+    // Past this line the batch owns the write slot until it returns.
+    const batch = beginBatch()
+    if (batch === undefined) {
+      toast(t('files.transferBusy'), true)
+      return
+    }
+    const controller = batch
     // Acknowledge the drop IMMEDIATELY. Walking a folder tree can take a while,
     // and before this line the panel showed nothing at all until the first byte
     // was sent — indistinguishable from a dead drop zone.
     setUpload({ phase: 'preparing', done: 0, total: 0, name: '', loaded: 0, size: 0 })
+    /** ✕ during any phase ends the batch without an upload. */
+    const abortBatch = (): void => {
+      endBatch(controller)
+      setUpload(undefined)
+      setBusy(false)
+      toast(t('files.uploadAbort'), false)
+    }
     const plain = [...transfer.files]
     /** Flat fallback: real drags always populate `files`, folder structure or not. */
     const uploadPlain = async (): Promise<void> => {
       if (plain.length === 0) {
+        endBatch(controller)
         setUpload(undefined)
         // Neither entries NOR files is the one case that used to do nothing at
         // all — no bar, no error, no trace (2026-10-20). Say so instead.
@@ -2269,43 +2413,260 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
         return
       }
       const blobs = new Map<string, Blob>(plain.map(file => [file.name, file]))
-      await runUpload(dir, plain.map(file => ({ rel: file.name, size: file.size })), blobs, [])
+      await runUpload(dir, plain.map(file => ({ rel: file.name, size: file.size })), blobs, controller, [])
     }
+    /**
+     * The walk finished cleanly: hand the LIVE batch (slot + handle) to
+     * `runUpload`, which owns releasing it from here. `finally` must not touch
+     * it after that, or it would race a transfer that is still sending.
+     */
+    let handedOff = false
 
-    const items = [...transfer.items]
-    const entries: EntryLike[] = []
-    for (const item of items) {
-      // `webkitGetAsEntry` is the only way to see a dropped FOLDER's contents;
-      // `files` flattens it to nothing useful.
-      const handle = item as DataTransferItem & { webkitGetAsEntry?: () => EntryLike | null }
-      const entry = handle.webkitGetAsEntry?.()
-      if (entry !== null && entry !== undefined) entries.push(entry)
-    }
-    dropLog('transfer', { entries: entries.length, files: plain.length })
-    if (entries.length > 0) {
-      try {
-        const collected = await collectDroppedFiles(entries)
-        dropLog('collected', { files: collected.files.length, dirs: collected.dirs.length })
-        if (collected.files.length > 0 || plain.length === 0) {
-          const blobs = new Map<string, Blob>(collected.files.map(file => [file.rel, file.blob]))
-          await runUpload(dir, collected.files.map(file => ({ rel: file.rel, size: file.size })), blobs, collected.dirs)
-          return
+    try {
+      const items = [...transfer.items]
+      const entries: EntryLike[] = []
+      for (const item of items) {
+        // `webkitGetAsEntry` is the only way to see a dropped FOLDER's contents;
+        // `files` flattens it to nothing useful.
+        const handle = item as DataTransferItem & { webkitGetAsEntry?: () => EntryLike | null }
+        const entry = handle.webkitGetAsEntry?.()
+        if (entry !== null && entry !== undefined) entries.push(entry)
+      }
+      dropLog('transfer', { entries: entries.length, files: plain.length })
+      if (entries.length > 0) {
+        try {
+          const collected = await collectDroppedFiles(entries, controller.signal)
+          dropLog('collected', { files: collected.files.length, dirs: collected.dirs.length })
+          if (collected.files.length > 0 || plain.length === 0) {
+            const blobs = new Map<string, Blob>(collected.files.map(file => [file.rel, file.blob]))
+            handedOff = true
+            await runUpload(dir, collected.files.map(file => ({ rel: file.rel, size: file.size })), blobs, controller, collected.dirs)
+            return
+          }
+          // The walk produced no files even though the drag carried some: fall
+          // through to the flat list rather than doing nothing.
+          dropLog('walk-empty', { entries: entries.length })
+        } catch (error) {
+          // A cancel is NOT a walk failure: falling back to the flat list here
+          // would start uploading right after the user pressed ✕.
+          if (controller.signal.aborted) {
+            abortBatch()
+            return
+          }
+          // The entry API is best-effort: a browser that never answers it must not
+          // cost the user the upload. Log it, then use the flat list.
+          dropLog('walk-failed', String(error))
         }
-        // The walk produced no files even though the drag carried some: fall
-        // through to the flat list rather than doing nothing.
-        dropLog('walk-empty', { entries: entries.length })
-      } catch (error) {
-        // The entry API is best-effort: a browser that never answers it must not
-        // cost the user the upload. Log it, then use the flat list.
-        dropLog('walk-failed', String(error))
+      }
+      handedOff = true
+      await uploadPlain()
+    } finally {
+      // Every path that did NOT reach `runUpload` releases here — cancellation,
+      // an alias/root that vanished, or a throw. (An aborted batch that did hand
+      // off released inside `runUpload`, and `endBatch` would be a no-op anyway
+      // once a newer batch took the slot.)
+      if (!handedOff) {
+        endBatch(controller)
+        setUpload(undefined)
+        setBusy(false)
       }
     }
-    await uploadPlain()
     // `runUpload` is redefined on every render; routing through the latest one
     // keeps the capture listeners attached once per binding instead of being
     // torn down and rebuilt on every keystroke.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [alias, root, refreshDirs, store, t])
+
+  // ------------------------------------------------------------- compress
+
+  /**
+   * Compress the selection into one `.tar.gz` beside it.
+   *
+   * The host picks the name (never replacing an existing archive) and answers
+   * with it, so the toast can say WHERE the result went — an operation that
+   * produces a file the user cannot find is indistinguishable from one that
+   * silently failed.
+   */
+  const runCompress = async (paths: string[]): Promise<void> => {
+    if (!writeAllowed(transferRef.current)) {
+      toast(t('files.transferBusy'), true)
+      return
+    }
+    transferRef.current = true
+    setBusy(true)
+    setCompressPhase('compress')
+    try {
+      const result = await api.compress(alias, paths.length === 1 ? (paths[0] as string) : paths)
+      toast(t('compress.done').replace('{name}', result.archive.split('/').slice(-1)[0] ?? result.archive))
+      // The archive's parent is the selection's parent: re-list it so the new
+      // file appears without a manual refresh.
+      const parent = (paths[0] ?? '').replace(/\/+$/, '').split('/').slice(0, -1).join('/') || '/'
+      await refreshDirs([parent])
+    } catch (error) {
+      toast(t('compress.failed').replace('{error}', error instanceof Error ? error.message : String(error)), true)
+    } finally {
+      transferRef.current = false
+      setCompressPhase(undefined)
+      setBusy(false)
+    }
+  }
+
+  /** Extract one remote `.tar.gz` into the directory beside it. */
+  const runExtract = async (archivePath: string): Promise<void> => {
+    if (!writeAllowed(transferRef.current)) {
+      toast(t('files.transferBusy'), true)
+      return
+    }
+    transferRef.current = true
+    setBusy(true)
+    setCompressPhase('extract')
+    try {
+      /**
+       * The destination is the HOST's derivation, never a second one computed
+       * here.
+       *
+       * A client-side copy drifted from `extractDirOf` on edge names (`..tar.gz`
+       * produced `/..` here and `extracted` there), so the confirmation could
+       * name one directory while the extraction wrote into another. One
+       * derivation, asked for explicitly.
+       */
+      const target = await api.extractTarget(alias, archivePath)
+      const alreadyThere = await api.fileOp.stat(alias, target).then(
+        entry => entry.isDir,
+        () => false,
+      )
+      if (alreadyThere) {
+        const ok = await confirmDialog({
+          title: t('extract.confirm'),
+          text: target,
+          okText: t('extract.menu'),
+        })
+        if (!ok) return
+      }
+      const result = await api.extract(alias, archivePath)
+      toast(t('extract.done').replace('{dir}', result.into.split('/').slice(-1)[0] ?? result.into))
+      const parent = archivePath.replace(/\/+$/, '').split('/').slice(0, -1).join('/') || '/'
+      await refreshDirs([parent])
+    } catch (error) {
+      toast(t('extract.failed').replace('{error}', error instanceof Error ? error.message : String(error)), true)
+    } finally {
+      transferRef.current = false
+      setCompressPhase(undefined)
+      setBusy(false)
+    }
+  }
+
+  // ------------------------------------------------------ send to another host
+
+  /** Abort handle for the cross-host copy in flight (the bar's ✕). */
+  const transferAbort = useRef<AbortController | undefined>(undefined)
+
+  /**
+   * Send the captured selection to `target`, showing live progress.
+   *
+   * The conflict question is asked ONCE for the whole batch, exactly like the
+   * folder-upload path: probing per file would be unbearable for a tree, and
+   * overwriting without asking is not an option — the destination belongs to a
+   * different machine and may be somebody's live tree.
+   */
+  const runTransfer = async (
+    sources: Array<{ path: string; isDir: boolean }>,
+    target: TransferTarget,
+  ): Promise<void> => {
+    if (!writeAllowed(transferRef.current)) {
+      toast(t('files.transferBusy'), true)
+      return
+    }
+    transferRef.current = true
+    const controller = new AbortController()
+    transferAbort.current = controller
+    setBusy(true)
+    setTransferProgress({ host: target.alias, files: 0, total: 0, current: '', bytes: 0, bytesPlanned: 0, rate: 0 })
+    const send = (overwrite: boolean) => api.transfer(
+      {
+        sourceAlias: alias,
+        targetAlias: target.alias,
+        into: target.path,
+        sources,
+        ...(overwrite ? { overwrite: true } : {}),
+      },
+      {
+        signal: controller.signal,
+        onProgress: (progress) => {
+          setTransferProgress({
+            host: target.alias,
+            files: progress.files,
+            total: progress.filesPlanned,
+            current: progress.current,
+            bytes: progress.bytes,
+            bytesPlanned: progress.bytesPlanned,
+            rate: progress.rate,
+          })
+        },
+      },
+    )
+    try {
+      // First pass WITHOUT overwrite consent: the host refuses a taken name rather
+      // than clobbering it, and reports every one of them. That report is the only
+      // honest basis for the question below.
+      let result = await send(false)
+      if (result.skipped > 0) {
+        // Raced with the abort handle, exactly like the upload path: an
+        // unanswered modal behind a bar that still says "sending…" is
+        // indistinguishable from a dead dialog, and answering it AFTER pressing ✕
+        // used to start a second transfer the user had already cancelled.
+        const ok = await Promise.race([
+          confirmDialog({
+            title: t('transfer.confirm'),
+            // The skipped paths, not `failed`: a taken name is the question, not
+            // an error (see the note in `transferBetween`).
+            text: `${t('transfer.skipped').replace('{count}', String(result.skipped))}\n${result.skippedPaths.slice(0, 8).join('\n')}`,
+            okText: t('transfer.overwrite'),
+            cancelText: t('transfer.skip'),
+          }),
+          new Promise<boolean>((resolve) => {
+            if (controller.signal.aborted) {
+              resolve(false)
+              return
+            }
+            controller.signal.addEventListener('abort', () => resolve(false), { once: true })
+          }),
+        ])
+        // Re-checked after the race: the modal may have resolved `true` in the
+        // same tick the abort landed.
+        if (controller.signal.aborted) return
+        if (ok) {
+          // Second pass WITH consent. Files that already landed are re-sent: the
+          // batch is not resumable, and re-sending a copied file is at worst
+          // wasted work while skipping one would report a false success.
+          result = await send(true)
+        }
+      }
+      if (result.failed.length > 0) {
+        toast(`${t('transfer.done')
+          .replace('{files}', String(result.files))
+          .replace('{dirs}', String(result.dirs))}\n${result.failed.slice(0, 8).join('\n')}`, true)
+        return
+      }
+      toast(t('transfer.done')
+        .replace('{files}', String(result.files))
+        .replace('{dirs}', String(result.dirs)))
+    } catch (error) {
+      // Either the ✕ was pressed (our own abort) or the HOST decided the batch
+      // was cancelled (its `cancelled` frame, which arrives as an AbortError).
+      // Both are the user's own answer and must not read as a failure.
+      if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+        toast(t('files.uploadAbort'), false)
+        return
+      }
+      toast(error instanceof Error ? error.message : String(error), true)
+    } finally {
+      if (transferAbort.current === controller) transferAbort.current = undefined
+      transferRef.current = false
+      setTransferProgress(undefined)
+      setBusy(false)
+    }
+  }
 
   /** True when the drag carries OS files rather than one of our own rows. */
   const isFileDrag = (transfer: DataTransfer | null): boolean =>
@@ -2394,16 +2755,8 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       event.stopPropagation()
       if (event.dataTransfer !== null) event.dataTransfer.dropEffect = 'copy'
     }
-    /**
-     * The DIRECTORY row under the pointer, or undefined.
-     *
-     * Same hit stack as `dropDirFromEvent` (the shell paints a full-screen
-     * "drop here" overlay during a file drag, so `event.target` is that
-     * overlay, never the row), but this one answers "which closed directory is
-     * the pointer resting on" for spring-loading. A FILE row answers undefined:
-     * a drop there lands in its parent directory, which is already open.
-     */
-    const hoverDirOf = (event: DragEvent): string | undefined => {
+    /** The row under the pointer (`data-rvs-*`), or undefined over bare pane. */
+    const hoverRowOf = (event: DragEvent): { path: string; isDir: boolean } | undefined => {
       const point = pointerOf(event)
       if (point === undefined) return undefined
       for (const element of document.elementsFromPoint(point.x, point.y)) {
@@ -2411,9 +2764,41 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
         if (row === null) continue
         const path = row.getAttribute('data-rvs-path') ?? ''
         if (path === '') continue
-        return row.getAttribute('data-rvs-dir') === '1' ? path : undefined
+        return { path, isDir: row.getAttribute('data-rvs-dir') === '1' }
       }
       return undefined
+    }
+    /**
+     * The DIRECTORY row under the pointer, or undefined (spring-loading only).
+     *
+     * A FILE row answers undefined: a drop there lands in its parent directory,
+     * which is already open.
+     */
+    const hoverDirOf = (event: DragEvent): string | undefined => {
+      const row = hoverRowOf(event)
+      return row !== undefined && row.isDir ? row.path : undefined
+    }
+    /**
+     * Announce where the drag will land.
+     *
+     * The hint used to be pinned to `root`, which is exactly the bug this
+     * replaces (2026-12-02: 拖到子目录时提示仍显示根目录). The capture listener
+     * calls `stopPropagation()`, so the row's own React `onDragOver` NEVER runs
+     * for an OS-file drag; the capture path is the only place that can name the
+     * row, and it already resolves it for spring-loading. The hint is the same
+     * pair the hand-written row/drop code used: the ROW for the highlight
+     * (`dropTarget`) and the DIRECTORY it actually lands in (`dropHint`), which
+     * differ on a file row.
+     */
+    const showLanding = (event: DragEvent): void => {
+      const row = hoverRowOf(event)
+      if (row === undefined) {
+        setDropTarget(root)
+        setDropHint(root)
+        return
+      }
+      setDropTarget(row.path)
+      setDropHint(row.isDir ? row.path : (row.path.split('/').slice(0, -1).join('/') || '/'))
     }
     /**
      * Feed the spring-load expander from an OS-file drag.
@@ -2432,15 +2817,13 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     const onDragEnter = (event: DragEvent): void => {
       if (!isFileDrag(event.dataTransfer) || !overPane(event)) return
       claim(event)
-      setDropTarget(root)
-      setDropHint(root)
+      showLanding(event)
       trackHover(event)
     }
     const onDragOver = (event: DragEvent): void => {
       if (!isFileDrag(event.dataTransfer) || !overPane(event)) return
       claim(event)
-      setDropTarget(root)
-      setDropHint(root)
+      showLanding(event)
       trackHover(event)
     }
     const onDrop = (event: DragEvent): void => {
@@ -2657,6 +3040,44 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
           startSelectionDownload(alias, targets.map(item => item.path))
         },
       })
+      // 「发送到已绑定主机…」: copy the selection to another host's directory,
+      // remote→remote. Disabled when there is nowhere to send to (a single-host
+      // setup) or when a write batch already owns the slot — the same single
+      // transfer slot uploads and deletes use.
+      entries.push({
+        label: t('transfer.menu') + (targets.length > 1 ? ` (${targets.length})` : ''),
+        onSelect: () => {
+          setTransferRequest({
+            sources: targets.map(item => ({ path: item.path, isDir: item.isDir })),
+            label: targets.length === 1
+              ? targets[0].path
+              : t('transfer.title') + ` (${targets.length})`,
+          })
+        },
+        // Disabled with nowhere to send to: opening a dialog that can only say
+        // "no other host" costs the user a click to learn what the menu could
+        // have said by being greyed out.
+        disabled: transferBusy || store.hosts.every(host => host.alias === alias),
+      })
+      // 「压缩」: ONE archive from the selection, created on the remote host.
+      // Offered for files and directories alike (tar takes either).
+      entries.push({
+        label: targets.length > 1 ? t('compress.menuMulti') : t('compress.menu'),
+        onSelect: () => { void runCompress(targets.map(item => item.path)) },
+        // Nothing selected (a right-click on the empty area) has nothing to
+        // compress: sending an empty batch only earns a 400 and a "failed" toast.
+        disabled: transferBusy || compressBusy || targets.length === 0,
+      })
+      // 「解压到此处」: only for a SINGLE entry whose name is an archive this
+      // plugin can open — offering it on a `.txt` would start a command that can
+      // only fail.
+      if (targets.length === 1 && !entry.isDir && looksExtractable(entry.name)) {
+        entries.push({
+          label: t('extract.menu'),
+          onSelect: () => { void runExtract(entry.path) },
+          disabled: transferBusy || compressBusy,
+        })
+      }
       entries.push({
         label: t('files.referenceFile'),
         onSelect: () => {
@@ -3224,6 +3645,33 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
           </button>
         </div>
       )}
+      {transferProgress !== undefined && (
+        <div className="rvs-upload-bar">
+          <MiniSpinner />
+          <span
+            className="rvs-upload-text"
+            title={`${transferProgress.current} · ${formatTransferLabel(t, transferProgress)}`}
+          >
+            {formatTransferLabel(t, transferProgress)}
+          </span>
+          <button
+            type="button"
+            className="rvs-hbtn"
+            title={t('files.uploadAbort')}
+            onClick={() => transferAbort.current?.abort()}
+          >
+            ✕
+          </button>
+        </div>
+      )}
+      {compressPhase !== undefined && (
+        <div className="rvs-upload-bar">
+          <MiniSpinner />
+          <span className="rvs-upload-text">
+            {compressPhase === 'compress' ? t('compress.running') : t('extract.running')}
+          </span>
+        </div>
+      )}
       {/* Hidden pickers for the context-menu / header "Upload…" entries. The
           folder input needs `webkitdirectory`, which React does not type. */}
       <input
@@ -3235,13 +3683,16 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
           const picked = [...(e.target.files ?? [])]
           e.target.value = ''
           if (!writeAllowed(transferRef.current)) return
+          const batch = beginBatch()
+          if (batch === undefined) return
           const dir = uploadInto.current || root
           const blobs = new Map<string, Blob>(picked.map(file => [file.name, file]))
           // A rejection here would be an unhandled one (this is not the drop
           // path, which does catch): the picker must report its failure the same
           // way the drop does.
-          void runUpload(dir, picked.map(file => ({ rel: file.name, size: file.size })), blobs, [])
+          void runUpload(dir, picked.map(file => ({ rel: file.name, size: file.size })), blobs, batch, [])
             .catch((error: unknown) => { toast(error instanceof Error ? error.message : String(error), true) })
+            .finally(() => { endBatch(batch) })
         }}
       />
       <input
@@ -3259,6 +3710,8 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
           const picked = [...(e.target.files ?? [])]
           e.target.value = ''
           if (!writeAllowed(transferRef.current)) return
+          const batch = beginBatch()
+          if (batch === undefined) return
           const dir = uploadInto.current || root
           const entries: DroppedFile[] = []
           const blobs = new Map<string, Blob>()
@@ -3278,7 +3731,9 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
               dirs.add(current)
             }
           }
-          void runUpload(dir, entries, blobs, [...dirs])
+          void runUpload(dir, entries, blobs, batch, [...dirs])
+            .catch((error: unknown) => { toast(error instanceof Error ? error.message : String(error), true) })
+            .finally(() => { endBatch(batch) })
         }}
       />
       <div
@@ -3335,7 +3790,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
               into the wrong directory unnoticed. */}
           {dropTarget !== undefined && dropHint !== undefined && (
             <div className="rvs-drop-hint" title={dropTarget}>
-              {`${t('files.dropToUpload')} → ${dropTarget.split('/').slice(-1)[0] || dropTarget}`}
+              {`${t('files.dropToUpload')} → ${relativeToRoot(root, dropHint)}`}
             </div>
           )}
           {/* Sentinel: every node above this one inside the scroller is HEADER
@@ -3350,6 +3805,20 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       {menu.menu !== undefined && (
         <ContextMenu x={menu.menu.x} y={menu.menu.y} entries={menu.menu.entries} onClose={menu.close} />
       )}
+      <RemoteTransferDialog
+        t={t}
+        open={transferRequest !== undefined}
+        hosts={store.hosts}
+        sourceAlias={alias}
+        selectionLabel={transferRequest?.label ?? ''}
+        onPick={(target) => {
+          const request = transferRequest
+          setTransferRequest(undefined)
+          if (request === undefined) return
+          void runTransfer(request.sources, target)
+        }}
+        onCancel={() => setTransferRequest(undefined)}
+      />
     </div>
   )
 }

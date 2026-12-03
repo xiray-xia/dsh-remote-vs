@@ -18,6 +18,8 @@ import { FloatingEditorPlaceholder as FloatingEditorPlaceholderView } from './Fl
 import { DownloadDock } from './DownloadDock.tsx'
 import { PortsView, IconPlug } from './PortsView.tsx'
 import { MonitorView, IconMonitor } from './MonitorView.tsx'
+import { WorkbenchPage } from './wb/WorkbenchPage.tsx'
+import { IconWorkbench } from './wb/icons.tsx'
 import { QuickOpen } from './QuickOpen.tsx'
 import { RemoteExplorer } from './RemoteExplorer.tsx'
 import { SearchView } from './SearchView.tsx'
@@ -35,6 +37,7 @@ import {
   useBootstrap,
   useExplorerSelector,
   type ExplorerValue,
+  type RailView as StoreRailView,
 } from './store.tsx'
 import { useRemoteChatTarget } from './use-remote-chat-target.ts'
 import { DialogHost } from './vsc/kit.tsx'
@@ -50,7 +53,31 @@ import {
   MiniSpinner,
 } from './vsc/kit.tsx'
 
-type RailView = 'explorer' | 'search' | 'scm' | 'history' | 'editor' | 'terminal' | 'ports' | 'monitor' | 'workspaces'
+/**
+ * The rail destinations this surface can show.
+ *
+ * Deliberately a SECOND declaration next to the store's `RailView`: the union
+ * has two jobs here and they fail differently. The store's copy is what the
+ * persisted whitelist (`readStoredView`) is written against, and this one is
+ * what `mounted`/`panelFor` switch over — a view missing from either drops the
+ * panel or restores a stale one after a reload. The two are kept identical by
+ * the compile-time proof below, so drift is a type error rather than a runtime
+ * surprise (the gates also pin both spellings).
+ */
+type RailView = 'explorer' | 'search' | 'scm' | 'history' | 'editor' | 'terminal' | 'ports' | 'monitor' | 'workspaces' | 'workbench'
+
+/**
+ * Compile-time proof that this file's union and the store's are the same type.
+ *
+ * Adding a view to one declaration and not the other makes `_RAIL_VIEWS_AGREE`
+ * resolve to `never`, which fails at the assignment below. There is no runtime
+ * cost: the whole thing is erased.
+ */
+type _RailViewsAgree = [RailView] extends [StoreRailView]
+  ? ([StoreRailView] extends [RailView] ? true : never)
+  : never
+const _RAIL_VIEWS_AGREE: _RailViewsAgree = true
+void _RAIL_VIEWS_AGREE
 
 const HIDDEN_KEY = 'dsh-remote-vs.showHidden'
 
@@ -412,11 +439,16 @@ function Shell(props: { ctx: Context; visible: boolean }): ReactNode {
     setMounted(prev => (prev.has(view) ? prev : new Set(prev).add(view)))
   }, [view])
 
-  // A profile with no binding has nothing to explore: the workspaces view (the
-  // wizard) takes over until one exists.
-  useEffect(() => {
-    if (store.workspaces.length === 0 && view !== 'workspaces' && view !== 'monitor') go('workspaces')
-  }, [store.workspaces.length, view, go])
+      // A profile with no binding has nothing to explore: the workspaces view (the
+      // wizard) takes over until one exists.
+      useEffect(() => {
+        // The workbench is exempt for the same reason the monitor is: it reads
+        // host-side session facts, so it has content even with no remote binding,
+        // and bouncing the user off it would make the rail chip look broken.
+        if (store.workspaces.length === 0 && view !== 'workspaces' && view !== 'monitor' && view !== 'workbench') {
+          go('workspaces')
+        }
+      }, [store.workspaces.length, view, go])
 
   /**
    * The selector follows the SESSION, not the binding list.
@@ -519,6 +551,18 @@ function Shell(props: { ctx: Context; visible: boolean }): ReactNode {
         // The editor lives elsewhere: the panel stays reachable (so docking
         // returns here) but says where it went and how to bring it back.
         return <FloatingEditorPlaceholder mode={store.floatOpen ? 'float' : 'center'} />
+      case 'workbench':
+        // One page, three blocks (Agent 看板 / 事件检查 / 后台任务) fed by ONE
+        // shared poll; it reads host-side session facts only, so it needs no
+        // remote binding and no open file.
+        return (
+          <WorkbenchPage
+            ctx={props.ctx}
+            t={t}
+            sessionId={target.sessionId}
+            visible={panelLive('workbench')}
+          />
+        )
       default:
         return (
           <RemoteExplorer
@@ -577,6 +621,11 @@ function Shell(props: { ctx: Context; visible: boolean }): ReactNode {
         {railButton('terminal', t('tab.terminal'), <IconTerminal size={17} />)}
         {railButton('ports', t('tab.ports'), <IconPlug size={17} />)}
         {railButton('monitor', t('tab.monitor'), <IconMonitor size={17} />)}
+        {/* The workbench is the only rail page that is NOT about a remote host:
+            it shows the agent family and background jobs of the current
+            session. That is exactly why it must stay reachable when nothing else
+            is — see the auto-switch below, which exempts it. */}
+        {railButton('workbench', t('tab.workbench'), <IconWorkbench size={17} />)}
         {railButton('workspaces', t('tab.workspaces'), <IconServer size={17} />, store.workspaces.length)}
       </div>
       <div className="rvs-column">

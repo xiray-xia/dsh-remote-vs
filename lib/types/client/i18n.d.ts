@@ -15,3 +15,18 @@ export declare const DYNAMIC_KEYS: readonly ["common.loading", "editor.saving", 
 export type Lang = 'zh' | 'en';
 export declare function detectLang(): Lang;
 export declare function makeT(lang: Lang): (key: string) => string;
+/**
+ * Translate one key, falling back to inline copy when the dictionary lacks it.
+ *
+ * The ported workbench panels (MIT, same author) call their copy through this
+ * shape: every label carries its Chinese fallback at the call site, so a host
+ * that never got the newest dictionary still renders words instead of a raw key
+ * like `fleet.comms.detail.filter`. `makeT` answers the key itself for a miss,
+ * which is exactly the signal this wrapper turns into the fallback.
+ *
+ * @param t - translator, possibly absent (a panel rendered without a shell).
+ * @param key - dictionary key.
+ * @param fallback - copy to use when the dictionary has no entry.
+ * @returns the translated string, the fallback, or the key when both are absent.
+ */
+export declare function tOr(t: ((key: string) => string) | undefined, key: string, fallback: string): string;

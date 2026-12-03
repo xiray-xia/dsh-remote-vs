@@ -49,6 +49,25 @@ export declare function writeEntriesDisabled(transferActive: boolean): boolean;
 /** True when `path` is `prefix` itself or a descendant of it. */
 export declare function pathUnder(path: string, prefix: string): boolean;
 /**
+ * Whether a file name is an archive the "Extract here" entry applies to.
+ *
+ * The client keeps its own copy of this suffix test on purpose: the authoritative
+ * one lives in `compress.ts` (host side, `node:path` in scope) and must not be
+ * imported into the bundle just to decide whether a menu item shows. Both are
+ * asserted by `check-compress`, so they cannot drift apart unnoticed.
+ */
+export declare function looksExtractable(name: string): boolean;
+/**
+ * A directory as the drop hint should name it: relative to the workspace root.
+ *
+ * The hint used to print only the last path segment, so `/home/me/proj/src` and
+ * `/home/me/other/src` looked identical — and the whole complaint here is that a
+ * drop into a SUBDIRECTORY must be visibly distinguished from one into the root.
+ * The root itself keeps its own name; anything outside it falls back to the full
+ * path rather than inventing a `..` chain.
+ */
+export declare function relativeToRoot(root: string, path: string): string;
+/**
  * Where a copy/cut/move of `sourcePath` into `intoDir` lands.
  *
  * `fs-ops`' commands copy/move the entry KEEPING its basename, so the new path

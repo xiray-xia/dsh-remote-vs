@@ -9,6 +9,15 @@ import type { OpenMode, SFTPWrapper, Stats } from 'ssh2'
 import type { RemotePool } from './pool.ts'
 import type { RemoteFileEntry, RemoteRead, RemoteWriteConflict, RemoteWriteResult } from './protocol.ts'
 import { DeadlineError } from './timeouts.ts'
+import {
+  TransferCancelled,
+  copyRemoteFile,
+  orderTransferDirs,
+  planTransfer,
+  walkTransferEntry,
+  type TransferItem,
+  type TransferProgress,
+} from './transfer.ts'
 
 /** Single-read cap (matches the fs-ssh 8 MiB window). */
 export const READ_CAP = 8 * 1024 * 1024
@@ -25,6 +34,37 @@ export const LIST_ENTRY_CAP = 20000
 
 /** Largest single upload accepted (matches the client-side planner cap). */
 export const UPLOAD_MAX_BYTES = 2 * 1024 * 1024 * 1024
+
+/**
+ * Ceiling on entries one cross-host transfer may walk.
+ *
+ * A folder copy expands a selection into every file under it, and a runaway tree
+ * (a symlinked loop the walk refused, a spool with millions of files) would
+ * otherwise hold two SFTP sessions and grow the work list without bound.
+ */
+export const TRANSFER_MAX_ENTRIES = 100_000
+
+/** What one finished cross-host transfer did. */
+export interface TransferResult {
+  /** Files copied in full. */
+  files: number
+  /** Destination directories created (or confirmed). */
+  dirs: number
+  /** Bytes copied. */
+  bytes: number
+  /** Total bytes the walk found, so a progress bar has a denominator. */
+  bytesPlanned: number
+  /** Total files the walk found. */
+  filesPlanned: number
+  /** Per-path failures and refusals, already formatted for the summary. */
+  failed: string[]
+  /** Files left alone because the name was taken and overwrite was not granted. */
+  skipped: number
+  /** The paths those skipped files would have written (for the overwrite prompt). */
+  skippedPaths: string[]
+  /** Path currently/last on the wire. */
+  current?: string
+}
 
 /**
  * The remote file changed after the bytes the caller saved against were read.
@@ -647,6 +687,179 @@ export class RemoteFiles {
         for (const channel of channels) await closeQuietly(channel.sftp, channel.handle)
       }
     })
+  }
+
+  /**
+   * Copy one entry (file or directory tree) between TWO hosts.
+   *
+   * The bytes go remote→remote through this process: the source is read and the
+   * destination written in bounded chunks (see `copyRemoteFile`), so the file
+   * never has to fit in memory and the Host never writes it to its own disk.
+   *
+   * Both sides hold their own SFTP session for the whole copy. They are
+   * acquired in a fixed order (source first, then destination) so two transfers
+   * in opposite directions cannot deadlock on each other's channel budgets.
+   *
+   * @param sourceAlias - host the selected entries live on.
+   * @param targetAlias - host that receives them.
+   * @param sources - absolute source paths.
+   * @param into - absolute destination directory on `targetAlias`.
+   * @param opts - overwrite consent, progress sink, cancel poll.
+   */
+  async transferBetween(
+    sourceAlias: string,
+    targetAlias: string,
+    sources: readonly { path: string; isDir: boolean }[],
+    into: string,
+    opts: {
+      overwrite: boolean
+      onProgress?: (progress: TransferProgress) => void
+      cancelled?: () => boolean
+    },
+  ): Promise<TransferResult> {
+    if (sourceAlias === targetAlias) {
+      // Same host: that is a plain copy inside one tree, not a transfer. Doing it
+      // over two sessions of the same connection would still work but report the
+      // wrong thing ("sent to another host" when it went nowhere).
+      throw new Error('source and target are the same host; use copy/paste instead')
+    }
+    const cancelled = opts.cancelled ?? (() => false)
+    const base = planTransfer(sources, into).plan
+    const rejected = planTransfer(sources, into).rejected
+    const result: TransferResult = {
+      files: 0,
+      dirs: 0,
+      bytes: 0,
+      bytesPlanned: 0,
+      filesPlanned: 0,
+      failed: rejected.map(entry => `${entry.path}: ${entry.reason}`),
+      skipped: 0,
+      skippedPaths: [],
+    }
+    if (base.targets.length === 0) return result
+
+    await this.pool.withTransferSftp(sourceAlias, async (sourceSftp) => {
+      await this.pool.withTransferSftp(targetAlias, async (targetSftp) => {
+        // 1. Walk every selected entry into the flat work list FIRST. Doing this
+        //    before any write means a selection that cannot be read is reported
+        //    without having created half a tree on the destination.
+        const dirs: string[] = []
+        const items: TransferItem[] = []
+        for (const [index, source] of sources.entries()) {
+          if (cancelled()) throw new TransferCancelled()
+          const targetPath = base.targets[index]
+          if (targetPath === undefined) continue
+          const walked = await walkTransferEntry(
+            sourceSftp as unknown as Parameters<typeof walkTransferEntry>[0],
+            source.path,
+            targetPath,
+            source.isDir,
+            TRANSFER_MAX_ENTRIES,
+            cancelled,
+          )
+          dirs.push(...walked.dirs)
+          items.push(...walked.items)
+        }
+        // The walk is the only place the batch's SIZE is known: a progress bar
+        // that cannot say "of what total" is a spinner with extra steps.
+        result.filesPlanned = items.length
+        result.bytesPlanned = items.reduce((sum, item) => sum + item.size, 0)
+        opts.onProgress?.({
+          files: 0,
+          filesPlanned: result.filesPlanned,
+          dirs: 0,
+          bytes: 0,
+          bytesPlanned: result.bytesPlanned,
+          current: '',
+        })
+        // 2. Create the destination tree, parents first.
+        for (const dir of orderTransferDirs(base.into, dirs)) {
+          if (cancelled()) throw new TransferCancelled()
+          try {
+            await mkdirAsync(targetSftp, dir.path)
+          } catch (error) {
+            // `mkdir` on an EXISTING directory is the normal case for a re-send;
+            // only a failure that is not "already there" is worth reporting.
+            const code = (error as { code?: number }).code
+            if (code !== SFTP_FAILURE) throw error
+            const exists = await lstatAsync(targetSftp, dir.path).then(
+              attrs => isDir(attrs.mode),
+              () => false,
+            )
+            if (!exists) throw error
+          }
+          this.remember(this.knownDirs, dirKey(targetAlias, dir.path))
+          result.dirs += 1
+        }
+        // 3. Copy the files, one at a time across the batch (each one pipelined).
+        for (const item of items) {
+          if (cancelled()) throw new TransferCancelled()
+          result.current = item.to
+          try {
+            if (!opts.overwrite) {
+              // No consent to replace: a name that already exists is reported,
+              // never silently clobbered. The caller asked once, up front.
+              const taken = await lstatAsync(targetSftp, item.to).then(
+                () => true,
+                () => false,
+              )
+              if (taken) {
+                result.skipped += 1
+                // NOT pushed onto `failed`: a name that is already there is the
+                // question the caller asks about, not a failure of this run. A
+                // skip recorded as a failure would make every "already exists"
+                // batch report a toast full of errors AND leave `ok` false, so
+                // the client could not tell "nothing was wrong, you declined the
+                // overwrite" from "four hundred files blew up".
+                result.skippedPaths.push(item.to)
+                continue
+              }
+            }
+            const partial = partialPathOf(item.to)
+            this.trackPartial(targetAlias, partial)
+            try {
+              const copied = await copyRemoteFile(
+                sourceSftp as unknown as Parameters<typeof copyRemoteFile>[0],
+                item.from,
+                targetSftp as unknown as Parameters<typeof copyRemoteFile>[2],
+                partial,
+                item.size,
+                (bytes) => {
+                  opts.onProgress?.({
+                    files: result.files,
+                    filesPlanned: result.filesPlanned,
+                    dirs: result.dirs,
+                    bytes: result.bytes + bytes,
+                    bytesPlanned: result.bytesPlanned,
+                    current: item.to,
+                  })
+                },
+                cancelled,
+              )
+              // Move into place only once the whole file arrived: a half copy
+              // must never be visible at the real name.
+              await replaceFile(targetSftp, partial, item.to)
+              this.forgetPartial(targetAlias, partial)
+              result.bytes += copied
+              result.files += 1
+            } catch (error) {
+              await this.discardPartial(targetSftp, targetAlias, partial).catch(() => undefined)
+              throw error
+            } finally {
+              this.activePartials.delete(dirKey(targetAlias, partial))
+            }
+          } catch (error) {
+            if (error instanceof TransferCancelled) throw error
+            result.failed.push(`${item.to}: ${error instanceof Error ? error.message : String(error)}`)
+          }
+        }
+      })
+    }).catch((error: unknown) => {
+      // A cancel is not a failure of the batch: the caller reports what landed.
+      if (error instanceof TransferCancelled) return
+      throw error
+    })
+    return result
   }
 
   async mkdir(alias: string, dir: string): Promise<void> {

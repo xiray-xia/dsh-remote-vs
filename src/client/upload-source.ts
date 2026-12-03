@@ -60,6 +60,19 @@ const MAX_DIRECTORIES = 5_000
  */
 const ENTRY_FILE_TIMEOUT_MS = 1_500
 
+/**
+ * The rejection an ABORTED walk throws.
+ *
+ * A cancelled walk is not a failure: the caller distinguishes the two by
+ * `signal.aborted`, but the error still has to carry the browser's own name so
+ * it never surfaces as "the browser never delivered …".
+ */
+function abortError(): Error {
+  const error = new Error('dropped-item walk aborted by the client')
+  error.name = 'AbortError'
+  return error
+}
+
 function readFile(entry: EntryLike): Promise<Blob> {
   return new Promise<Blob>((resolve, reject) => {
     const read = entry.file?.bind(entry)
@@ -91,21 +104,44 @@ function readFile(entry: EntryLike): Promise<Blob> {
   })
 }
 
-/** Read one directory to exhaustion (the API answers in batches). */
-function readAllEntries(reader: ReaderLike): Promise<EntryLike[]> {
+/**
+ * Read one directory to exhaustion (the API answers in batches).
+ *
+ * The signal is wired BOTH ways: the batch callback re-tests it (a cancel must
+ * land between batches, not only at the top of the walk) and an `abort` listener
+ * rejects straight away, because a directory the browser has stopped answering
+ * would otherwise leave the walk — and the ✕ that cancelled it — pending.
+ */
+function readAllEntries(reader: ReaderLike, signal?: AbortSignal): Promise<EntryLike[]> {
   return new Promise<EntryLike[]>((resolve, reject) => {
     const all: EntryLike[] = []
+    let settled = false
+    const settle = (run: () => void): void => {
+      if (settled) return
+      settled = true
+      signal?.removeEventListener('abort', onAbort)
+      run()
+    }
+    function onAbort(): void {
+      settle(() => reject(abortError()))
+    }
+    if (signal?.aborted === true) {
+      onAbort()
+      return
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
     const step = (): void => {
       reader.readEntries(
         (batch) => {
+          if (settled) return
           if (batch.length === 0) {
-            resolve(all)
+            settle(() => resolve(all))
             return
           }
           all.push(...batch)
           step()
         },
-        (error) => reject(error instanceof Error ? error : new Error(String(error))),
+        (error) => settle(() => reject(error instanceof Error ? error : new Error(String(error)))),
       )
     }
     step()
@@ -116,17 +152,35 @@ function readAllEntries(reader: ReaderLike): Promise<EntryLike[]> {
  * Walk one entry tree into flat relative paths.
  *
  * @param entries - top-level entries from the drop.
+ * @param signal - cancels the walk (the upload bar's ✕ during `preparing`).
  * @returns the files (with blobs) and every directory that was walked.
  */
-export async function collectDroppedFiles(entries: readonly EntryLike[]): Promise<CollectedDrop> {
+export async function collectDroppedFiles(
+  entries: readonly EntryLike[],
+  signal?: AbortSignal,
+): Promise<CollectedDrop> {
   const files: CollectedFile[] = []
   const dirs: string[] = []
   let walkedDirs = 0
+  /**
+   * Read through a FUNCTION.
+   *
+   * An inline `signal?.aborted === true` narrows the parameter to
+   * `false | undefined` for the rest of the function, so the second check (after
+   * an `await`, where the flag can genuinely have flipped) is reported as an
+   * impossible comparison and stops being written at all.
+   */
+  const cancelled = (): boolean => signal?.aborted === true
 
   const walk = async (entry: EntryLike, prefix: string): Promise<void> => {
+    // Checked per ENTRY, not only per directory: a folder of thousands of files
+    // is mostly file reads, and the reported bug is exactly "a drop with many
+    // files cannot be cancelled".
+    if (cancelled()) throw abortError()
     const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
     if (entry.isFile) {
       const blob = await readFile(entry)
+      if (cancelled()) throw abortError()
       files.push({ rel, size: typeof blob.size === 'number' ? blob.size : 0, blob })
       return
     }
@@ -136,10 +190,13 @@ export async function collectDroppedFiles(entries: readonly EntryLike[]): Promis
     dirs.push(rel)
     const readerFactory = entry.createReader
     if (readerFactory === undefined) return
-    const children = await readAllEntries(readerFactory.call(entry))
+    const children = await readAllEntries(readerFactory.call(entry), signal)
     for (const child of children) await walk(child, rel)
   }
 
-  for (const entry of entries) await walk(entry, '')
+  for (const entry of entries) {
+    if (cancelled()) throw abortError()
+    await walk(entry, '')
+  }
   return { files, dirs }
 }

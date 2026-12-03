@@ -21,6 +21,8 @@ import { RemotePool } from './pool.ts'
 import { ForwardManager } from './forward.ts'
 import { seedHelperCache } from './deploy.ts'
 import { makeRoutes } from './routes.ts'
+import { FleetService } from './workbench/fleet.ts'
+import { TaskService } from './workbench/tasks.ts'
 import {
   DEFAULT_GIT_TIMEOUT_MS,
   DEFAULT_READ_TIMEOUT_MS,
@@ -387,6 +389,26 @@ export function apply(ctx: Context, config?: ResolvedConfig): void {
     },
   })
 
+  /**
+   * Session-domain workbench services (the「Agent 看板」/「事件检查」/「后台任务」
+   * page).
+   *
+   * Both sit OUTSIDE `makeRoutes` because `FleetService` subscribes to
+   * `session/event`: `sync()` rebuilds the route table on every volatile
+   * settings edit, and a listener re-created per rebuild would either leak or
+   * lose every fold (the exact class of bug the forwards comment above
+   * describes). Constructing them once per mount keeps one fold cache and one
+   * subscription for the plugin's whole life.
+   *
+   * Neither service reads a remote host: they answer from DSH's own session,
+   * subagent, projection and job services, which is what makes the page work for
+   * a remote session at all.
+   */
+  const workbenchFleet = new FleetService(ctx)
+  const workbenchJobs = new TaskService(ctx)
+  ctx.effect(() => () => { workbenchFleet.dispose() }, 'dsh-remote-vs: workbench fleet')
+  ctx.effect(() => () => { workbenchJobs.dispose() }, 'dsh-remote-vs: workbench jobs')
+
   const { routes, upgrade, terminalSessions } = makeRoutes({
     store,
     pool,
@@ -396,6 +418,7 @@ export function apply(ctx: Context, config?: ResolvedConfig): void {
     changes,
     forwards,
     viewSettings,
+    workbench: { fleet: workbenchFleet, jobs: workbenchJobs },
   })
 
   /**

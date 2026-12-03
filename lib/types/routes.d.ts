@@ -26,6 +26,23 @@ export declare function archiveCommandWithDeadline(command: string): string;
  * `tar failed (124): no stderr`.
  */
 export declare function archiveFailureMessage(exitCode: number | null | undefined, stderr: string): Error;
+/**
+ * The message for a finished compress/extract run, or undefined on success.
+ *
+ * These runs go through `pool.exec`, which enforces the budget ITSELF: on a
+ * timeout it closes the channel and reports `timedOut: true` with a null exit
+ * code. Feeding that into {@link archiveFailureMessage} would print
+ * `tar failed (signal)` — the one reading that is both wrong and unactionable,
+ * since the user's real problem is that the operation did not finish in time
+ * (2026-12-02 review, SHOULD).
+ */
+export declare function archiveRunFailure(result: {
+    success: boolean;
+    exitCode: number | null;
+    timedOut: boolean;
+    stderr: string;
+    error?: string;
+}): string | undefined;
 export interface RemoteRoutesDeps {
     store: RemoteStore;
     pool: RemotePool;
@@ -51,6 +68,26 @@ export interface RemoteRoutesDeps {
      * costs nothing until a request actually asks.
      */
     viewSettings?: RemoteViewSettingsStore;
+    /**
+     * Session-domain workbench services (the「Agent 看板」/「事件检查」/「后台任务」
+     * page). Both are HOST-side facades: they read the agent family and the
+     * background jobs of the viewed session and never touch a remote host.
+     *
+     * Optional so a route-only probe (the gates build `makeRoutes` with the
+     * minimum they need, and a profile may disable the page) answers 502 instead
+     * of pretending the feature exists.
+     */
+    workbench?: {
+        fleet?: {
+            fleet(sessionId: string | undefined): Promise<unknown>;
+            message(sessionId: string | undefined, key: string): Promise<unknown>;
+        };
+        jobs?: {
+            list(sessionId?: string): Promise<unknown>;
+            output(sessionId: string | undefined, id: string): Promise<unknown>;
+            kill(sessionId: string | undefined, id: string): Promise<unknown>;
+        };
+    };
 }
 export declare function makeRoutes(deps: RemoteRoutesDeps): {
     routes: WebRoute[];

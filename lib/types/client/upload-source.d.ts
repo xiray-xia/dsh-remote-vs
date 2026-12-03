@@ -41,6 +41,7 @@ export interface CollectedDrop {
  * Walk one entry tree into flat relative paths.
  *
  * @param entries - top-level entries from the drop.
+ * @param signal - cancels the walk (the upload bar's ✕ during `preparing`).
  * @returns the files (with blobs) and every directory that was walked.
  */
-export declare function collectDroppedFiles(entries: readonly EntryLike[]): Promise<CollectedDrop>;
+export declare function collectDroppedFiles(entries: readonly EntryLike[], signal?: AbortSignal): Promise<CollectedDrop>;

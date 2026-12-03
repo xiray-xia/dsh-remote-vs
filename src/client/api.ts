@@ -33,6 +33,8 @@ import {
   type RemoteRead,
   type RemoteRoutingStatus,
   type RemoteTimeouts,
+  type RemoteTransferProgress,
+  type RemoteTransferResult,
   type RemoteViewSettings,
   type RemoteWorkspaceBinding,
   type RemoteWriteConflict,
@@ -562,6 +564,125 @@ export const api = {
       post<{ ok: boolean }>(REMOTE_API.files, { op: 'rm', alias, path, recursive }).then(afterRemoteWrite),
     rename: (alias: string, from: string, to: string) =>
       post<{ ok: boolean }>(REMOTE_API.files, { op: 'rename', alias, from, to }).then(afterRemoteWrite),
+  },
+  /**
+   * Compress a selection into one `.tar.gz`, on the remote host.
+   *
+   * The archive lands beside the selection and never replaces an existing file:
+   * the host picks a free name (`x (1).tar.gz`) and answers with it, so the
+   * caller never has to guess where the result went.
+   */
+  compress: (alias: string, paths: string[] | string) => {
+    const body = typeof paths === 'string' ? { path: paths } : { paths }
+    return post<{ ok: true; archive: string }>(REMOTE_API.archive, { op: 'compress', alias, ...body })
+      .then(afterRemoteWrite)
+  },
+  /**
+   * Extract one `.tar.gz` into a directory beside it.
+   *
+   * `into` is optional: the host derives `<name>` from the archive (see
+   * `extractDirOf`), which keeps a foreign archive from scattering its members
+   * over the current directory.
+   */
+  extract: (alias: string, path: string, into?: string) =>
+    post<{ ok: true; into: string }>(
+      REMOTE_API.archive,
+      { op: 'extract', alias, path, ...(into === undefined ? {} : { into }) },
+    ).then(afterRemoteWrite),
+  /**
+   * Where `extract` WOULD put this archive, without extracting it.
+   *
+   * The confirmation prompt has to name the real destination, and the client
+   * cannot derive that itself without a second copy of the host's rules — which
+   * drifts on edge names and asks about one directory while extracting into
+   * another (2026-12-02 review, SHOULD).
+   */
+  extractTarget: (alias: string, path: string) =>
+    post<{ ok: true; into: string }>(REMOTE_API.archive, { op: 'extractTarget', alias, path })
+      .then(result => result.into),
+  /**
+   * Copy a selection from the host being shown to a directory on ANOTHER host.
+   *
+   * The copy runs host-side, remote→remote: the files go straight from one SFTP
+   * session to the other, so nothing transits this browser tab and no local disk
+   * is involved. The reply names what landed, so a partial batch is reported as
+   * a partial batch rather than as success.
+   *
+   * The route answers with an SSE stream (a cross-host copy of a real tree is a
+   * minutes-long operation): `onProgress` receives the live file, byte count and
+   * measured rate, and the promise settles on the final frame. Aborting
+   * `signal` marks the copy cancelled host-side at its next chunk boundary.
+   */
+  transfer: (
+    payload: {
+      sourceAlias: string
+      targetAlias: string
+      into: string
+      sources: Array<{ path: string; isDir: boolean }>
+      overwrite?: boolean
+    },
+    handlers: {
+      onProgress?: (progress: RemoteTransferProgress) => void
+      signal?: AbortSignal
+    } = {},
+  ): Promise<RemoteTransferResult> => {
+    const run = async (): Promise<RemoteTransferResult> => {
+      const response = await requestGate.runForeground(() => fetch(REMOTE_API.transfer, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+        ...(handlers.signal === undefined ? {} : { signal: handlers.signal }),
+      }))
+      if (!response.ok || response.body === null) {
+        let message = `request failed: HTTP ${response.status}`
+        try {
+          const data = await response.json() as { error?: unknown }
+          if (typeof data.error === 'string') message = data.error
+        } catch {
+          // Keep the status-based message.
+        }
+        throw new RemoteApiError(response.status, message)
+      }
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
+      let final: RemoteTransferResult | undefined
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const { frames, rest } = takeSseFrames(buffer)
+        buffer = rest
+        for (const frame of frames) {
+          const parsed = parseSseFrame(frame)
+          if (parsed === null || typeof parsed !== 'object') continue
+          const event = parsed as { t?: unknown }
+          if (event.t === 'progress') handlers.onProgress?.(parsed as RemoteTransferProgress)
+          else if (event.t === 'done') {
+            const { t: _t, ...rest } = parsed as { t: string } & RemoteTransferResult
+            final = rest
+          } else if (event.t === 'cancelled') {
+            // The host stopped the copy because the batch was cancelled: report
+            // it as an abort, not as a transport failure (a 500 here would make
+            // "I pressed ✕" look like "the plugin broke").
+            const abort = new Error('transfer cancelled')
+            abort.name = 'AbortError'
+            throw abort
+          } else if (event.t === 'error') {
+            const message = (parsed as { error?: unknown }).error
+            throw new RemoteApiError(500, typeof message === 'string' ? message : 'transfer failed')
+          }
+        }
+      }
+      if (final === undefined) throw new RemoteApiError(502, 'transfer stream ended without a result')
+      return final
+    }
+    return run().then((result) => {
+      // Files landed on the target host, which the explorer may be looking at (a
+      // second transfer into the same tree) — same invalidation as any other write.
+      if (result.files > 0) noteRemoteWrite()
+      return result
+    })
   },
   // -- exec
   /**

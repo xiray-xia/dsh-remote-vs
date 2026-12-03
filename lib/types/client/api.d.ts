@@ -1,7 +1,7 @@
 /**
  * Typed fetch wrapper over the /api/dsh-remote JSON API (full P0 surface).
  */
-import { type GitBranch, type GitCommit, type GitShow, type GitStatus, type HelperAvailability, type ImportReport, type RemoteChangesDiff, type RemoteChangesSummary, type RemoteConnectionStatus, type RemoteDeployState, type RemoteExecResult, type RemoteFileEntry, type RemoteForwardRequest, type RemoteForwardState, type RemoteHostProxySetting, type RemoteHostSummary, type RemoteListenPortsResult, type RemoteProcessKillResult, type RemoteProcessesResult, type RemotePluginMeta, type RemotePoolStatsResult, type RemoteProbe, type RemoteProxySettingsPatch, type RemoteProxySettingsView, type RemoteRead, type RemoteRoutingStatus, type RemoteTimeouts, type RemoteViewSettings, type RemoteWorkspaceBinding, type RemoteWriteConflict, type RemoteWriteResult } from '../protocol.ts';
+import { type GitBranch, type GitCommit, type GitShow, type GitStatus, type HelperAvailability, type ImportReport, type RemoteChangesDiff, type RemoteChangesSummary, type RemoteConnectionStatus, type RemoteDeployState, type RemoteExecResult, type RemoteFileEntry, type RemoteForwardRequest, type RemoteForwardState, type RemoteHostProxySetting, type RemoteHostSummary, type RemoteListenPortsResult, type RemoteProcessKillResult, type RemoteProcessesResult, type RemotePluginMeta, type RemotePoolStatsResult, type RemoteProbe, type RemoteProxySettingsPatch, type RemoteProxySettingsView, type RemoteRead, type RemoteRoutingStatus, type RemoteTimeouts, type RemoteTransferProgress, type RemoteTransferResult, type RemoteViewSettings, type RemoteWorkspaceBinding, type RemoteWriteConflict, type RemoteWriteResult } from '../protocol.ts';
 export declare class RemoteApiError extends Error {
     readonly status: number;
     /**
@@ -219,6 +219,63 @@ export declare const api: {
             ok: boolean;
         }>;
     };
+    /**
+     * Compress a selection into one `.tar.gz`, on the remote host.
+     *
+     * The archive lands beside the selection and never replaces an existing file:
+     * the host picks a free name (`x (1).tar.gz`) and answers with it, so the
+     * caller never has to guess where the result went.
+     */
+    compress: (alias: string, paths: string[] | string) => Promise<{
+        ok: true;
+        archive: string;
+    }>;
+    /**
+     * Extract one `.tar.gz` into a directory beside it.
+     *
+     * `into` is optional: the host derives `<name>` from the archive (see
+     * `extractDirOf`), which keeps a foreign archive from scattering its members
+     * over the current directory.
+     */
+    extract: (alias: string, path: string, into?: string) => Promise<{
+        ok: true;
+        into: string;
+    }>;
+    /**
+     * Where `extract` WOULD put this archive, without extracting it.
+     *
+     * The confirmation prompt has to name the real destination, and the client
+     * cannot derive that itself without a second copy of the host's rules — which
+     * drifts on edge names and asks about one directory while extracting into
+     * another (2026-12-02 review, SHOULD).
+     */
+    extractTarget: (alias: string, path: string) => Promise<string>;
+    /**
+     * Copy a selection from the host being shown to a directory on ANOTHER host.
+     *
+     * The copy runs host-side, remote→remote: the files go straight from one SFTP
+     * session to the other, so nothing transits this browser tab and no local disk
+     * is involved. The reply names what landed, so a partial batch is reported as
+     * a partial batch rather than as success.
+     *
+     * The route answers with an SSE stream (a cross-host copy of a real tree is a
+     * minutes-long operation): `onProgress` receives the live file, byte count and
+     * measured rate, and the promise settles on the final frame. Aborting
+     * `signal` marks the copy cancelled host-side at its next chunk boundary.
+     */
+    transfer: (payload: {
+        sourceAlias: string;
+        targetAlias: string;
+        into: string;
+        sources: Array<{
+            path: string;
+            isDir: boolean;
+        }>;
+        overwrite?: boolean;
+    }, handlers?: {
+        onProgress?: (progress: RemoteTransferProgress) => void;
+        signal?: AbortSignal;
+    }) => Promise<RemoteTransferResult>;
     /**
      * One remote command (`/exec`), foreground unless `opts.background` asks for
      * the git channel. Reads the SCM panel builds stay foreground; the
