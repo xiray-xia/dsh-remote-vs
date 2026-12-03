@@ -47,8 +47,7 @@ type TFn = (key: string) => string
  * memo the tick re-rendered the graph (40 cards plus every SVG link) and the
  * event stream (up to 200 rows) once a second for nothing — neither panel reads
  * the clock, and on a narrow, always-visible rail that is a permanently visible
- * cost. 
-ow is therefore passed ONLY to the job block.
+ * cost. The clock is therefore passed ONLY to the job block.
  */
 const MemoFleetGraph = memo(FleetGraph)
 const MemoFleetEvents = memo(FleetEvents)

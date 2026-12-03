@@ -275,7 +275,10 @@ export async function readFullMessage(
     return { ok: true, text: answer.text, truncated: answer.truncated === true }
   } catch (error) {
     if (error instanceof WorkbenchError) {
-      if (error.code === 'not-found') return { ok: false, reason: 'not-found' }
+      // `code` first, then the STATUS as a fallback: a proxy or an older host can
+      // answer a bare 404/503 without the stable code, and reporting that as
+      // "the read failed" would blame the host for a row that merely aged out.
+      if (error.code === 'not-found' || error.status === 404) return { ok: false, reason: 'not-found' }
       if (error.code === 'unavailable' || error.status === 503) return { ok: false, reason: 'unavailable' }
     }
     return { ok: false, reason: 'failed' }

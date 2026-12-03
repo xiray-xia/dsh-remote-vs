@@ -747,7 +747,14 @@ export function PulseDelegationDetail(props: PulseDelegationDetailProps): ReactE
   const from = props.agentOf(delegation.from)
   const to = props.agentOf(delegation.to)
   return (
-    <div className="lc-comms-detail lc-pulse-delegation-detail" style={channelStyle(from.hue, to.hue)}>
+    <div
+      className="lc-comms-detail lc-pulse-delegation-detail"
+      // The row that opened this panel points at it with `aria-controls`; without
+      // the matching id a screen reader following that reference finds nothing
+      // (the message detail already carries one).
+      id={detailIdOf(delegation.key)}
+      style={channelStyle(from.hue, to.hue)}
+    >
       <div className="lc-comms-detail-meta">
         <span className="lc-agents-badge">{text(t, 'fleet.pulse.delegation', DELEGATION_LABEL)}</span>
         <span className="lc-comms-detail-time">{fmtDateTime(delegation.time)}</span>
