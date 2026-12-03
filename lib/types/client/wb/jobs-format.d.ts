@@ -5,10 +5,9 @@
  * user-visible string goes through the dictionary, and every status/threshold
  * decision lives here in one place.
  *
- * Ported from the same author's MIT task-manager view (the `dsh`
- * local-sidebar plugin),
- * with two changes: the labels come from `t()` instead of hardcoded Chinese
- * (this plugin is bilingual), and the dot-tone class is a boolean-free union so
+ * Ported from the same author's MIT task-manager view, with two changes: the
+ * labels come from `t()` instead of hardcoded Chinese (this plugin is
+ * bilingual), and the dot-tone class is a boolean-free union so
  * the stylesheet has one place to hang colours on.
  */
 import type { JobInfo } from '../../protocol.ts';

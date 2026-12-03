@@ -2384,8 +2384,8 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
     //
     // Nothing here touches a remote host. The agent family of a session and the
     // background jobs it owns are HOST-side DSH facts, which is why this page
-    // can show them for a remote session at all — the local sidebar refuses a
-    // remote session outright, so it could never render this.
+    // can show them for a remote session at all: it binds no workspace and
+    // never opens SSH.
     //
     // Every method is fenced by `isLoopbackRequest` like the rest of this route
     // family, and the session id is only ever used to scope a READ (a job kill

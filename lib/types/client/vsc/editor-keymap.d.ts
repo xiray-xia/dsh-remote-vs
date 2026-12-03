@@ -9,7 +9,7 @@
  * default (move focus) stays available for accessibility. Indentation is the
  * opt-in `indentWithTab` binding, and this plugin never added it, so Tab fell
  * through to the browser: the caret left the editor instead of indenting. The
- * local sidebar editor binds it, which is why the same key worked there.
+ * reference editor binds it, which is why the same key worked there.
  *
  * The binding list used to live inline inside the CodeMirror mount effect, which
  * meant the only way to test it was to render the whole component. It lives here

@@ -3,9 +3,9 @@
  * a VS Code-style activity rail plus one column that shows the active view.
  *
  * The DOCKED editor is the default seat (`editorSurface === 'sidebar'`) and it
- * is a FULL-COLUMN rail page — one view at a time, like the local sidebar
- * plugin: opening a file switches the column to the editor, and closing its last
- * file switches back to the directory. The conversation-view tab next to 轨迹 is
+ * is a FULL-COLUMN rail page — one view at a time: opening a file switches the
+ * column to the editor, and closing its last file switches back to the
+ * directory. The conversation-view tab next to 轨迹 is
  * the OPTIONAL full-width seat the editor's own button switches to.
  */
 import type { Context } from '@deepseek-ai/cordis'
@@ -619,8 +619,8 @@ function Shell(props: { ctx: Context; visible: boolean }): ReactNode {
         {railButton('scm', t('tab.git'), <IconBranch size={17} />, store.buckets.total)}
         {railButton('history', t('tab.history'), <IconHistory size={17} />)}
         <div className="rvs-rail-sep" />
-        {/* Always present, like the local sidebar: with no file open it is the
-            empty state, and a click from anywhere lands on the editor again. */}
+        {/* Always present: with no file open it is the empty state, and a click
+            from anywhere lands on the editor again. */}
         {railButton('editor', store.activeTab?.rel.split('/').pop() ?? t('tab.editor'), <IconDiff size={17} />, store.tabs.length)}
         {railButton('terminal', t('tab.terminal'), <IconTerminal size={17} />)}
         {railButton('ports', t('tab.ports'), <IconPlug size={17} />)}

@@ -3,9 +3,9 @@
  * a VS Code-style activity rail plus one column that shows the active view.
  *
  * The DOCKED editor is the default seat (`editorSurface === 'sidebar'`) and it
- * is a FULL-COLUMN rail page — one view at a time, like the local sidebar
- * plugin: opening a file switches the column to the editor, and closing its last
- * file switches back to the directory. The conversation-view tab next to 轨迹 is
+ * is a FULL-COLUMN rail page — one view at a time: opening a file switches the
+ * column to the editor, and closing its last file switches back to the
+ * directory. The conversation-view tab next to 轨迹 is
  * the OPTIONAL full-width seat the editor's own button switches to.
  */
 import type { Context } from '@deepseek-ai/cordis';

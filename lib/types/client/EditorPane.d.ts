@@ -2,8 +2,8 @@
  * The editor area: one tab strip for code files, previews and diffs, an info
  * row, the body, and (in the full-width conversation-view variant) a status bar.
  *
- * The chrome follows the local sidebar plugin's editor (same tab strip, info
- * row, empty states, status bar, image preview and editor background tokens),
+ * The chrome follows the reference editor (same tab strip, info row, empty
+ * states, status bar, image preview and editor background tokens),
  * while every remote-only capability stays exactly where it was: the remote
  * read/write routes, the save-conflict banner and its on-demand difference, the
  * diff tabs, markdown/HTML previews, session change marks and the offline

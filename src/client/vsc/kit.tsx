@@ -8,10 +8,10 @@
  * Icon sourcing has two tiers. `FileIcon` / `FolderIcon` paint the plain glyphs
  * below (search hits, SCM rows, commit panes, download rows — list chrome where
  * one neutral outline reads best). `ExplorerFileIcon` / `ExplorerFolderIcon`
- * paint the COLOURED type set ported from the local sidebar plugin in
- * `./file-icons.tsx`, so the remote directory tree looks like the local
- * sidebar's tree: one sheet whose colour and mark carry the file type, and an
- * amber folder that opens.
+ * paint the COLOURED type set ported from the reference view in
+ * `./file-icons.tsx`, so the remote directory tree looks like the reference
+ * tree: one sheet whose colour and mark carry the file type, and an amber
+ * folder that opens.
  *
  * Every tier still prefers the host service when one is published (the
  * better-sidebar contract's `fileIcon` / `folderIcon`: host classifier plus any
@@ -351,7 +351,7 @@ export function FolderIcon(props: { path: string; open: boolean; size?: number; 
 
 // --------------------------------------------------- directory-tree icons
 //
-// The tree is the one surface that has to match the local sidebar, so it uses
+// The tree is the one surface that has to match the reference view, so it uses
 // the coloured type set (see `./file-icons.tsx`) instead of the plain glyphs
 // above. Host service still wins, so a user-registered icon theme keeps working.
 

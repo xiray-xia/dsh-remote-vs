@@ -3523,8 +3523,8 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
                 kind={row.createKind}
                 onCommit={(value) => { void doCreate(value) }}
                 onCancel={() => setCreating(undefined)}
-                // 16 px to match the tree rows and the local sidebar's tree, and
-                // a nameless sheet for the file: the row has no path yet, so
+                // 16 px to match the tree rows and the reference tree, and a
+                // nameless sheet for the file: the row has no path yet, so
                 // claiming a type (the old hard-coded `name.ts`) would paint
                 // every "new file" row TS-blue.
                 fileIcon={<ExplorerFileIcon path="untitled" size={16} />}

@@ -303,7 +303,7 @@ export class TaskService {
     } else {
       // NO session means NO job list, on purpose.
       //
-      // The original (local-sidebar) form unioned every live session here,
+      // The original form unioned every live session here,
       // because that task panel was a cross-session manager. This page is
       // session-domain: its fleet half answers EMPTY without a session, so a
       // union here would be the one way to enumerate another conversation's

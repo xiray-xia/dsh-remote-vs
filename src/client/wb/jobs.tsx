@@ -2,9 +2,8 @@
  * 「后台任务」block of the workbench page: the background jobs DSH owns
  * (`ctx.jobs`), aggregated by the host half.
  *
- * Ported from the same author's MIT task-manager view (the `dsh` local-sidebar
- * plugin), minus
- * its rail-tab chrome: here it is one block of a three-block page, so the
+ * Ported from the same author's MIT task-manager view, minus its rail-tab
+ * chrome: here it is one block of a three-block page, so the
  * tab-switching and the「编队/后台任务」tab strip are gone and the block renders
  * inline under the two agent panels.
  *

@@ -1,6 +1,6 @@
 /**
  * Coloured file-type / folder icons for the remote DIRECTORY TREE
- * (`RemoteExplorer`), so a remote folder looks like the local sidebar's folder.
+ * (`RemoteExplorer`), so a remote folder looks like the reference tree's folder.
  *
  * Scope: the tree only. Search hits, SCM rows, commit panes and download rows
  * keep the neutral outline glyphs from `kit.tsx` — this set is deliberately not
@@ -8,9 +8,9 @@
  *
  * Provenance
  * ----------
- * These are a straight port of the icon set the local sidebar plugin draws
- * (`FileTypeIcon` and its amber folder icon): one paper sheet whose colour and
- * bottom-right mark carry the type — TS blue + `<>`, JS yellow + `<>`, Python
+ * These are a straight port of the reference icon set (`FileTypeIcon` and its
+ * amber folder icon): one paper sheet whose colour and bottom-right mark carry
+ * the type — TS blue + `<>`, JS yellow + `<>`, Python
  * blue with a yellow mark, Markdown blue + lines, images purple + a mountain,
  * archives yellow + a zip, `.gitignore` orange + a commit graph.
  *

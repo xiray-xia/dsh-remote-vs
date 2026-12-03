@@ -4,10 +4,9 @@
  * subagents and the shared Agent Teams task board — folded into the shape the
  * panels render.
  *
- * Ported from this author's MIT formation view (the `dsh` local-sidebar
- * plugin), minus its
- * price book: this plugin shows no money figure (the large-currency concern the
- * sidebar solved with a models.dev catalogue is deliberately out of scope here),
+ * Ported from this author's MIT formation view, minus its price book: this
+ * plugin shows no money figure (the large-currency concern the reference view
+ * solved with a models.dev catalogue is deliberately out of scope here),
  * so `cost`/`currency` stay unset on every row and the panels render no figure.
  *
  * DATA SOURCES (dsh 0.2.3-alpha.3, verified against the shipped sources):
