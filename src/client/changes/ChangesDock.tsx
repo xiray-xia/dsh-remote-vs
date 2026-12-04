@@ -32,6 +32,7 @@ import {
   openChangeDiff,
   openRemoteFileInBinding,
   refreshAll,
+  reloadOpenedTab,
   remoteOpenBindings,
   revertFileChanges,
   sessionRepoSubdir,
@@ -627,6 +628,26 @@ export function ChangesDock(props: ChangesDockProps): React.ReactNode {
     // The tab id is deterministic (store.openFile builds it the same way), so
     // the marks can be attached without waiting for the file read to settle.
     const tabId = `file:${binding.alias}:${file.path}`
+    /**
+     * 这个文件**之前就开着**时，先把缓冲区重读一次再画标记（用户报障）。
+     *
+     * 行号来自 Host 按**远端当前内容**算出的比较，而已经开着的标签页里还是它当初
+     * 打开时那份文本 —— agent 在编辑器开着期间又改了文件，屏幕上就会拿新行号去画
+     * 旧文本：标记整体错位，而且看起来毫无异常（编辑器自己的 `changeStale` 只由
+     * 本地输入触发）。`openFile` 对已存在的标签页只聚焦、不重读（第二次搜索命中
+     * 同一文件必须是这个语义），所以补这一次重读是面板的责任。
+     *
+     * 顺序是承重的：**重读在前、标记在后**。反过来会短暂地把新行号画在旧缓冲区上。
+     * 未保存的编辑不能盖（`reloadOpenedTab` 拒绝并回 `blocked`）：那种情况下画标记
+     * 只会指向一份用户没在看的文本，所以宁可不画，并把原因说出来。
+     */
+    const reloaded = await reloadOpenedTab(tabId)
+    if (!alive.current) return
+    if (reloaded === 'blocked') {
+      applyChangeSet(tabId, null)
+      setDiffNotice({ path: file.path, notice: 'dirty' })
+      return
+    }
     applyChangeSet(tabId, set)
     // Remember WHERE these marks came from, once: the revert coordinates are
     // read back from here (`publishableUndoOrigin`) instead of from the last

@@ -23,8 +23,12 @@ import { type ChangeSet } from './model.ts';
  * 一份 diff 的可见结论。
  *
  * 顺序即判定优先级（见 {@link noticeOfDiff}）：读不到 → 二进制 → 过大/截断 → 空比较。
+ *
+ * `dirty` 不由 {@link noticeOfDiff} 产生：它说的不是"这份 diff 是什么"，而是"这批标记
+ * **没画**，因为那个标签页里有未保存的编辑、不能拿远端内容盖掉"。放进同一个联合类型是
+ * 因为面板上它走的是同一个位置、同一句话的呈现路径（`setDiffNotice`）。
  */
-export type DiffNotice = 'truncated' | 'oversized' | 'binary' | 'missing' | 'empty';
+export type DiffNotice = 'truncated' | 'oversized' | 'binary' | 'missing' | 'empty' | 'dirty';
 /** 一份结论对应的字典键。 */
 export declare function diffNoticeKey(notice: DiffNotice): string;
 /** 面板拿到的这份 diff 属于哪种结论；`undefined` = 正常文本差异。 */

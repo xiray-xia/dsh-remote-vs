@@ -2783,6 +2783,35 @@ export function openFile(fullPath: string, options: { line?: number } = {}): voi
 }
 
 /**
+ * 会话改动面板点行时，把「已经开着」的标签页按远端当前内容重读一次。
+ *
+ * 为什么必须重读：`openFile` 对已存在的标签页只**聚焦 + 改跳转行**（第二次搜索命中
+ * 同一文件就是这个语义，不能变成重新加载）。但改动标记的行号是 Host 拿**远端当前
+ * 内容**算出来的，而缓冲区还是这个标签页当初打开时的那份 —— 文件在编辑器里开着的
+ * 期间 agent 又改了它，屏幕上就会拿新行号去画旧文本：标记整体错位，而编辑器自己
+ * 不知道（`changeStale` 只由本地输入触发）。
+ *
+ * ORDER IS LOAD-BEARING：调用方必须**先重读、再画标记**（见 `ChangesDock.attachMarks`），
+ * 反过来会短暂地把新行号画在旧缓冲区上。
+ *
+ * 三条护栏：
+ * - 未保存编辑**拒绝重读**：那是用远端内容盖掉用户正在写的东西，与撤销路径同一套规矩；
+ * - 首次读取还没落地（`loading`）时不叠第二次读：那次读本来就是当前内容；
+ * - 字节预览（图片 / PDF / Office）没有文本缓冲区，重读等价于递增 revision 让预览刷新。
+ *
+ * @returns `reloaded` = 已按远端内容重读；`unchanged` = 无需重读（首次读取仍在飞）；
+ *   `blocked` = 有未保存改动，拒绝重读（调用方不得再画标记）。
+ */
+export async function reloadOpenedTab(id: string): Promise<'reloaded' | 'unchanged' | 'blocked'> {
+  const tab = state.tabs.find(item => item.id === id)
+  if (tab === undefined || tab.kind !== 'file') return 'unchanged'
+  if (tab.loading) return 'unchanged'
+  if (tab.dirty === true) return 'blocked'
+  await reloadTab(id)
+  return 'reloaded'
+}
+
+/**
  * Binding table for the click interceptor (`remote-file-open.ts`).
  *
  * A plain snapshot read, not a hook: the interceptor runs inside a service

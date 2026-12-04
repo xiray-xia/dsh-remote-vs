@@ -114,6 +114,10 @@ export const DYNAMIC_KEYS = [
   'changes.diffBinary',
   'changes.diffMissing',
   'changes.diffEmpty',
+  // Not produced by `noticeOfDiff`: the panel decides it (an already-open tab with
+  // unsaved edits must not be reloaded to paint marks), but it is shown through
+  // the same `setDiffNotice` path, so the scanner still sees no literal t() call.
+  'changes.diffDirty',
   // Chosen through `turnOutcomeOf` in `changes/turn-view.ts`: the panel resolves
   // "why this turn row painted nothing / fell back" from a notice value, so the
   // scanner sees no literal t() call for these.
@@ -944,6 +948,7 @@ const zh: Record<string, string> = {
   'changes.diffBinary': '二进制文件没有可显示的文本差异，编辑器里不会画改动标记。',
   'changes.diffMissing': '远端读不到这个文件的内容（可能已被删除或无法读取），没有可显示的改动。',
   'changes.diffEmpty': '这个文件现在没有可显示的差异（改动可能已经被撤销）。',
+  'changes.diffDirty': '这个文件有未保存的改动，没有重新载入，也没有画改动标记（重读会盖掉你正在写的内容）；保存或放弃后点该行即可重算。',
   // -- 面板直达差异（账本基线的只读并排 diff）
   'changes.menuViewDiff': '查看差异（只读）',
   'changes.diffNotPossible': '二进制或过大，没有可显示的差异',
@@ -2064,6 +2069,7 @@ const en: Record<string, string> = {
   'changes.diffBinary': 'This is a binary file: there is no text diff, so no change marks are drawn.',
   'changes.diffMissing': 'The file could not be read on the remote side (deleted or unreadable), so there is no change to show.',
   'changes.diffEmpty': 'This file has no diff to show right now (the change may have been reverted).',
+  'changes.diffDirty': 'This file has unsaved edits, so it was not reloaded and no change marks were painted (a reload would overwrite what you are typing). Save or discard them, then click the row again.',
   // -- straight to a diff from the panel (read-only, ledger baseline)
   'changes.menuViewDiff': 'View diff (read-only)',
   'changes.diffNotPossible': 'Binary or too large: there is no diff to show',

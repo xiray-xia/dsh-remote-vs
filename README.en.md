@@ -445,6 +445,11 @@ with zero change events).
 - **Clicking a file** opens it in the remote editor with change marks: added lines get a **green line
   background**, deleted characters are drawn as an **inline struck-through chip** (a deleted character does
   not exist in the new file, so it can only be an inserted widget), and the left gutter carries a change bar.
+  When that file is **already open**, clicking the row **re-reads it** from the remote before painting: the
+  line numbers come from the host's comparison against the CURRENT content, while the buffer still holds the
+  bytes from when it was opened, so an agent edit made in between would shift every mark. A tab with
+  **unsaved edits** is neither re-read nor marked (a re-read would overwrite what you are typing) and the
+  panel says so.
 - **Jumping between change points**: the floating `n/N ↑↓` control at the editor's top-right
   (`Alt+Shift+Cmd/Ctrl+↓/↑`) cycles through them; typing in the editor invalidates the marks and says
   "position may be out of date". **The panel's 3-second rescan invalidates open tabs too** (the session or
@@ -551,7 +556,9 @@ with zero change events).
 - When a file is back at its session baseline, opening the row says "no diff to show right now" instead of
   claiming the remote cannot read it.
 - "Positions stale" is only a **notice**, never an automatic re-read: that happens when you click the row (or
-  after a successful save).
+  after a successful save). If that file is already open AND clean, the recompute also re-reads the editor
+  buffer (the marks must describe the same bytes the buffer holds); with unsaved edits the re-read is refused,
+  no marks are painted, and the panel explains why.
 
 ## P2 transparent remote execution (Windows native)
 
