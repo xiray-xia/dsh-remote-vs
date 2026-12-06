@@ -12,7 +12,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import type {} from '@deepseek-ai/dsh-agent'
-import type {} from '@deepseek-ai/dsh-sandbox'
+import type { ConfinedArgv, SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import type {} from '@deepseek-ai/dsh-workspace'
@@ -23,6 +23,7 @@ import { pushHostNotice } from '../notices.ts'
 import { aliasRoot } from '../paths.ts'
 import type { RemoteHostEntry, RemoteWorkspaceBinding } from '../protocol.ts'
 import { RpcConnection } from './helper-rpc.ts'
+import { confinedArgvSchema } from './remote-sandbox.ts'
 import { SshProcRuntime } from './ssh-proc.ts'
 import { spillDirSweepCommand, spillSweepCommand } from './spill-retention.ts'
 import { legacyWorkspaceTitle, workspaceTitle } from '../workspace-title.ts'
@@ -386,6 +387,60 @@ export class RemoteWorlds {
       // Logging must never break a write.
     }
     return { ...policy, workspaceRoot: base }
+  }
+
+  /**
+   * Wrap one command for a binding's host under the call's resolved policy.
+   *
+   * The helper owns everything target-side: it canonicalizes `workspaceRoot`
+   * through the remote filesystem and asks its own sandbox provider for the
+   * enforcing argv, exactly as official `dsh-sandbox-ssh` does. This method
+   * therefore only has to spell the policy in REMOTE paths (`rewritePolicy`,
+   * the same conversion the fs router already relies on) and validate the
+   * reply. It fails closed by construction: a host that cannot confine — no
+   * runner, an unusable policy, a workspace root that is not absolute — makes
+   * the helper throw, and the caller never spawns the unwrapped command.
+   *
+   * @param route - the remote world the command belongs to.
+   * @param argv - the exact program and arguments to confine.
+   * @param policy - the call's policy, with Host-side path spelling.
+   * @param signal - cancellation of confinement preparation.
+   * @returns the argv to spawn in place of the unwrapped one, plus its
+   *   classification facts.
+   */
+  async confine(
+    route: Extract<WorldRoute, { kind: 'remote' }>,
+    argv: readonly string[],
+    policy: SandboxExecutionPolicy,
+    signal?: AbortSignal,
+  ): Promise<ConfinedArgv> {
+    if (policy.mode === 'danger-full-access') {
+      // The helper rejects this too; refusing here keeps the contract explicit
+      // instead of spending a round trip on a request that cannot be answered.
+      throw new Error(`cannot confine an argv under ${policy.mode}; run it unconfined instead`)
+    }
+    const rewritten = this.rewritePolicy(policy, route) ?? policy
+    const workspaceRoot = rewritten.workspaceRoot
+    if (typeof workspaceRoot !== 'string' || !workspaceRoot.startsWith('/')) {
+      throw new Error(
+        `remote confinement on ${route.alias} needs an absolute POSIX workspace root, got: ${String(workspaceRoot)}`,
+      )
+    }
+    // The helper's schema is strict and path-typed: send exactly the fields it
+    // names, with the policy's own optional entries only when present.
+    const params = {
+      argv: [...argv],
+      policy: {
+        mode: rewritten.mode,
+        workspaceRoot,
+        ...rewritten.additionalWritableRoots === undefined
+          ? {}
+          : { additionalWritableRoots: [...rewritten.additionalWritableRoots] },
+        ...rewritten.sessionId === undefined ? {} : { sessionId: rewritten.sessionId },
+      },
+    }
+    const conn = await this.rpcFor(route.alias)
+    return conn.request('sandbox', params, confinedArgvSchema, signal)
   }
 
   /** Shadow-mode note (remote/tombstone decisions only; locals stay silent). */

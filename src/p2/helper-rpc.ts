@@ -124,6 +124,10 @@ const READ_ONLY_METHODS = new Set([
   'fs.readBytes',
   'fs.readRange',
   'fs.list',
+  // Pure computation on the helper: it resolves the policy and asks the
+  // sandbox provider for an argv. Nothing on the host changes, so a stalled
+  // reply may be retried like any other read.
+  'sandbox',
 ])
 
 /** The helper did not answer in time — a stall, not a refusal. */

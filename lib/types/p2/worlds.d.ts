@@ -1,5 +1,6 @@
 import { Context } from '@deepseek-ai/cordis';
 import type { FileSystem } from '@deepseek-ai/dsh-fs';
+import type { ConfinedArgv, SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox';
 import type { SessionId } from '@deepseek-ai/dsh-session';
 import type { RemoteStore } from '../store.ts';
 import type { RemotePool } from '../pool.ts';
@@ -162,6 +163,28 @@ export declare class RemoteWorlds {
     rewritePolicy<T extends {
         workspaceRoot?: string;
     }>(policy: T | undefined, route: WorldRoute): T | undefined;
+    /**
+     * Wrap one command for a binding's host under the call's resolved policy.
+     *
+     * The helper owns everything target-side: it canonicalizes `workspaceRoot`
+     * through the remote filesystem and asks its own sandbox provider for the
+     * enforcing argv, exactly as official `dsh-sandbox-ssh` does. This method
+     * therefore only has to spell the policy in REMOTE paths (`rewritePolicy`,
+     * the same conversion the fs router already relies on) and validate the
+     * reply. It fails closed by construction: a host that cannot confine — no
+     * runner, an unusable policy, a workspace root that is not absolute — makes
+     * the helper throw, and the caller never spawns the unwrapped command.
+     *
+     * @param route - the remote world the command belongs to.
+     * @param argv - the exact program and arguments to confine.
+     * @param policy - the call's policy, with Host-side path spelling.
+     * @param signal - cancellation of confinement preparation.
+     * @returns the argv to spawn in place of the unwrapped one, plus its
+     *   classification facts.
+     */
+    confine(route: Extract<WorldRoute, {
+        kind: 'remote';
+    }>, argv: readonly string[], policy: SandboxExecutionPolicy, signal?: AbortSignal): Promise<ConfinedArgv>;
     /** Shadow-mode note (remote/tombstone decisions only; locals stay silent). */
     note(route: WorldRoute, what: string): void;
     /** Ensure alias dirs + native registry entries for every binding. */

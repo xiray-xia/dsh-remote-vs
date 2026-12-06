@@ -113,7 +113,7 @@
             config:
               - id: remote-bash-shell
                 name: dsh-remote-vs/p2-shell-bash
-                inject: [subprocess, remoteWorlds]
+                inject: [subprocess, remoteWorlds, sandboxPolicy]
                 config:
                   timeoutMs: 60000
               - id: tool-bash
