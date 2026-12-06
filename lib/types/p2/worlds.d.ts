@@ -95,6 +95,22 @@ export declare class RemoteWorlds {
     /** Route one directory (a session cwd): local, remote, or tombstone-throw. */
     routeDir(dir: string | undefined): WorldRoute;
     /**
+     * Route one call and apply the live kill switch, exactly as the routers'
+     * `effective()` does.
+     *
+     * A consumer that decides on the RAW route and then hands its result to a
+     * routed provider disagrees with that provider in the two degraded modes:
+     * under `off`/`shadow` the router spawns locally, so a remote-spelled
+     * wrapper would be executed on the Host. Anything that produces something
+     * the routers consume must therefore ask this question, not `routeDir`.
+     *
+     * @param dir - the directory the call belongs to (a session cwd).
+     * @param what - shadow-mode log label.
+     * @returns the world the call actually runs in.
+     * @throws {TombstonedError} a tombstoned cwd always fails closed.
+     */
+    world(dir: string | undefined, what: string): WorldRoute;
+    /**
      * Route a (path, cwd) pair. Tombstoned cwd throws first (fail-closed dead
      * sessions, regardless of path spelling); otherwise alias-contained paths
      * stay remote (alias dirs are Windows-spelled but remote-meaningful), while

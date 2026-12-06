@@ -231,6 +231,31 @@ export class RemoteWorlds {
   }
 
   /**
+   * Route one call and apply the live kill switch, exactly as the routers'
+   * `effective()` does.
+   *
+   * A consumer that decides on the RAW route and then hands its result to a
+   * routed provider disagrees with that provider in the two degraded modes:
+   * under `off`/`shadow` the router spawns locally, so a remote-spelled
+   * wrapper would be executed on the Host. Anything that produces something
+   * the routers consume must therefore ask this question, not `routeDir`.
+   *
+   * @param dir - the directory the call belongs to (a session cwd).
+   * @param what - shadow-mode log label.
+   * @returns the world the call actually runs in.
+   * @throws {TombstonedError} a tombstoned cwd always fails closed.
+   */
+  world(dir: string | undefined, what: string): WorldRoute {
+    const route = this.routeDir(dir)
+    if (this.mode === 'off') return { kind: 'local' }
+    if (this.mode === 'shadow') {
+      this.note(route, what)
+      return { kind: 'local' }
+    }
+    return route
+  }
+
+  /**
    * Route a (path, cwd) pair. Tombstoned cwd throws first (fail-closed dead
    * sessions, regardless of path spelling); otherwise alias-contained paths
    * stay remote (alias dirs are Windows-spelled but remote-meaningful), while
@@ -428,6 +453,13 @@ export class RemoteWorlds {
     }
     // The helper's schema is strict and path-typed: send exactly the fields it
     // names, with the policy's own optional entries only when present.
+    //
+    // KNOWN LIMIT: `additionalWritableRoots` pass through UNREWRITTEN. The
+    // helper rejects a non-POSIX spelling there, so a composition that ever
+    // configures one must spell it in remote paths — the same contract
+    // `dsh-fs-ssh` already imposes on the per-call policy it sends for file
+    // effects. Nothing in this deployment sets the field; rewriting it belongs
+    // with `rewritePolicy`, which both paths share.
     const params = {
       argv: [...argv],
       policy: {

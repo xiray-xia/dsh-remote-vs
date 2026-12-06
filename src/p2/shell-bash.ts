@@ -98,7 +98,10 @@ export default class RoutedBashExecutor extends LocalBashExecutor {
   }
 
   async execute(spec: ShellExecSpec): Promise<ShellExecution> {
-    const route = this.remote.routeDir(spec.workdir)
+    // The kill switch is part of the decision: under `off`/`shadow` the routed
+    // providers run the command locally, so a remote-confinement argv would be
+    // executed on the Host. `world()` answers what the command actually gets.
+    const route = this.remote.world(spec.workdir, `bash @ ${spec.workdir}`)
     if (route.kind === 'local') {
       return this.executeInWorld(spec, (argv, policy, signal) => {
         const sandbox = this.ctx.get('sandbox')
