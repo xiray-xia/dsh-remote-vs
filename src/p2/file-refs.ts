@@ -9,6 +9,14 @@
  * - Symlinked files may appear in bare results (stock prunes them via
  *   non-following Dirent; per-entry remote lstat is prohibitive). Symlinked
  *   dirs stay absent (rg does not descend without -L), matching stock.
+ * - Candidates are spelled with the REMOTE ABSOLUTE path (`/srv/app/src/a.ts`),
+ *   not stock's workspace-relative one. The stock `@` picker absolutizes a
+ *   relative candidate against the Session's directory, and in a remote world
+ *   that directory IS the local alias (`…/remote-ssh/aliases/<id>`), so a
+ *   relative candidate puts that meaningless spelling into the message, its
+ *   chip tooltip and the model's prompt. An already-absolute candidate is kept
+ *   verbatim (`resolveWorkspacePath` returns absolute paths unchanged), which
+ *   also hands the model a path valid ON THE REMOTE HOST.
  *
  * Everything else is exact: path shapes, dotfile rules, exclusion lists,
  * scoring/ranking math, caps (20 results / 50k entries), jail semantics.
@@ -157,13 +165,23 @@ export class RemoteFileSearch {
       index.filter(c => visibleForGlobalQuery(c.path, query)),
       query,
       REMOTE_FILE_SEARCH_MAX_RESULTS,
-    )
+    ).map(candidate => ({ ...candidate, path: this.absoluteOf(candidate.path) }))
   }
 
-  /** Live single-level listing (one RPC; mirrors listDirectory exactly). */
+  /**
+   * Live single-level listing (one RPC; mirrors listDirectory exactly).
+   *
+   * The directory may arrive in either spelling: workspace-relative from a
+   * typed query, or the remote absolute path when the picker drilled into a
+   * directory (a pick inserts the absolute mention, which becomes the next
+   * query). Absolute spellings are accepted only under this binding's root, so
+   * the picker can never walk outside the workspace.
+   */
   private async listDirectory(displayDirectory: string, fragment: string, signal: AbortSignal): Promise<FileReferenceCandidate[]> {
-    if (displayDirectory.split('/').some(segment => this.excluded.has(segment))) return []
-    const absolute = joinRemote(this.deps.remoteRoot, displayDirectory)
+    const relativeDirectory = this.relativeDirectory(displayDirectory)
+    if (relativeDirectory === undefined) return []
+    if (relativeDirectory.split('/').some(segment => segment !== '' && this.excluded.has(segment))) return []
+    const absolute = joinRemote(this.deps.remoteRoot, relativeDirectory)
     if (absolute === undefined) return []
     let entries: { name: string; type: string }[]
     try {
@@ -172,18 +190,50 @@ export class RemoteFileSearch {
     } catch {
       return []
     }
+    const prefix = relativeDirectory === '' ? '' : `${relativeDirectory}/`
     const candidates: FileReferenceCandidate[] = []
     for (const entry of entries) {
       if (entry.name.startsWith('.') && !fragment.startsWith('.')) continue
       if (entry.type === 'directory') {
         if (this.excluded.has(entry.name)) continue
-        candidates.push({ path: `${displayDirectory}${entry.name}`, kind: 'directory' })
+        candidates.push({ path: this.absoluteOf(`${prefix}${entry.name}`), kind: 'directory' })
       } else if (entry.type === 'file') {
-        candidates.push({ path: `${displayDirectory}${entry.name}`, kind: 'file' })
+        candidates.push({ path: this.absoluteOf(`${prefix}${entry.name}`), kind: 'file' })
       }
       // 'other' skipped (stock skips non-file non-dir Dirents).
     }
     return rankCandidates(candidates, fragment, REMOTE_FILE_SEARCH_MAX_RESULTS)
+  }
+
+  /** This binding's remote root, without a trailing slash (except `/` itself). */
+  private remoteBase(): string {
+    const root = this.deps.remoteRoot
+    return root.endsWith('/') && root !== '/' ? root.slice(0, -1) : root
+  }
+
+  /** The remote absolute spelling of one workspace-relative candidate. */
+  private absoluteOf(relative: string): string {
+    const base = this.remoteBase()
+    if (relative === '' || relative === '.') return base
+    return base === '/' ? `/${relative}` : `${base}/${relative}`
+  }
+
+  /**
+   * Normalize one directory token to a workspace-relative spelling.
+   *
+   * @param display - a workspace-relative or remote-absolute directory token.
+   * @returns the relative spelling (`''` for the root), or `undefined` when it
+   *   escapes the root, carries a drive prefix, or is not under this binding.
+   */
+  private relativeDirectory(display: string): string | undefined {
+    const trimmed = display.length > 1 ? display.replace(/\/+$/u, '') : display
+    if (trimmed === '' || trimmed === '.') return ''
+    if (!trimmed.startsWith('/')) return relativeSegments(trimmed)
+    const base = this.remoteBase()
+    if (base === '/') return relativeSegments(trimmed.replace(/^\/+/u, ''))
+    if (trimmed === base) return ''
+    if (!trimmed.startsWith(`${base}/`)) return undefined
+    return relativeSegments(trimmed.slice(base.length + 1))
   }
 
   /** Cached full listing; concurrent callers share one in-flight build. */
@@ -410,6 +460,27 @@ export class RemoteFileSearch {
       // Logging must never break completion.
     }
   }
+}
+
+/**
+ * Normalize one `/`-separated relative directory, resolving `.` and `..`.
+ *
+ * @param display - the relative directory token (no leading slash).
+ * @returns the normalized spelling (`''` for the root), or `undefined` when a
+ *   `..` segment would climb above the root — a jail escape, not a lookup.
+ */
+function relativeSegments(display: string): string | undefined {
+  const out: string[] = []
+  for (const segment of display.split('/')) {
+    if (segment === '' || segment === '.') continue
+    if (segment === '..') {
+      if (out.length === 0) return undefined
+      out.pop()
+      continue
+    }
+    out.push(segment)
+  }
+  return out.join('/')
 }
 
 /** Join a display dir under the remote root; undefined on jail escape. */
