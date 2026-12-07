@@ -1,55 +1,70 @@
 /**
- * Coloured file-type / folder icons for the remote DIRECTORY TREE
- * (`RemoteExplorer`), so a remote folder looks like the reference tree's folder.
+ * File-type / folder icons for the remote DIRECTORY TREE (`RemoteExplorer`).
  *
- * Scope: the tree only. Search hits, SCM rows, commit panes and download rows
- * keep the neutral outline glyphs from `kit.tsx` — this set is deliberately not
- * the fallback of `FileIcon` / `FolderIcon`.
+ * Scope: the tree only. Search hits, SCM rows, commit panes, download rows and
+ * the change panel keep the neutral outline glyphs from `kit.tsx` — this set is
+ * deliberately not the fallback of `FileIcon` / `FolderIcon`.
  *
- * Provenance
- * ----------
- * These are a straight port of the reference icon set (`FileTypeIcon` and its
- * amber folder icon): one paper sheet whose colour and bottom-right mark carry
- * the type — TS blue + `<>`, JS yellow + `<>`, Python
- * blue with a yellow mark, Markdown blue + lines, images purple + a mountain,
- * archives yellow + a zip, `.gitignore` orange + a commit graph.
+ * Artwork and matching rules
+ * --------------------------
+ * The set is Material Icon Theme art (MIT; license text in THIRD-PARTY-NOTICES.md),
+ * resolved by the theme's own rule model, which is what makes a remote tree look
+ * like the editor's explorer instead of like a legend of thirteen category marks:
  *
- * The copy exists on purpose: the client bundle may not import another plugin's
- * values (tsdown's purity gate rejects cross-plugin imports), and that plugin
- * publishes no `fileIcon` / `folderIcon` service that `kit.tsx` could call.
- * `kit.tsx` still prefers such a service if a host ever provides one (the
- * better-sidebar contract is where it would come from); this set is the
- * fallback that paints a real, typed tree whenever that plugin is present.
+ *   1. directory → folder-name table (`src`, `node_modules`, `docs`…), else a
+ *      generic folder; the expanded row swaps in the `-open` variant when the
+ *      theme has one;
+ *   2. file → exact basename table (`Dockerfile`, `.gitignore`, `pnpm-lock.yaml`…);
+ *   3. file → extension table, scanning EVERY dot from the right (`a.tar.gz`
+ *      resolves `gz` first, then `tar.gz`), which is how compound extensions and
+ *      `foo.d.ts` land on the right art;
+ *   4. nothing matched → the theme's neutral sheet / folder.
  *
- * One deliberate difference from the source: the image mark used
- * `fill="currentColor"`, which in a tree inherits the row's dim text colour —
- * `.rvs-node-icon` sets `color: var(--rvs-fg3)` — so the mountain would render
- * grey on the purple sheet. Here the mark group pins `color` to the type colour
- * and the artwork stays the colour the palette intends.
+ * The tables and the artwork live in the generated `file-icons-material.ts`: 148
+ * icons over 216 extensions, curated for what a remote checkout actually holds
+ * (source, but also media, fonts, packages, policies and build products), because
+ * the client bundle is one eager script loaded on every page and the full theme
+ * is ~1.0 MB of SVG. A handful of upstream rules are wrong for a remote
+ * Android/POS checkout (`.o` → 3d, `.sig` → sml, `.img` → a photo, `.ogg` →
+ * video); those overrides are applied by the generator, not patched here, so a
+ * regeneration cannot silently lose them.
+ *
+ * Rendering
+ * ---------
+ * Bodies are inlined per row rather than referenced from a shared `<use>` sprite.
+ * The tree is windowed (`computeTreeWindow`, ~40 rows), so the extra markup is
+ * bounded, and inlining avoids the two sprite hazards: a hidden pool is not
+ * allowed to be `display:none` (Chrome will not paint `<use>` targets from it),
+ * and duplicated SVG ids would otherwise land in the page once per row. The
+ * generator strips `id` / `<defs>` from every body and the gate re-checks it, so
+ * `dangerouslySetInnerHTML` is carrying static, pinned, script-free art.
+ *
+ * Colour and the skin
+ * -------------------
+ * The art carries its own palette, so the light-scheme brightness filter in
+ * `vsc.css` (`.rvs-fi`) is what keeps it legible on a white tree; the gate pins
+ * the worst-case contrast that filter exists for. `.rvs-node-icon` stays a layout
+ * wrapper, and the neutral glyphs never carry `.rvs-fi`.
  */
 import type { ReactNode } from 'react';
-/** The bottom-right mark that carries the category (drawn in the type colour). */
-type FileMark = 'code' | 'markup' | 'style' | 'data' | 'doc' | 'image' | 'archive' | 'shell' | 'config' | 'git' | 'lock' | 'box' | 'table';
-/** How one file type looks: sheet colour + category mark + optional mark colour. */
-export interface FileLook {
-    color: string;
-    mark: FileMark;
-    /** Mark colour; defaults to the sheet colour (Python = blue sheet + yellow mark). */
-    markColor?: string;
+import { type IconArt } from './file-icons-material.ts';
+/** How a row is drawn: files match on their name, folders on the directory name. */
+export interface IconLookup {
+    /** Directory row (`entry.isDir`), not a file. */
+    dir?: boolean;
+    /** Directory row is expanded; only meaningful with `dir`. */
+    open?: boolean;
 }
 /**
- * The extension / exact-name tables, exposed read-only for the gate's full-table
- * snapshot: one changed hex or mark must turn `scripts/check-file-icons.mjs`
- * red, instead of shipping a silently different palette.
+ * Resolve a path to an icon name from the curated set.
  *
- * `baseName` stays private on purpose — `kit.tsx` already exports a `baseName`
- * with different semantics (POSIX only, strips a trailing slash), and exporting
- * both invites the wrong import.
+ * Exported for the gate and for the tree: the name is the whole contract (the art
+ * table is keyed by it), so a test can pin "which icon does this path get" without
+ * going through React.
  */
-export declare const FILE_TYPE_LOOKS: Readonly<Record<string, FileLook>>;
-export declare const FILE_NAME_LOOKS: Readonly<Record<string, FileLook>>;
-/** Resolve a path's look from its name / extension. */
-export declare function lookOf(path: string): FileLook;
+export declare function iconNameOf(path: string, options?: IconLookup): string;
+/** The artwork for a path; falls back to the neutral sheet if a table drifts. */
+export declare function iconArtOf(path: string, options?: IconLookup): IconArt;
 /** Props for {@link FileTypeIcon} / {@link FolderGlyph}. */
 export interface FileIconProps {
     /** Workspace-relative path (any separator); only the basename is read. */
@@ -58,26 +73,17 @@ export interface FileIconProps {
     size?: number;
     className?: string;
 }
-/**
- * Coloured file-type icon: sheet + top-right fold + bottom-right category mark.
- *
- * At 16 px this reads better than two-letter badges and does not depend on font
- * rendering.
- */
-export declare function FileTypeIcon(props: FileIconProps): ReactNode;
-/** Every extension the file-type icon recognises (reporting / gate). */
-export declare const FILE_TYPE_EXTENSIONS: readonly string[];
-/** Props for the amber folder glyph. */
+/** Props for the folder glyph: the same shape plus the expanded state. */
 export interface FolderGlyphProps {
-    /** Expanded: the front flap drops down and reveals the inner sheet (VSCode-like). */
+    /** Directory path; the basename selects a themed folder icon when one exists. */
+    path?: string;
+    /** Expanded: the theme's "-open" art, when it has one for this folder. */
     open?: boolean;
     /** Edge length in px, default 16. */
     size?: number;
     className?: string;
 }
-/**
- * Amber folder icon. The folder colour is content colour, in the same scheme as
- * the file types — it does not follow the skin.
- */
+/** File-type icon for a tree row. */
+export declare function FileTypeIcon(props: FileIconProps): ReactNode;
+/** Folder icon for a tree row, named where the theme knows the directory. */
 export declare function FolderGlyph(props: FolderGlyphProps): ReactNode;
-export {};

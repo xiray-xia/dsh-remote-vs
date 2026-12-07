@@ -1,279 +1,142 @@
 /**
- * Coloured file-type / folder icons for the remote DIRECTORY TREE
- * (`RemoteExplorer`), so a remote folder looks like the reference tree's folder.
+ * File-type / folder icons for the remote DIRECTORY TREE (`RemoteExplorer`).
  *
- * Scope: the tree only. Search hits, SCM rows, commit panes and download rows
- * keep the neutral outline glyphs from `kit.tsx` — this set is deliberately not
- * the fallback of `FileIcon` / `FolderIcon`.
+ * Scope: the tree only. Search hits, SCM rows, commit panes, download rows and
+ * the change panel keep the neutral outline glyphs from `kit.tsx` — this set is
+ * deliberately not the fallback of `FileIcon` / `FolderIcon`.
  *
- * Provenance
- * ----------
- * These are a straight port of the reference icon set (`FileTypeIcon` and its
- * amber folder icon): one paper sheet whose colour and bottom-right mark carry
- * the type — TS blue + `<>`, JS yellow + `<>`, Python
- * blue with a yellow mark, Markdown blue + lines, images purple + a mountain,
- * archives yellow + a zip, `.gitignore` orange + a commit graph.
+ * Artwork and matching rules
+ * --------------------------
+ * The set is Material Icon Theme art (MIT; license text in THIRD-PARTY-NOTICES.md),
+ * resolved by the theme's own rule model, which is what makes a remote tree look
+ * like the editor's explorer instead of like a legend of thirteen category marks:
  *
- * The copy exists on purpose: the client bundle may not import another plugin's
- * values (tsdown's purity gate rejects cross-plugin imports), and that plugin
- * publishes no `fileIcon` / `folderIcon` service that `kit.tsx` could call.
- * `kit.tsx` still prefers such a service if a host ever provides one (the
- * better-sidebar contract is where it would come from); this set is the
- * fallback that paints a real, typed tree whenever that plugin is present.
+ *   1. directory → folder-name table (`src`, `node_modules`, `docs`…), else a
+ *      generic folder; the expanded row swaps in the `-open` variant when the
+ *      theme has one;
+ *   2. file → exact basename table (`Dockerfile`, `.gitignore`, `pnpm-lock.yaml`…);
+ *   3. file → extension table, scanning EVERY dot from the right (`a.tar.gz`
+ *      resolves `gz` first, then `tar.gz`), which is how compound extensions and
+ *      `foo.d.ts` land on the right art;
+ *   4. nothing matched → the theme's neutral sheet / folder.
  *
- * One deliberate difference from the source: the image mark used
- * `fill="currentColor"`, which in a tree inherits the row's dim text colour —
- * `.rvs-node-icon` sets `color: var(--rvs-fg3)` — so the mountain would render
- * grey on the purple sheet. Here the mark group pins `color` to the type colour
- * and the artwork stays the colour the palette intends.
+ * The tables and the artwork live in the generated `file-icons-material.ts`: 148
+ * icons over 216 extensions, curated for what a remote checkout actually holds
+ * (source, but also media, fonts, packages, policies and build products), because
+ * the client bundle is one eager script loaded on every page and the full theme
+ * is ~1.0 MB of SVG. A handful of upstream rules are wrong for a remote
+ * Android/POS checkout (`.o` → 3d, `.sig` → sml, `.img` → a photo, `.ogg` →
+ * video); those overrides are applied by the generator, not patched here, so a
+ * regeneration cannot silently lose them.
+ *
+ * Rendering
+ * ---------
+ * Bodies are inlined per row rather than referenced from a shared `<use>` sprite.
+ * The tree is windowed (`computeTreeWindow`, ~40 rows), so the extra markup is
+ * bounded, and inlining avoids the two sprite hazards: a hidden pool is not
+ * allowed to be `display:none` (Chrome will not paint `<use>` targets from it),
+ * and duplicated SVG ids would otherwise land in the page once per row. The
+ * generator strips `id` / `<defs>` from every body and the gate re-checks it, so
+ * `dangerouslySetInnerHTML` is carrying static, pinned, script-free art.
+ *
+ * Colour and the skin
+ * -------------------
+ * The art carries its own palette, so the light-scheme brightness filter in
+ * `vsc.css` (`.rvs-fi`) is what keeps it legible on a white tree; the gate pins
+ * the worst-case contrast that filter exists for. `.rvs-node-icon` stays a layout
+ * wrapper, and the neutral glyphs never carry `.rvs-fi`.
  */
 import type { ReactNode } from 'react'
+import {
+  FILE_EXT_ICON,
+  FILE_NAME_ICON,
+  FOLDER_NAME_ICON,
+  FOLDER_NAME_ICON_OPEN,
+  ICON_ART,
+  type IconArt,
+} from './file-icons-material.ts'
 
-/** File paper outline (shared by every file-type icon). */
-const SHEET = 'M4 1.4h5.4l3.6 3.6v9.4c0 .5-.4.9-.9.9H3.1a.9.9 0 0 1-.9-.9V2.3c0-.5.4-.9.9-.9Z'
-/** Top-right fold. */
-const SHEET_FOLD = 'M9.4 1.4v3.6h3.6'
-
-/** The bottom-right mark that carries the category (drawn in the type colour). */
-type FileMark =
-  | 'code' | 'markup' | 'style' | 'data' | 'doc' | 'image'
-  | 'archive' | 'shell' | 'config' | 'git' | 'lock' | 'box' | 'table'
-
-/** How one file type looks: sheet colour + category mark + optional mark colour. */
-export interface FileLook {
-  color: string
-  mark: FileMark
-  /** Mark colour; defaults to the sheet colour (Python = blue sheet + yellow mark). */
-  markColor?: string
-}
-
-/** Extension → look. Brand colours are tuned for readability on dark and light. */
-const BY_EXT: Readonly<Record<string, FileLook>> = {  ts: { color: '#519aba', mark: 'code' },
-  mts: { color: '#519aba', mark: 'code' },
-  cts: { color: '#519aba', mark: 'code' },
-  tsx: { color: '#4fc3f7', mark: 'code' },
-  js: { color: '#d5c93f', mark: 'code' },
-  mjs: { color: '#d5c93f', mark: 'code' },
-  cjs: { color: '#d5c93f', mark: 'code' },
-  jsx: { color: '#4fc3f7', mark: 'code' },
-  json: { color: '#d2b13a', mark: 'data' },
-  jsonc: { color: '#d2b13a', mark: 'data' },
-  json5: { color: '#d2b13a', mark: 'data' },
-  md: { color: '#4b9fe3', mark: 'doc' },
-  markdown: { color: '#4b9fe3', mark: 'doc' },
-  mdx: { color: '#4b9fe3', mark: 'doc' },
-  py: { color: '#3572a5', mark: 'code', markColor: '#ffd75e' },
-  pyi: { color: '#3572a5', mark: 'code', markColor: '#ffd75e' },
-  java: { color: '#e05a4f', mark: 'code' },
-  kt: { color: '#a97bff', mark: 'code' },
-  c: { color: '#7f9bd6', mark: 'code' },
-  h: { color: '#a074c4', mark: 'code' },
-  cpp: { color: '#6295cb', mark: 'code' },
-  cc: { color: '#6295cb', mark: 'code' },
-  cxx: { color: '#6295cb', mark: 'code' },
-  hpp: { color: '#6295cb', mark: 'code' },
-  hh: { color: '#6295cb', mark: 'code' },
-  cs: { color: '#b878d8', mark: 'code' },
-  go: { color: '#00add8', mark: 'code' },
-  rs: { color: '#dea584', mark: 'code' },
-  php: { color: '#8b9be8', mark: 'code' },
-  rb: { color: '#e05a4f', mark: 'code' },
-  swift: { color: '#e8743b', mark: 'code' },
-  lua: { color: '#5a8fe0', mark: 'code' },
-  html: { color: '#e8743b', mark: 'markup' },
-  htm: { color: '#e8743b', mark: 'markup' },
-  vue: { color: '#41b883', mark: 'markup' },
-  svelte: { color: '#ff5c33', mark: 'markup' },
-  xml: { color: '#f19a38', mark: 'markup' },
-  xsl: { color: '#f19a38', mark: 'markup' },
-  css: { color: '#42a5f5', mark: 'style' },
-  scss: { color: '#e05a8f', mark: 'style' },
-  sass: { color: '#e05a8f', mark: 'style' },
-  less: { color: '#42a5f5', mark: 'style' },
-  yaml: { color: '#a074c4', mark: 'data' },
-  yml: { color: '#a074c4', mark: 'data' },
-  toml: { color: '#b08b6a', mark: 'config' },
-  ini: { color: '#b08b6a', mark: 'config' },
-  conf: { color: '#b08b6a', mark: 'config' },
-  cfg: { color: '#b08b6a', mark: 'config' },
-  env: { color: '#b08b6a', mark: 'config' },
-  sh: { color: '#4ec9b0', mark: 'shell' },
-  bash: { color: '#4ec9b0', mark: 'shell' },
-  zsh: { color: '#4ec9b0', mark: 'shell' },
-  fish: { color: '#4ec9b0', mark: 'shell' },
-  ps1: { color: '#4ec9b0', mark: 'shell' },
-  psm1: { color: '#4ec9b0', mark: 'shell' },
-  bat: { color: '#4ec9b0', mark: 'shell' },
-  cmd: { color: '#4ec9b0', mark: 'shell' },
-  txt: { color: '#9aa0a6', mark: 'doc' },
-  log: { color: '#9aa0a6', mark: 'doc' },
-  csv: { color: '#7fb36b', mark: 'table' },
-  tsv: { color: '#7fb36b', mark: 'table' },
-  xlsx: { color: '#7fb36b', mark: 'table' },
-  png: { color: '#b18adf', mark: 'image' },
-  jpg: { color: '#b18adf', mark: 'image' },
-  jpeg: { color: '#b18adf', mark: 'image' },
-  gif: { color: '#b18adf', mark: 'image' },
-  webp: { color: '#b18adf', mark: 'image' },
-  bmp: { color: '#b18adf', mark: 'image' },
-  ico: { color: '#b18adf', mark: 'image' },
-  avif: { color: '#b18adf', mark: 'image' },
-  svg: { color: '#b18adf', mark: 'image' },
-  pdf: { color: '#d94f4f', mark: 'doc' },
-  zip: { color: '#d9b64a', mark: 'archive' },
-  rar: { color: '#d9b64a', mark: 'archive' },
-  '7z': { color: '#d9b64a', mark: 'archive' },
-  tar: { color: '#d9b64a', mark: 'archive' },
-  gz: { color: '#d9b64a', mark: 'archive' },
-  tgz: { color: '#d9b64a', mark: 'archive' },
-  bz2: { color: '#d9b64a', mark: 'archive' },
-  xz: { color: '#d9b64a', mark: 'archive' },
-  lock: { color: '#8b949e', mark: 'lock' },
-  dockerfile: { color: '#2496ed', mark: 'box' },
-  docker: { color: '#2496ed', mark: 'box' },
-  // `demo.gitignore` / `x.gitattributes` derive from the dot-file convention and
-  // take the orange branch mark here; the plain names are in BY_NAME.
-  gitignore: { color: '#e8703a', mark: 'git' },
-  gitattributes: { color: '#e8703a', mark: 'git' },
-  gitmodules: { color: '#e8703a', mark: 'git' },
-  exe: { color: '#8b949e', mark: 'box' },
-  dll: { color: '#8b949e', mark: 'box' },
-  so: { color: '#8b949e', mark: 'box' },
-  dylib: { color: '#8b949e', mark: 'box' },
-}
-
-/** Exact file name → look (extension-less files and conventional names hit here first). */
-const BY_NAME: Readonly<Record<string, FileLook>> = {
-  dockerfile: { color: '#2496ed', mark: 'box' },
-  'docker-compose.yml': { color: '#2496ed', mark: 'box' },
-  'docker-compose.yaml': { color: '#2496ed', mark: 'box' },
-  makefile: { color: '#b08b6a', mark: 'config' },
-  gnumakefile: { color: '#b08b6a', mark: 'config' },
-  'cmakelists.txt': { color: '#b08b6a', mark: 'config' },
-  '.gitignore': { color: '#e8703a', mark: 'git' },
-  '.gitattributes': { color: '#e8703a', mark: 'git' },
-  '.gitmodules': { color: '#e8703a', mark: 'git' },
-  '.npmrc': { color: '#b08b6a', mark: 'config' },
-  '.editorconfig': { color: '#b08b6a', mark: 'config' },
-  '.prettierrc': { color: '#b08b6a', mark: 'config' },
-  'package-lock.json': { color: '#8b949e', mark: 'lock' },
-  'pnpm-lock.yaml': { color: '#8b949e', mark: 'lock' },
-  'yarn.lock': { color: '#8b949e', mark: 'lock' },
-  license: { color: '#9aa0a6', mark: 'doc' },
-  readme: { color: '#4b9fe3', mark: 'doc' },
-}
-
-/** Unrecognised file: grey document. */
-const FALLBACK: FileLook = { color: '#8b949e', mark: 'doc' }
+/** Neutral sheet for a file no rule recognises. */
+const FILE_FALLBACK = 'file'
+/** Generic folder, collapsed / expanded. */
+const FOLDER_FALLBACK = 'folder'
+const FOLDER_FALLBACK_OPEN = 'folder-open'
+/**
+ * The `.env` family (`.env`, `.env.local`, `.env.production`…).
+ *
+ * Upstream maps `.env` and `.env.local` as two separate basenames and cannot see
+ * the rest of the family: the dot-scan takes the whole remainder after each dot,
+ * so `.env.production` resolves "env.production" and never falls back to "env".
+ * The hand-drawn set treated every `.env*` file as config; that rule is kept.
+ */
+const ENV_FAMILY_ICON = 'tune'
+/**
+ * Kernel defconfigs are named `mgk_64_k61_defconfig`, `aio1839p3_64_bsp_defconfig`
+ * — no dot, so the extension scan can never reach "defconfig". The suffix is the
+ * convention; AOSP change lists are full of them and a grey sheet hides the one
+ * thing a reviewer scans for.
+ */
+const DEFCONFIG_SUFFIX = 'defconfig'
+const DEFCONFIG_ICON = 'settings'
 
 /**
- * The extension / exact-name tables, exposed read-only for the gate's full-table
- * snapshot: one changed hex or mark must turn `scripts/check-file-icons.mjs`
- * red, instead of shipping a silently different palette.
- *
- * `baseName` stays private on purpose — `kit.tsx` already exports a `baseName`
- * with different semantics (POSIX only, strips a trailing slash), and exporting
- * both invites the wrong import.
+ * Basename of a path that may use either separator and may carry a trailing
+ * slash: the SCM panel's untracked-directory rows are `node_modules/`-shaped, and
+ * without the trim the last segment would be empty and every one of them would
+ * flatten to the generic folder.
  */
-export const FILE_TYPE_LOOKS: Readonly<Record<string, FileLook>> = BY_EXT
-export const FILE_NAME_LOOKS: Readonly<Record<string, FileLook>> = BY_NAME
-
-/** Drawing commands for a category mark (coordinates sit on the sheet's lower half). */
-const MARKS: Readonly<Record<FileMark, ReactNode>> = {
-  code: (
-    <>
-      <path d="M6.4 7.8 5 9.6l1.4 1.8" />
-      <path d="M9.6 7.8 11 9.6l-1.4 1.8" />
-    </>
-  ),
-  markup: (
-    <>
-      <path d="M5.8 7.9 4.4 9.8l1.4 1.9" />
-      <path d="M8.6 7.5l-1.6 4.6" />
-      <path d="M10.2 7.9l1.4 1.9-1.4 1.9" />
-    </>
-  ),
-  style: (
-    <>
-      <path d="M7.1 7.6 6.3 12M9.7 7.6l-.8 4.4" />
-      <path d="M5.5 9h4.9M5.3 10.6h4.9" />
-    </>
-  ),
-  data: (
-    <>
-      <path d="M7.1 7.4c-.9 0-.9.7-.9 1.3s0 1.2-.9 1.2c.9 0 .9.6.9 1.2s0 1.3.9 1.3" />
-      <path d="M8.9 7.4c.9 0 .9.7.9 1.3s0 1.2.9 1.2c-.9 0-.9.6-.9 1.2s0 1.3-.9 1.3" />
-    </>
-  ),
-  doc: <path d="M5.2 7.8h5.6M5.2 9.7h5.6M5.2 11.6h3.6" />,
-  image: (
-    <>
-      <circle cx="6.4" cy="8.1" r=".85" fill="currentColor" stroke="none" />
-      <path d="M4.8 12.2l2.1-2.6 1.5 1.7 1.2-1.3 1.8 2.2Z" fill="currentColor" stroke="none" />
-    </>
-  ),
-  archive: (
-    <>
-      <path d="M4.8 7.6h6.4v4.6H4.8z" />
-      <path d="M4.8 9h6.4" />
-      <path d="M7.2 7.6v1.4M7.2 10.4h1.6" />
-    </>
-  ),
-  shell: (
-    <>
-      <path d="M5.2 8.2 6.9 9.8l-1.7 1.6" />
-      <path d="M8.3 11.4h2.7" />
-    </>
-  ),
-  config: (
-    <>
-      <path d="M5 8.2h6M5 11h6" />
-      <circle cx="7" cy="8.2" r="1.05" />
-      <circle cx="9.4" cy="11" r="1.05" />
-    </>
-  ),
-  git: (
-    <>
-      <circle cx="6" cy="7.7" r="1" />
-      <circle cx="9.8" cy="10.9" r="1" />
-      <path d="M6 8.7v1.3M9.8 8.6c0 1.4-3.8 1.3-3.8 2.3" />
-    </>
-  ),
-  lock: (
-    <>
-      <rect x="5.4" y="8.6" width="5.2" height="3.8" rx="1" />
-      <path d="M6.6 8.6V7.4a1.4 1.4 0 0 1 2.8 0v1.2" />
-    </>
-  ),
-  box: (
-    <>
-      <path d="M4.6 8.4h2v1.8h-2zM6.9 8.4h2v1.8h-2zM6.9 10.5h2v1.8h-2zM4.6 12.6h6.8" />
-    </>
-  ),
-  table: (
-    <>
-      <path d="M4.8 7.6h6.4v4.6H4.8z" />
-      <path d="M4.8 9.1h6.4M4.8 10.7h6.4M7.5 7.6v4.6" />
-    </>
-  ),
-}
-
-/** Basename of a path that may use either separator. */
 function baseName(path: string): string {
-  const normalized = path.replace(/\\/g, '/')
+  const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '')
   return normalized.slice(normalized.lastIndexOf('/') + 1)
 }
 
-/** Resolve a path's look from its name / extension. */
-export function lookOf(path: string): FileLook {
+/** How a row is drawn: files match on their name, folders on the directory name. */
+export interface IconLookup {
+  /** Directory row (`entry.isDir`), not a file. */
+  dir?: boolean
+  /** Directory row is expanded; only meaningful with `dir`. */
+  open?: boolean
+}
+
+/**
+ * Resolve a path to an icon name from the curated set.
+ *
+ * Exported for the gate and for the tree: the name is the whole contract (the art
+ * table is keyed by it), so a test can pin "which icon does this path get" without
+ * going through React.
+ */
+export function iconNameOf(path: string, options: IconLookup = {}): string {
   const name = baseName(path).toLowerCase()
-  const named = BY_NAME[name]
+  if (options.dir === true) {
+    const open = FOLDER_NAME_ICON_OPEN[name]
+    if (options.open === true && open !== undefined) return open
+    const closed = FOLDER_NAME_ICON[name]
+    if (closed !== undefined) return closed
+    return options.open === true ? FOLDER_FALLBACK_OPEN : FOLDER_FALLBACK
+  }
+  const named = FILE_NAME_ICON[name]
   if (named !== undefined) return named
-  if (name.startsWith('.env')) return { color: '#b08b6a', mark: 'config' }
-  const dot = name.lastIndexOf('.')
-  // dot === 0 is a dot-file such as `.bashrc` with no extension: fall through.
-  if (dot <= 0) return FALLBACK
-  return BY_EXT[name.slice(dot + 1)] ?? FALLBACK
+  if (name === '.env' || name.startsWith('.env.')) return ENV_FAMILY_ICON
+  if (name.endsWith(DEFCONFIG_SUFFIX)) return DEFCONFIG_ICON
+  // Every dot, right to left: `.tar.gz` must beat `.gz`, and a dot-file with no
+  // extension (`.bashrc`) falls through instead of reading "bashrc" as one.
+  for (let at = name.length - 1; at >= 0; at -= 1) {
+    if (name.charAt(at) !== '.') continue
+    const extension = FILE_EXT_ICON[name.slice(at + 1)]
+    if (extension !== undefined) return extension
+  }
+  return FILE_FALLBACK
+}
+
+/** The artwork for a path; falls back to the neutral sheet if a table drifts. */
+export function iconArtOf(path: string, options: IconLookup = {}): IconArt {
+  return artOfName(iconNameOf(path, options))
+}
+
+/** Artwork for a resolved icon name, with the neutral sheet as the last resort. */
+function artOfName(name: string): IconArt {
+  const art = ICON_ART[name]
+  return art ?? ICON_ART[FILE_FALLBACK]
 }
 
 /** Props for {@link FileTypeIcon} / {@link FolderGlyph}. */
@@ -285,54 +148,11 @@ export interface FileIconProps {
   className?: string
 }
 
-/**
- * Coloured file-type icon: sheet + top-right fold + bottom-right category mark.
- *
- * At 16 px this reads better than two-letter badges and does not depend on font
- * rendering.
- */
-export function FileTypeIcon(props: FileIconProps): ReactNode {
-  const size = props.size ?? 16
-  const look = lookOf(props.path)
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 16 16"
-      fill="none"
-      className={props.className === undefined ? 'rvs-fi' : `rvs-fi ${props.className}`}
-      aria-hidden="true"
-    >
-      <path
-        d={SHEET}
-        fill={look.color}
-        fillOpacity={0.14}
-        stroke={look.color}
-        strokeWidth={1}
-        strokeLinejoin="round"
-      />
-      <path d={SHEET_FOLD} stroke={look.color} strokeWidth={1} strokeLinejoin="round" />
-      <g
-        stroke={look.markColor ?? look.color}
-        strokeWidth={1.15}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        // Pins currentColor for the image mark to the type colour: the tree row
-        // sets a dim text colour that would otherwise grey the mountain out.
-        style={{ color: look.markColor ?? look.color }}
-      >
-        {MARKS[look.mark]}
-      </g>
-    </svg>
-  )
-}
-
-/** Every extension the file-type icon recognises (reporting / gate). */
-export const FILE_TYPE_EXTENSIONS: readonly string[] = Object.keys(BY_EXT).sort()
-
-/** Props for the amber folder glyph. */
+/** Props for the folder glyph: the same shape plus the expanded state. */
 export interface FolderGlyphProps {
-  /** Expanded: the front flap drops down and reveals the inner sheet (VSCode-like). */
+  /** Directory path; the basename selects a themed folder icon when one exists. */
+  path?: string
+  /** Expanded: the theme's "-open" art, when it has one for this folder. */
   open?: boolean
   /** Edge length in px, default 16. */
   size?: number
@@ -340,54 +160,38 @@ export interface FolderGlyphProps {
 }
 
 /**
- * Amber folder icon. The folder colour is content colour, in the same scheme as
- * the file types — it does not follow the skin.
+ * One icon element; the art's own `viewBox` is preserved (upstream grids differ).
+ *
+ * `data-icon` names the resolved icon on the element itself. It is a styling hook
+ * first (the light theme recolours the generic folder through it) and a debugging
+ * hook second: the row's glyph is then answerable from the DOM, not from the path.
  */
+function iconElement(name: string, size: number, className: string | undefined): ReactNode {
+  const art = artOfName(name)
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox={art.viewBox}
+      // Fill-less paths in the upstream art are transparent layout boxes; the
+      // root must not let them inherit a paint, or a whole-square path would
+      // stamp a black sheet behind the real glyph.
+      fill="none"
+      className={className === undefined ? 'rvs-fi' : `rvs-fi ${className}`}
+      data-icon={name}
+      aria-hidden="true"
+      dangerouslySetInnerHTML={{ __html: art.body }}
+    />
+  )
+}
+
+/** File-type icon for a tree row. */
+export function FileTypeIcon(props: FileIconProps): ReactNode {
+  return iconElement(iconNameOf(props.path), props.size ?? 16, props.className)
+}
+
+/** Folder icon for a tree row, named where the theme knows the directory. */
 export function FolderGlyph(props: FolderGlyphProps): ReactNode {
-  const size = props.size ?? 16
-  return props.open === true
-    ? (
-      <svg
-        width={size}
-        height={size}
-        viewBox="0 0 16 16"
-        fill="none"
-        className={props.className === undefined ? 'rvs-fi' : `rvs-fi ${props.className}`}
-        aria-hidden="true"
-      >
-        <path
-          d="M1.9 12V4.3c0-.6.4-1 1-1h3.2l1.5 1.7h5.6c.6 0 1 .4 1 1v5.4"
-          fill="#c69a3f"
-          stroke="#a8781c"
-          strokeWidth=".9"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M2 12.6 3.5 8c.1-.4.5-.7.9-.7h9.5c.7 0 1.2.7 1 1.4l-1.3 3.8c-.1.4-.5.7-.9.7H2.9c-.6 0-1-.5-.9-1.1Z"
-          fill="#e7b95d"
-          stroke="#a8781c"
-          strokeWidth=".9"
-          strokeLinejoin="round"
-        />
-      </svg>
-    )
-    : (
-      <svg
-        width={size}
-        height={size}
-        viewBox="0 0 16 16"
-        fill="none"
-        className={props.className === undefined ? 'rvs-fi' : `rvs-fi ${props.className}`}
-        aria-hidden="true"
-      >
-        <path
-          d="M1.9 12.3V4.2c0-.6.4-1 1-1h3.2l1.5 1.7h5.6c.6 0 1 .4 1 1v6.4c0 .6-.4 1-1 1H2.9c-.6 0-1-.4-1-1Z"
-          fill="#d9ab4e"
-          stroke="#a8781c"
-          strokeWidth=".9"
-          strokeLinejoin="round"
-        />
-        <path d="M2.6 5.3h10.8" stroke="#a8781c" strokeWidth=".9" opacity=".45" />
-      </svg>
-    )
+  const name = iconNameOf(props.path ?? '', { dir: true, open: props.open === true })
+  return iconElement(name, props.size ?? 16, props.className)
 }

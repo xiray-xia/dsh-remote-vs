@@ -651,19 +651,49 @@ body:not([data-ds-dark-theme]) .rvs-root:not(.rvs-float-window):not(.rvs-center)
 }
 
 /**
- * The file-type palette in `file-icons.tsx` is the dark-friendly set: on a white
- * or cream tree 101 of its 109 `color:` uses measure below 3:1 (js #d5c93f
- * 1.45, archive #d9b64a 1.66, shell #4ec9b0 1.73, tsx #4fc3f7 1.70). One
- * paint-level step for the light schemes only takes the worst case to 3.01:1
- * (python's #ffd75e mark) and the JS sheet to 3.64:1 — measured in-engine with
- * `ctx.filter`, not hand-computed. The artwork is untouched and the dark
- * schemes keep the palette as designed. Scoped to `.rvs-fi`, which only the
- * coloured `FileTypeIcon` / `FolderGlyph` artwork carries: `.rvs-node-icon` is a
- * layout wrapper shared with the neutral outline glyphs (search / SCM / commit),
- * which must not be darkened.
+ * Light-scheme step for the file-type artwork.
+ *
+ * History, because the number looks arbitrary otherwise: this used to be
+ * `brightness(.58) saturate(1.1)`, chosen to drag ALL 94 fill colours over the
+ * 3:1 non-text floor on white. That made every icon on a light tree read as muted
+ * grey-brown — a flat multiply cannot preserve chroma, and a yellow sheet has no
+ * way to stay yellow at 3:1. The floor is the wrong rule for this surface: the
+ * tree row already carries the filename as text, so the icon is decorative, and
+ * the palette is the SAME one that reads well on the dark tree. A mild step keeps
+ * the artwork recognisable without washing it out.
+ *
+ * Measured in-engine with `ctx.filter` against #ffffff (94 distinct fill colours):
+ *   none                                        58 below 3:1, worst 1.04
+ *   brightness(.86) saturate(1.3)                45 below 3:1, worst 1.44
+ *   contrast(1.1) saturate(1.55) brightness(.9)  50 below 3:1, worst 1.26  ← shipped
+ *   brightness(.58) saturate(1.1)                 0 below 3:1, worst 3.15  (the muted look)
+ * The shipped step deliberately keeps a 1.26 floor instead of the text floor:
+ * nothing may become invisible, but the palette keeps its hue and chroma — the
+ * contrast/saturation pair is what makes the icons read "solid" on a white panel
+ * (picked by the user over the plain mild step). Scoped to `.rvs-fi`, which only
+ * the coloured `FileTypeIcon` / `FolderGlyph` artwork carries — `.rvs-node-icon`
+ * is a layout wrapper shared with the neutral outline glyphs (search / SCM /
+ * commit), and the dark schemes keep the raw palette.
  */
 body:not([data-ds-dark-theme]) .rvs-fi {
-  filter: brightness(.62) saturate(1.1);
+  filter: contrast(1.1) saturate(1.55) brightness(.9);
+}
+
+/**
+ * Generic folder colour on the light schemes: blue instead of the upstream
+ * blue-grey (#90a4ae), which reads as "disabled" next to the coloured file
+ * types. Only `folder` / `folder-open` are touched — the named folders
+ * (`folder-src`, `folder-node`, …) keep the colours that identify them, and the
+ * dark schemes keep the palette as designed.
+ *
+ * The value is the PRE-filter blue: #628db8 through the light step renders #4183c4
+ * (sampled #4183c5 — one 8-bit step from rasterisation, the same drift a #4183c4
+ * swatch shows). The solver and the pixel check both ran in-engine, not by hand.
+ * Keeping the pre-filter value here makes the rendered colour exact even though the
+ * artwork still passes through the light-scheme step. */
+body:not([data-ds-dark-theme]) .rvs-fi[data-icon='folder'] path,
+body:not([data-ds-dark-theme]) .rvs-fi[data-icon='folder-open'] path {
+  fill: #628db8;
 }
 
 .rvs-node-name {

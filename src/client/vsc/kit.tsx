@@ -363,12 +363,12 @@ export function ExplorerFileIcon(props: { path: string; size?: number; className
   return <FileTypeIcon path={props.path} size={size} className={props.className} />
 }
 
-/** Explorer directory row: host glyph when available, else the amber folder. */
+/** Explorer directory row: host glyph when available, else the themed folder. */
 export function ExplorerFolderIcon(props: { path: string; open: boolean; size?: number; className?: string }): ReactNode {
   const size = props.size ?? 16
   const fromHost = tryService(() => iconService?.folderIcon(props.path, props.open, size))
   if (fromHost !== undefined) return fromHost
-  return <FolderGlyph open={props.open} size={size} className={props.className} />
+  return <FolderGlyph path={props.path} open={props.open} size={size} className={props.className} />
 }
 
 // ------------------------------------------------------------- file kinds

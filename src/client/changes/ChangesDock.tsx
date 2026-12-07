@@ -74,7 +74,7 @@ import {
 } from './review-state.ts'
 import { setUndoContext } from './undo-context.ts'
 import { forgetChangeOrigin, publishableUndoOrigin, rememberChangeOrigin } from './undo-target.ts'
-import { ContextMenu, FileIcon, copyText, useContextMenu } from '../vsc/kit.tsx'
+import { ContextMenu, ExplorerFileIcon, copyText, useContextMenu } from '../vsc/kit.tsx'
 import './changes.css'
 
 /** How often an open panel re-reads the ledger (the host refreshes it per turn). */
@@ -1190,7 +1190,9 @@ export function ChangesDock(props: ChangesDockProps): React.ReactNode {
                   <span className="rvs-chg-status" data-status={file.status ?? 'M'} aria-hidden="true">
                     {file.status ?? 'M'}
                   </span>
-                  <span className="rvs-chg-icon" aria-hidden="true"><FileIcon path={file.display} size={14} /></span>
+                  {/* `file.path`, not `display`: display is the truncated label;
+                      the icon must resolve from the real basename. */}
+                  <span className="rvs-chg-icon" aria-hidden="true"><ExplorerFileIcon path={file.path} size={14} /></span>
                   <span className="rvs-chg-path">
                     <span className="rvs-chg-dir">{dir}</span>
                     <span className="rvs-chg-name">{name}</span>

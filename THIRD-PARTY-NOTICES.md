@@ -13,6 +13,9 @@
 - 内联进宿主产物的 ssh2 链**只存在于 `devDependencies`**（构建期内联），使用者安装本包后 `node_modules/` 里
   不会有这些目录，因此正文直接给出其版权行，并在第 5 节附上许可证正文。
 
+2026-12-07 追加：目录树的文件/目录图标改为**内联 Material Icon Theme 美术**（第 2.1 节，正文第 5.4 节）。
+它不是 npm 依赖，也不进 `node_modules/`；其余条目的口径仍为上面的 2026-11-25 核对结果。
+
 ## 1. 内联进宿主产物（`lib/index.js`、`lib/p2-*.js`）
 
 | 组件 | 版本 | 许可证 | 版权行（LICENSE 原文） |
@@ -36,6 +39,19 @@
 | style-mod、crelt、w3c-keyname、@marijn/find-cluster-break | 4.1.4、1.0.7、2.2.8、1.0.4 | MIT | 依次为 `Copyright (C) 2018 ... and others`、`Copyright (C) 2020`、`Copyright (C) 2016 ... and others`、`Copyright (C) 2024`，作者均为 Marijn Haverbeke |
 
 注：`@codemirror/lint` 虽在依赖树里（由 `@codemirror/lang-javascript` 声明），但产物没有任何代码引用它，故未内联、不列入上表。
+
+### 2.1 图标美术：Material Icon Theme（以美术资源内联，不是 npm 依赖）
+
+`lib/client.js` 内联了远程目录树使用的 **149 个**文件/目录图标（`src/client/vsc/file-icons-material.ts`）。
+它们不是运行时安装的包，而是由本仓库的生成器从上游图标定义中裁剪出的 SVG 美术：生成器、裁剪清单与两个输入
+文件的 sha256 都记在该生成文件的开头，重新生成即可核对。
+
+| 组件 | 版本 | 许可证 | 版权行（LICENSE 原文） |
+|---|---|---|---|
+| Material Icon Theme（`material-extensions`）图标美术 | 5.40.0 | MIT | `Copyright (c) 2025 Material Extensions` |
+
+本项目只内联其 SVG 美术（不含上游的构建脚本、主题 JSON 生成器与 VS Code 扩展代码），许可证正文按 MIT 要求
+抄录于 5.4。图标只在**目录树**一处使用；搜索、SCM、提交与下载面板仍用本包自绘的中性字形。
 
 ## 3. 运行期依赖（未内联，随包安装）
 
@@ -190,4 +206,28 @@ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
 For more information, please refer to <http://unlicense.org>
+```
+
+### 5.4 Material Icon Theme（5.40.0，图标美术，MIT 全文）
+
+```text
+The MIT License (MIT)
+Copyright (c) 2025 Material Extensions
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```

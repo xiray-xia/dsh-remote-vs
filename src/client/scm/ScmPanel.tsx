@@ -49,7 +49,8 @@ import {
   IconTrash,
   IconUndo,
   ContextMenu,
-  FileIcon,
+  ExplorerFileIcon,
+  ExplorerFolderIcon,
   MiniSpinner,
   baseName,
   confirmDialog,
@@ -239,7 +240,14 @@ const ChangeRowView = memo(function ChangeRowView(props: ChangeRowProps): ReactN
       <span className={`rvs-chevron${expanded ? ' open' : ''}`} style={{ width: 11 }} aria-hidden="true">
         {expandable ? <IconChevronRight size={11} /> : null}
       </span>
-      <span className="rvs-node-icon">{expandable ? <IconFolder size={14} /> : <FileIcon path={entry.path} size={14} />}</span>
+      {/* The rows carry the same themed artwork as the explorer tree: a changed
+          file list is where "what kind of file is this" is scanned at a glance
+          (a 40-row AOSP change set is unreadable as identical grey sheets). The
+          host icon service and the light/dark skin still win, because this is
+          the explorer tier, not the neutral chrome glyphs. */}
+      <span className="rvs-node-icon">{expandable
+        ? <ExplorerFolderIcon path={entry.path} open={expanded} size={14} />
+        : <ExplorerFileIcon path={entry.path} size={14} />}</span>
       <span className="rvs-scm-path">{entry.path}</span>
       {(entry.oldPath ?? '') !== '' && <span className="rvs-scm-dir">← {entry.oldPath}</span>}
       <span className={`rvs-file-status rvs-letter-${gitStatusClass(entry.status)}`}>{gitLetter(entry.status)}</span>

@@ -116,7 +116,7 @@ export declare function ExplorerFileIcon(props: {
     size?: number;
     className?: string;
 }): ReactNode;
-/** Explorer directory row: host glyph when available, else the amber folder. */
+/** Explorer directory row: host glyph when available, else the themed folder. */
 export declare function ExplorerFolderIcon(props: {
     path: string;
     open: boolean;

@@ -37,8 +37,8 @@ import { shallowEqual, useExplorerSelector, type ExplorerValue } from '../store.
 import { useRemoteChatTarget } from '../use-remote-chat-target.ts'
 import {
   ContextMenu,
-  FileIcon,
-  FolderIcon,
+  ExplorerFileIcon,
+  ExplorerFolderIcon,
   IconButton,
   IconChevronDown,
   IconChevronLeft,
@@ -418,7 +418,7 @@ function contentBody(
                 <span className="rvs-node-icon">
                   {collapsed.has(group.dir) ? <IconChevronRight size={11} /> : <IconChevronDown size={11} />}
                 </span>
-                <span className="rvs-node-icon"><FolderIcon path={group.dir} open={!collapsed.has(group.dir)} size={13} /></span>
+                <span className="rvs-node-icon"><ExplorerFolderIcon path={group.dir} open={!collapsed.has(group.dir)} size={13} /></span>
                 <span className="rvs-hfolder-name">{group.dir}</span>
                 <span className="rvs-hfolder-count">{group.files.length}</span>
               </div>
@@ -437,7 +437,7 @@ function contentBody(
                   props.onFocusPath(file.path)
                 }}
               >
-                <span className="rvs-node-icon"><FileIcon path={file.path} size={13} /></span>
+                <span className="rvs-node-icon"><ExplorerFileIcon path={file.path} size={13} /></span>
                 <span className="rvs-file-path">{fileLabel(file)}</span>
                 <span className={`rvs-file-status rvs-letter-${gitStatusClass(file.status)}`}>{file.status[0]}</span>
                 <IconButton
@@ -756,7 +756,7 @@ function PatchBlock(props: {
         >
           <IconChevronRight size={11} />
         </span>
-        <FileIcon path={file.path} size={13} />
+        <ExplorerFileIcon path={file.path} size={13} />
         <span className="rvs-patch-path">{blockLabel(file)}</span>
         <span className={`rvs-patch-letter rvs-letter-${gitStatusClass(file.status)}`}>{file.status[0]}</span>
         <span className="rvs-patch-counts">
