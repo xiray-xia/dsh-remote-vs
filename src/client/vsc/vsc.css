@@ -3651,12 +3651,20 @@ body[data-ds-dark-theme] .rvs-find {
 }
 
 /**
- * Minimized window = floating ball.
+ * Minimized window = a 3D ball.
  *
- * A full-width 34px bar was too long: it read as a broken window and covered a
- * whole strip. The ball is a small circle at the window's own corner, draggable
- * anywhere, restored by a click (or Enter/Space). It keeps the dirty dot, so
- * "the editor is out and has unsaved edits" is still one glance away.
+ * The 44px flat circle with a `▣` glyph was reported as easy to lose ("有时候
+ * 都找不到在哪"): no volume, no motion, and the same tint as the panel behind
+ * it. This is a small glass sphere (radial highlight + inner shadow + rim glow)
+ * with three 3D orbital rings that spin on hover, plus a breathing halo so a
+ * stationary ball is still noticeable. On mount — which is exactly "the user
+ * just minimized it" — it plays a short two-beat "peek" so the eye catches
+ * where it went; after that it stays quiet (no endless pulsing).
+ *
+ * The window chrome is dropped in this state: its 1px border and 60px shadow
+ * belonged to a rectangle, and `overflow: hidden` would clip the halo. The
+ * frame still owns the drag/click gesture; every decorative layer below is
+ * pointer-transparent.
  */
 .rvs-float-window.rvs-float-mini {
   min-width: 0;
@@ -3664,7 +3672,12 @@ body[data-ds-dark-theme] .rvs-find {
   display: flex;
   align-items: center;
   justify-content: center;
+  border: 0;
   border-radius: 50%;
+  background: transparent;
+  box-shadow: none;
+  /* The halo lives outside the ball's box; the window must not crop it. */
+  overflow: visible;
   cursor: move;
   touch-action: none;
 }
@@ -3673,7 +3686,7 @@ body[data-ds-dark-theme] .rvs-find {
   flex: 1;
   /* Stretch to the circle: the frame is a COLUMN flex box with centred items,
      so without this the hit area (and the absolutely positioned dot) would be
-     sized by the 16px glyph instead of the 44px ball. */
+     sized by the 15px glyph instead of the 52px ball. */
   width: 100%;
   height: 100%;
   box-sizing: border-box;
@@ -3682,39 +3695,134 @@ body[data-ds-dark-theme] .rvs-find {
   justify-content: center;
   position: relative;
   border-radius: 50%;
-  color: var(--rvs-brand);
-  font-size: 16px;
+  color: #fff;
+  font-size: 15px;
   line-height: 1;
   cursor: move;
   outline: none;
+  /* Rings rotate in 3D inside the ball. */
+  perspective: 260px;
+  isolation: isolate;
+  /* Runs once per mount: the ball only exists while minimized, so mounting IS
+     the minimize action. Two beats, then it rests. */
+  animation: rvs-float-ball-peek 1.05s ease-out 2;
 }
 
-.rvs-float-ball:hover {
-  background: var(--rvs-hover);
+/* Glass sphere: specular highlight, rim light, inner occlusion, cast shadow. */
+.rvs-float-ball-sphere {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 30% 26%, rgba(255,255,255,.92) 0 4%, rgba(255,255,255,.42) 10%, rgba(255,255,255,0) 30%),
+    radial-gradient(circle at 66% 74%, rgba(34,211,238,.34), transparent 58%),
+    radial-gradient(circle at 50% 50%, var(--rvs-brand) 0%, #4048b4 48%, #0e1230 100%);
+  box-shadow:
+    inset -7px -9px 16px rgba(0,0,0,.55),
+    inset 5px 5px 12px rgba(255,255,255,.16),
+    0 0 0 1px rgba(255,255,255,.12),
+    0 6px 16px rgba(0,0,0,.45),
+    0 0 20px rgba(79,140,255,.38);
+}
+
+/* Breathing halo: the "it is still here" cue for a ball that is not hovered. */
+.rvs-float-ball-halo {
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+  border: 1px solid rgba(120,180,255,.45);
+  box-shadow: 0 0 16px rgba(79,140,255,.35), inset 0 0 12px rgba(79,140,255,.22);
+  animation: rvs-float-ball-breathe 3.2s ease-in-out infinite;
+  pointer-events: none;
+}
+
+/* Three meridian rings + one equator ring, in the ball's own 3D space. */
+.rvs-float-ball-rings {
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  transform-style: preserve-3d;
+  pointer-events: none;
+}
+
+.rvs-float-ball-rings i {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(255,255,255,.42);
+  box-shadow: 0 0 6px rgba(120,180,255,.45);
+  transform: rotateY(var(--ry, 0deg)) rotateX(var(--rx, 0deg));
+}
+
+.rvs-float-ball-rings i:nth-child(1) { --ry: 0deg; }
+.rvs-float-ball-rings i:nth-child(2) { --ry: 60deg; }
+.rvs-float-ball-rings i:nth-child(3) { --ry: 120deg; }
+.rvs-float-ball-rings i:nth-child(4) { --ry: 0deg; --rx: 90deg; opacity: .5; }
+
+.rvs-float-ball:hover .rvs-float-ball-rings,
+.rvs-float-ball:focus-visible .rvs-float-ball-rings {
+  animation: rvs-float-ball-spin 2.8s linear infinite;
+}
+
+.rvs-float-ball:hover .rvs-float-ball-rings i,
+.rvs-float-ball:focus-visible .rvs-float-ball-rings i {
+  border-color: rgba(190,225,255,.85);
+}
+
+.rvs-float-ball:hover .rvs-float-ball-sphere {
+  filter: brightness(1.08);
 }
 
 /* `outline: none` on the ball removed the only keyboard cue; restore it. */
 .rvs-float-ball:focus-visible {
-  background: var(--rvs-hover);
   outline: 2px solid var(--rvs-fg);
   outline-offset: 2px;
 }
 
 .rvs-float-ball-glyph {
+  position: relative;
+  z-index: 1;
   pointer-events: none;
+  color: #fff;
+  text-shadow: 0 1px 3px rgba(0,0,0,.65), 0 0 10px rgba(120,180,255,.9);
 }
 
 /* Unsaved edits stay visible while minimized. */
 .rvs-float-ball-dot {
   position: absolute;
-  top: 8px;
-  right: 8px;
-  width: 8px;
-  height: 8px;
+  top: 6px;
+  right: 6px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
   background: var(--rvs-git-m);
-  box-shadow: 0 0 0 2px var(--rvs-code-bg);
+  box-shadow: 0 0 0 2px var(--rvs-code-bg), 0 0 8px rgba(226,179,65,.8);
   pointer-events: none;
+}
+
+@keyframes rvs-float-ball-spin {
+  to { transform: rotateY(360deg); }
+}
+
+@keyframes rvs-float-ball-breathe {
+  0%, 100% { opacity: .45; }
+  50% { opacity: 1; }
+}
+
+@keyframes rvs-float-ball-peek {
+  0% { transform: scale(.72); opacity: .35; }
+  55% { transform: scale(1.14); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+/* Motion is decoration here; the ball is fully usable without it. */
+@media (prefers-reduced-motion: reduce) {
+  .rvs-float-ball,
+  .rvs-float-ball-halo,
+  .rvs-float-ball-rings {
+    animation: none !important;
+  }
 }
 
 /* While a drag/resize gesture runs the pointer must not select editor text. */

@@ -39,8 +39,15 @@ export declare const FLOAT_VIEWPORT_EDGE = 8;
 export declare const FLOAT_FONT_MIN = 9;
 export declare const FLOAT_FONT_MAX = 28;
 export declare const FLOAT_FONT_DEFAULT = 13;
-/** Diameter of the minimized ball, in pixels. */
-export declare const FLOAT_BALL_SIZE = 44;
+/**
+ * Diameter of the minimized ball, in pixels.
+ *
+ * 52 rather than 44: at 44 the ball was reported as easy to lose against the
+ * panel background ("有时候都找不到在哪"). The extra 8px buys room for the 3D
+ * sphere's rim/halo and a bigger click target without covering a code line or
+ * a toolbar button (the clamp keeps it fully on screen).
+ */
+export declare const FLOAT_BALL_SIZE = 52;
 /**
  * How far a pointer may travel and still count as a CLICK: the minimized window
  * is a single 44px ball, so "click restores / drag moves" has to be decided

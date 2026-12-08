@@ -421,6 +421,13 @@ export function FloatingEditorWindow(props: { ctx: Context }): ReactNode {
               }
             }}
           >
+            {/* Decorative 3D layers, all pointer-transparent: the frame owns the
+                drag, and the ball itself stays the single hit target. */}
+            <span className="rvs-float-ball-halo" aria-hidden="true" />
+            <span className="rvs-float-ball-sphere" aria-hidden="true" />
+            <span className="rvs-float-ball-rings" aria-hidden="true">
+              <i /><i /><i /><i />
+            </span>
             <span className="rvs-float-ball-glyph" aria-hidden="true">▣</span>
             {activeTab !== undefined && activeTab.dirty && (
               <span className="rvs-float-ball-dot" title={t('editor.unsaved')} aria-hidden="true" />
