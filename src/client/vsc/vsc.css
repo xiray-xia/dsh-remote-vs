@@ -734,6 +734,70 @@ body:not([data-ds-dark-theme]) .rvs-fi[data-icon='folder-open'] path {
 .rvs-git-x, .rvs-letter-x { color: var(--rvs-git-x); }
 .rvs-git-T, .rvs-letter-T { color: var(--rvs-git-m); }
 
+/**
+ * Light schemes: the status letter becomes a chip.
+ *
+ * Why: on a light panel the git tokens have to stay dark enough for the file NAME
+ * to read as text (`--rvs-git-m` #8a5c00 = 5.5:1), and a dark brown reads as
+ * ordinary text rather than a status — the same amber only looks vivid in the dark
+ * scheme because it is bright. A chip moves the signal from "hue of an 11 px
+ * glyph" to "shape + hue", so it stays obvious without weakening any text
+ * contrast. Every pair below measures >= 4.5:1 for its letter on BOTH the panel
+ * (#faf8ff) and the selected row (#e3d8ff) once the tint is composited
+ * (measured 2026-12-08, see scripts/check-git-status-colors.mjs).
+ *
+ * Dark schemes keep the plain coloured letter: there the token IS the vivid
+ * colour, so a chip would only add weight.
+ */
+body:not([data-ds-dark-theme]) .rvs-letter-M,
+body:not([data-ds-dark-theme]) .rvs-letter-A,
+body:not([data-ds-dark-theme]) .rvs-letter-D,
+body:not([data-ds-dark-theme]) .rvs-letter-R,
+body:not([data-ds-dark-theme]) .rvs-letter-C,
+body:not([data-ds-dark-theme]) .rvs-letter-U,
+body:not([data-ds-dark-theme]) .rvs-letter-q,
+body:not([data-ds-dark-theme]) .rvs-letter-x,
+body:not([data-ds-dark-theme]) .rvs-letter-T {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 15px;
+  padding: 0 2px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 1;
+}
+
+body:not([data-ds-dark-theme]) .rvs-letter-M,
+body:not([data-ds-dark-theme]) .rvs-letter-T {
+  background: rgba(226, 183, 20, .28);
+  color: #7c5200;
+}
+
+body:not([data-ds-dark-theme]) .rvs-letter-A,
+body:not([data-ds-dark-theme]) .rvs-letter-q {
+  background: rgba(26, 127, 55, .18);
+  color: #0f5d27;
+}
+
+body:not([data-ds-dark-theme]) .rvs-letter-D,
+body:not([data-ds-dark-theme]) .rvs-letter-U {
+  background: rgba(207, 34, 46, .16);
+  color: #9e1c26;
+}
+
+body:not([data-ds-dark-theme]) .rvs-letter-R,
+body:not([data-ds-dark-theme]) .rvs-letter-C {
+  background: rgba(9, 105, 218, .16);
+  color: #074a9c;
+}
+
+body:not([data-ds-dark-theme]) .rvs-letter-x {
+  background: rgba(87, 96, 106, .18);
+  color: #4a525b;
+}
+
 .rvs-rename-input {
   flex: 1;
   min-width: 0;
