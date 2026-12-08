@@ -43,8 +43,15 @@ export interface ExecOptions {
      * allowed 300 s, so these get {@link GIT_CHANNEL_LIMIT} slots — otherwise one
      * slow command parks an exec slot for minutes and the monitor/process panel/
      * agent tools queue behind it.
-     */
-    lane?: 'exec' | 'network' | 'git';
+     *
+     * `'monitor'` is the host-metrics sampler: it rides the DEDICATED monitor
+     * connection (with a fallback to the shared one) so a timer-driven probe never
+     * queues behind agent commands, and it spends the monitor's own single slot
+     * budget (one of its two slots) rather than one of the four exec slots. A sample
+     * that falls back spends the SHARED exec budget instead — the budget follows the
+     * connection that actually runs the probe.
+      */
+    lane?: 'exec' | 'network' | 'git' | 'monitor';
 }
 export interface ShellOptions {
     cols?: number;
@@ -152,6 +159,49 @@ export declare class RemotePool {
     private readonly forwardFallbackNoted;
     /** alias -> timestamp until which the dedicated forward connection is skipped. */
     private readonly forwardBlocked;
+    /**
+     * Dedicated connections for the MONITOR probe (one per alias).
+     *
+     * The fourth instance of the same argument (PTY / forward / SFTP), with one twist
+     * that decides its shape: monitoring is the only caller driven by a CLOCK, so it
+     * is the one whose failure mode is visible as "the panel says the host is busy
+     * while I am looking at it". The shared connection's exec budget (4) is spent by
+     * agent tools and the process panel; a 5 s sampler queued behind four long execs
+     * reports that as its own state. A dedicated connection gives the probe its own
+     * channel budget and its own TCP window, and — unlike a monitor table on the
+     * shared connection — it does not have to take a slot away from exec: the shared
+     * link's 9+1 ceiling is untouched, this link has its own `MaxSessions`.
+     *
+     * Cost: one extra handshake per alias the first time its monitor samples, plus
+     * one held TCP connection while the panel is visible (the 30-minute idle
+     * eviction applies once the last probe ends). A server that refuses the extra
+     * link is not a failure: `acquireMonitor` falls back to the shared connection,
+     * exactly like the other dedicated lanes.
+     */
+    private readonly monitorConns;
+    /** Aliases whose dedicated-monitor downgrade was already logged (once per alias). */
+    private readonly monitorFallbackNoted;
+    /** alias -> timestamp until which the dedicated monitor connection is skipped. */
+    private readonly monitorBlocked;
+    /**
+     * Aliases whose monitor samples ride the SHARED connection right now.
+     *
+     * Diagnostic, like `sftpFallback`: the numbers still work, the isolation is
+     * gone. `stats()` reports it so the monitor page can say why its own samples
+     * are competing with agent commands again instead of leaving the user to
+     * wonder why a 5 s timer sometimes arrives 30 s late.
+     */
+    private readonly monitorFallback;
+    /**
+     * Per-alias "the host entry changed" counter, bumped by `drop()`.
+     *
+     * A monitor dial that is in flight when the host is edited/removed must not
+     * write its verdicts (`monitorBlocked` / `monitorFallbackNoted`) back into a
+     * host that no longer exists: `drop()` just cleared them, and the "refused"
+     * story would be false for the NEXT host under the same alias. The generation
+     * captured before the dial is compared on failure.
+     */
+    private readonly dropGenerations;
     /** TOFU fingerprints observed this process (alias -> sha256). */
     private readonly hostKeys;
     /** Per-alias `setsid --wait` capability, probed once (see supportsSetsid). */
@@ -185,6 +235,15 @@ export declare class RemotePool {
      * tool waits.
      */
     private readonly gitSlots;
+    /**
+     * Channel budget of the MONITOR connection (see {@link MONITOR_CHANNEL_LIMIT}).
+     *
+     * On its OWN connection, unlike the network/git tables: the shared connection's
+     * ceiling is `MaxSessions` 10 and its 9+1 budget is deliberately full, so a
+     * monitor table there would have to take a slot from exec. The dedicated
+     * connection has its own allowance; this table only bounds the probe itself.
+     */
+    private readonly monitorSlots;
     /** Per-alias BROWSE SFTP session (see withBrowseSftp). */
     private readonly browsed;
     /** Per-alias connection health for the browser's status chip (see status). */
@@ -228,7 +287,7 @@ export declare class RemotePool {
     /**
      * The egress of the alias' LIVE connection, whichever class owns it.
      *
-     * All four classes open through the same resolved route, so the first one that
+     * All five classes open through the same resolved route, so the first one that
      * is up answers for the alias; the shared connection is preferred because it is
      * the one exec/browse (the surface the chip describes) rides.
      */
@@ -295,6 +354,43 @@ export declare class RemotePool {
     exec(alias: string, command: string, opts?: ExecOptions): Promise<RemoteExecResult>;
     /** The channel budget an exec spends, by lane (see `ExecOptions.lane`). */
     private execBudget;
+    /**
+     * Run one MONITOR probe: its own channel slot, its own connection when the host
+     * accepts one, the shared connection otherwise.
+     *
+     * The channel slot follows the connection the sample ACTUALLY rides (the same
+     * rule `withSftp` follows with `laneSlots`): the dedicated connection's own
+     * budget when the host accepted one, the SHARED exec table when it fell back.
+     * Charging a fallback sample to the monitor table would put a real channel on
+     * the shared link without a slot behind it, and the shared connection's 9+1
+     * ceiling (`MaxSessions` 10) would stop bounding anything.
+     *
+     * Health: a fallback sample reports the shared link's outcome (it IS that link);
+     * a sample on the dedicated connection does not touch the chip — the same
+     * `quiet` rule `forwardOut` follows, because the chip answers "is the shared
+     * link healthy", not "is the extra connection up".
+     */
+    private execMonitor;
+    /**
+     * The connection a monitor sample should ride: the dedicated one, else the
+     * shared one (recorded as the fallback).
+     *
+     * Same three-part shape as the PTY/forward/SFTP precedents, for the same
+     * reasons: `quiet` on the dial (a refused OPTIMIZATION says nothing about the
+     * shared link), a short own budget ({@link MONITOR_DEDICATED_BUDGET_MS}) so a
+     * refused extra connection cannot delay the sample past its poll interval, and a
+     * cooldown ({@link MONITOR_DEDICATED_BLOCK_MS}) so the next poll does not pay the
+     * same budget again. A success or `drop()` clears the cooldown.
+     */
+    private acquireMonitor;
+    /**
+     * Is this alias's dedicated monitor connection in its short cooldown?
+     *
+     * Expired entries are dropped eagerly so the map cannot grow per alias forever.
+     */
+    private monitorCoolingDown;
+    /** Park the dedicated monitor connection for one alias and log the downgrade, once. */
+    private blockMonitor;
     /** The exec body, run while the caller already holds a channel slot. */
     private runExec;
     /** Open an interactive PTY shell. The caller owns the channel lifecycle. */
@@ -492,6 +588,11 @@ export declare class RemotePool {
      * hot path (SCM polling, search, agent tools). A remote without a compatible
      * setsid keeps the pre-existing behaviour, where a timeout can only close the
      * channel, and says so in the log.
+     *
+     * The capability is a property of the HOST, not of one link, so the probe may
+     * ride any pooled connection: a monitor sample probes over its own dedicated
+     * connection instead of waking the shared one (otherwise "monitoring only"
+     * would still dial a second connection per host on the first sample).
      *
      * Only SUCCESS is remembered. A failed probe means "this host has no
      * setsid OR this one call did not get through", and folding the second case

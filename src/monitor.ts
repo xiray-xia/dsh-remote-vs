@@ -6,7 +6,7 @@
  * within the same second (several browser tabs, a manual refresh, the first
  * paint after a rail switch), so the sampler:
  *
- * - reuses a sample younger than `freshMs` (default 3 s, below the panel's 5 s
+ * - reuses a sample younger than `freshMs` (default 1 s, below the panel's 2 s
  *   poll) — a refresh storm costs one channel, not one per request;
  * - joins an in-flight sample instead of opening a second channel for the same
  *   alias (the pool's own slot budget would otherwise queue them for up to 30 s);
@@ -32,7 +32,12 @@ import {
 
 /** The slice of `RemotePool` the sampler needs (fake in gates, real at runtime). */
 export interface MetricsExecutor {
-  exec(alias: string, command: string, opts?: { timeoutMs?: number }): Promise<RemoteExecResult>
+  /**
+   * `lane: 'monitor'` is what routes the probe onto the host's DEDICATED monitor
+   * connection (falling back to the shared one), so the sampler never spends one
+   * of the four exec slots agent tools depend on.
+   */
+  exec(alias: string, command: string, opts?: { timeoutMs?: number; lane?: 'monitor' }): Promise<RemoteExecResult>
 }
 
 export interface HostMonitorOptions {
@@ -42,8 +47,14 @@ export interface HostMonitorOptions {
   freshMs?: number
 }
 
-/** Default reuse window: below the panel poll, above a refresh storm. */
-export const DEFAULT_FRESH_MS = 3_000
+/**
+ * Default reuse window: below the panel's 2 s floor, above a refresh storm.
+ *
+ * It has to UNDER the shortest poll interval or a 2 s cadence would silently
+ * become ~3 s (every second tick hitting the cache). 1 s still collapses the
+ * first paint + a manual refresh + several tabs into one probe.
+ */
+export const DEFAULT_FRESH_MS = 1_000
 
 interface CacheEntry {
   snapshot: RemoteHostMetrics
@@ -74,6 +85,8 @@ export function emptyMetrics(
     cpuCores: null,
     cpuModel: null,
     ip: null,
+    distro: null,
+    hostname: null,
     uptimeSeconds: null,
     load1: null,
     load5: null,
@@ -82,12 +95,21 @@ export function emptyMetrics(
     memUsedBytes: null,
     memTotalBytes: null,
     memPercent: null,
+    swapUsedBytes: null,
+    swapTotalBytes: null,
+    swapPercent: null,
     diskUsedBytes: null,
     diskTotalBytes: null,
     diskPercent: null,
     temperatureC: null,
     netRxBps: null,
     netTxBps: null,
+    netRxBytes: null,
+    netTxBytes: null,
+    procCount: null,
+    threadCount: null,
+    tcpCount: null,
+    udpCount: null,
   }
 }
 
@@ -145,7 +167,10 @@ export class HostMonitor {
   cached(): RemoteHostMetrics[] {
     return [...this.cache.values()]
       .map(entry => entry.snapshot)
-      .sort((left, right) => left.alias.localeCompare(right.alias))
+      // Code-unit order, the same rule the client's `sortMonitorAliases` uses: the
+      // browser re-sorts anyway, and a locale-dependent order would make the two
+      // halves disagree on the same alias set.
+      .sort((left, right) => (left.alias < right.alias ? -1 : left.alias > right.alias ? 1 : 0))
   }
 
   private async probe(alias: string): Promise<RemoteHostMetrics> {
@@ -153,7 +178,7 @@ export class HostMonitor {
     const startedAt = this.now()
     let result: RemoteExecResult
     try {
-      result = await this.pool.exec(alias, metricsCommand(), { timeoutMs: METRICS_TIMEOUT_MS })
+      result = await this.pool.exec(alias, metricsCommand(), { timeoutMs: METRICS_TIMEOUT_MS, lane: 'monitor' })
     } catch (error) {
       return emptyMetrics(alias, 'error', messageOf(error), startedAt)
     }
@@ -183,6 +208,8 @@ export class HostMonitor {
       cpuCores: parsed.cpuCores,
       cpuModel: parsed.cpuModel,
       ip: parsed.ip,
+      distro: parsed.distro,
+      hostname: parsed.hostname,
       uptimeSeconds: parsed.uptimeSeconds,
       load1: parsed.load?.[0] ?? null,
       load5: parsed.load?.[1] ?? null,
@@ -191,12 +218,21 @@ export class HostMonitor {
       memUsedBytes: parsed.memUsedBytes,
       memTotalBytes: parsed.memTotalBytes,
       memPercent: usedPercent(parsed.memUsedBytes, parsed.memTotalBytes),
+      swapUsedBytes: parsed.swapUsedBytes,
+      swapTotalBytes: parsed.swapTotalBytes,
+      swapPercent: usedPercent(parsed.swapUsedBytes, parsed.swapTotalBytes),
       diskUsedBytes: parsed.diskUsedBytes,
       diskTotalBytes: parsed.diskTotalBytes,
       diskPercent: usedPercent(parsed.diskUsedBytes, parsed.diskTotalBytes),
       temperatureC: parsed.temperatureC,
       netRxBps: rate?.rx ?? null,
       netTxBps: rate?.tx ?? null,
+      netRxBytes: parsed.net?.rx ?? null,
+      netTxBytes: parsed.net?.tx ?? null,
+      procCount: parsed.procCount,
+      threadCount: parsed.threadCount,
+      tcpCount: parsed.tcpCount,
+      udpCount: parsed.udpCount,
     }
 
     // Counters survive an unknown answer: after a timeout the next successful

@@ -108,7 +108,11 @@ export function ProcessesSection(props: {
     void load(false, false)
     }
     tick()
-    const timer = window.setInterval(tick, Math.max(2_000, props.intervalMs || PROCESS_POLL_MS))
+    // `ps` is a heavier probe than the metrics one, so it does not follow the
+    // monitor's 2 s high-frequency cadence: 5 s is its own floor. The pool/request
+    // budgets already keep one sample in flight per alias, so this only bounds how
+    // often the remote process table is rebuilt.
+    const timer = window.setInterval(tick, Math.max(5_000, props.intervalMs || PROCESS_POLL_MS))
     return () => window.clearInterval(timer)
   }, [expanded, props.visible, props.paused, alias, load, props.intervalMs])
 

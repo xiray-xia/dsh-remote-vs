@@ -67,15 +67,29 @@ export interface ParsedMetrics {
     cpuCores: number | null;
     cpuModel: string | null;
     ip: string | null;
+    /** `/etc/os-release` PRETTY_NAME, when the host has one. */
+    distro: string | null;
+    /** `/proc/sys/kernel/hostname` (read as a file, not a forked command). */
+    hostname: string | null;
     uptimeSeconds: number | null;
     load: [number, number, number] | null;
     cpu: CpuCounters | null;
     memTotalBytes: number | null;
     memUsedBytes: number | null;
+    swapTotalBytes: number | null;
+    swapUsedBytes: number | null;
     diskTotalBytes: number | null;
     diskUsedBytes: number | null;
     temperatureC: number | null;
     net: NetCounters | null;
+    /** Processes in the current PID namespace (`/proc/<pid>` entries). */
+    procCount: number | null;
+    /** Threads from `/proc/loadavg`'s `runnable/total` pair. */
+    threadCount: number | null;
+    /** TCP sockets allocated, from `/proc/net/sockstat` (`inuse`). */
+    tcpCount: number | null;
+    /** UDP sockets allocated, from `/proc/net/sockstat` (`inuse`). */
+    udpCount: number | null;
 }
 /**
  * The remote probe line.

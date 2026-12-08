@@ -90,6 +90,51 @@ const SFTP_DEDICATED_BUDGET_MS = (() => {
 const SFTP_DEDICATED_BLOCK_MS = 60_000
 
 /**
+ * How long one MONITOR sample waits for its DEDICATED connection before falling
+ * back to the shared one.
+ *
+ * Same argument as {@link SFTP_DEDICATED_BUDGET_MS}, from the other side of the
+ * request: the monitor polls on a timer while the panel is visible, so a server
+ * that silently DROPS the extra connection must not make every sample wait out the
+ * 45 s connect watchdog — the answer would arrive several poll intervals late and
+ * the panel would read "unknown" for a host that is perfectly reachable. Past this
+ * budget the probe rides the shared connection, which is exactly the behaviour
+ * before the lane existed.
+ *
+ * Override with DSH_REMOTE_VS_MONITOR_BUDGET_MS (milliseconds, >= 10).
+ */
+const MONITOR_DEDICATED_BUDGET_MS = (() => {
+  const raw = Number(process.env.DSH_REMOTE_VS_MONITOR_BUDGET_MS)
+  return Number.isFinite(raw) && raw >= 10 ? raw : 3_000
+})()
+
+/**
+ * How long a refused dedicated monitor connection is skipped per alias.
+ *
+ * Without it every poll (5 s by default) would re-dial the refused handshake. One
+ * minute covers the burst; `drop(alias)` (host edited/deleted) and a successful
+ * dedicated connection clear it immediately.
+ */
+const MONITOR_DEDICATED_BLOCK_MS = 60_000
+
+/**
+ * Channels the DEDICATED monitor connection may run at once.
+ *
+ * Two, for one concrete pair: the steady probe, plus the replacement started while
+ * a probe whose promise was forgotten (`HostMonitor.forget` on a host edit) is
+ * still in flight. The sampler's single-flight means a THIRD never happens in
+ * practice; the budget is non-blocking for exactly that reason (a forgotten probe
+ * must not make the next poll wait `CHANNEL_WAIT_MS`). This budget is NOT part of
+ * the shared connection's 9+1 ceiling — it lives on a connection of its own, whose
+ * `MaxSessions` (10) it does not share.
+ *
+ * A sample that FELL BACK to the shared connection does not spend this budget at
+ * all: it spends the shared exec table, like any other exec, so the 9+1 ledger
+ * stays true (`execMonitor` picks the table from the lane that actually runs).
+ */
+const MONITOR_CHANNEL_LIMIT = 2
+
+/**
  * Connection establishment timeout, including authentication.
  *
  * This was 15s, which is not a handshake budget so much as a CPU budget: on a
@@ -200,13 +245,13 @@ const GROUP_KILL_GRACE_MS = 3_000
  * is rarer, so one slot moved from exec to the git lane (git 2 → 3) and the
  * network lane stayed at two (push and pull must not serialize). The known cost:
  * exec concurrency drops from five to four, so an agent's background commands plus
- * a monitor sample plus the process panel plus the listening-port enumeration can
- * fill it and the fifth waits — bounded at 30 s with a readable message, and
+ * the process panel plus the listening-port enumeration can fill it and the fifth
+ * waits — bounded at 30 s with a readable message, and
  * visible as `Shared 4/4 · N queued` in the monitor. If exec turns out to be the
  * real bottleneck, move the slot back; the total must stay 9.
  *
- * The budget is PER CONNECTION, and the pool holds up to four connections per
- * alias, so the other classes (PTY/forward/SFTP) keep their own ceilings.
+ * The budget is PER CONNECTION, and the pool holds up to five connections per
+ * alias, so the other classes (PTY/forward/SFTP/monitor) keep their own ceilings.
  */
 const CHANNEL_LIMIT = 4
 
@@ -422,8 +467,15 @@ export interface ExecOptions {
    * allowed 300 s, so these get {@link GIT_CHANNEL_LIMIT} slots — otherwise one
    * slow command parks an exec slot for minutes and the monitor/process panel/
    * agent tools queue behind it.
-   */
-  lane?: 'exec' | 'network' | 'git'
+   *
+   * `'monitor'` is the host-metrics sampler: it rides the DEDICATED monitor
+   * connection (with a fallback to the shared one) so a timer-driven probe never
+   * queues behind agent commands, and it spends the monitor's own single slot
+   * budget (one of its two slots) rather than one of the four exec slots. A sample
+   * that falls back spends the SHARED exec budget instead — the budget follows the
+   * connection that actually runs the probe.
+    */
+  lane?: 'exec' | 'network' | 'git' | 'monitor'
 }
 
 export interface ShellOptions {
@@ -550,6 +602,49 @@ export class RemotePool {
   private readonly forwardFallbackNoted = new Set<string>()
   /** alias -> timestamp until which the dedicated forward connection is skipped. */
   private readonly forwardBlocked = new Map<string, number>()
+  /**
+   * Dedicated connections for the MONITOR probe (one per alias).
+   *
+   * The fourth instance of the same argument (PTY / forward / SFTP), with one twist
+   * that decides its shape: monitoring is the only caller driven by a CLOCK, so it
+   * is the one whose failure mode is visible as "the panel says the host is busy
+   * while I am looking at it". The shared connection's exec budget (4) is spent by
+   * agent tools and the process panel; a 5 s sampler queued behind four long execs
+   * reports that as its own state. A dedicated connection gives the probe its own
+   * channel budget and its own TCP window, and — unlike a monitor table on the
+   * shared connection — it does not have to take a slot away from exec: the shared
+   * link's 9+1 ceiling is untouched, this link has its own `MaxSessions`.
+   *
+   * Cost: one extra handshake per alias the first time its monitor samples, plus
+   * one held TCP connection while the panel is visible (the 30-minute idle
+   * eviction applies once the last probe ends). A server that refuses the extra
+   * link is not a failure: `acquireMonitor` falls back to the shared connection,
+   * exactly like the other dedicated lanes.
+   */
+  private readonly monitorConns = new Map<string, Pooled>()
+  /** Aliases whose dedicated-monitor downgrade was already logged (once per alias). */
+  private readonly monitorFallbackNoted = new Set<string>()
+  /** alias -> timestamp until which the dedicated monitor connection is skipped. */
+  private readonly monitorBlocked = new Map<string, number>()
+  /**
+   * Aliases whose monitor samples ride the SHARED connection right now.
+   *
+   * Diagnostic, like `sftpFallback`: the numbers still work, the isolation is
+   * gone. `stats()` reports it so the monitor page can say why its own samples
+   * are competing with agent commands again instead of leaving the user to
+   * wonder why a 5 s timer sometimes arrives 30 s late.
+   */
+  private readonly monitorFallback = new Set<string>()
+  /**
+   * Per-alias "the host entry changed" counter, bumped by `drop()`.
+   *
+   * A monitor dial that is in flight when the host is edited/removed must not
+   * write its verdicts (`monitorBlocked` / `monitorFallbackNoted`) back into a
+   * host that no longer exists: `drop()` just cleared them, and the "refused"
+   * story would be false for the NEXT host under the same alias. The generation
+   * captured before the dial is compared on failure.
+   */
+  private readonly dropGenerations = new Map<string, number>()
   /** TOFU fingerprints observed this process (alias -> sha256). */
   private readonly hostKeys = new Map<string, string>()
   /** Per-alias `setsid --wait` capability, probed once (see supportsSetsid). */
@@ -583,6 +678,15 @@ export class RemotePool {
    * tool waits.
    */
   private readonly gitSlots = new Map<string, Slots>()
+  /**
+   * Channel budget of the MONITOR connection (see {@link MONITOR_CHANNEL_LIMIT}).
+   *
+   * On its OWN connection, unlike the network/git tables: the shared connection's
+   * ceiling is `MaxSessions` 10 and its 9+1 budget is deliberately full, so a
+   * monitor table there would have to take a slot from exec. The dedicated
+   * connection has its own allowance; this table only bounds the probe itself.
+   */
+  private readonly monitorSlots = new Map<string, Slots>()
   /** Per-alias BROWSE SFTP session (see withBrowseSftp). */
   private readonly browsed = new Map<string, BrowseChannel>()
   /** Per-alias connection health for the browser's status chip (see status). */
@@ -598,13 +702,14 @@ export class RemotePool {
     // The host entry can change under an alias, so the capability answer goes
     // with the connection; the next exec probes again.
     this.setsidProbes.delete(alias)
-    // All four connections belong to the host: an edit/removal must end all.
+    // All five connections belong to the host: an edit/removal must end all.
     // (A transient error on ONE of them uses `evictFrom` for that map only, so
     // a shared-connection blip does not take live terminals/forwards down with it.)
     this.evictFrom(this.conns, alias)
     this.evictFrom(this.shellConns, alias)
     this.evictFrom(this.forwardConns, alias)
     this.evictFrom(this.sftpConns, alias)
+    this.evictFrom(this.monitorConns, alias)
     // Verdicts about the OLD connection do not survive the host: an edited host
     // (now allowed, or with a new address) must be retried and may be reported.
     this.forwardBlocked.delete(alias)
@@ -612,12 +717,17 @@ export class RemotePool {
     this.sftpBlocked.delete(alias)
     this.sftpFallbackNoted.delete(alias)
     this.sftpFallback.delete(alias)
+    this.monitorBlocked.delete(alias)
+    this.monitorFallbackNoted.delete(alias)
+    this.monitorFallback.delete(alias)
+    this.dropGenerations.set(alias, (this.dropGenerations.get(alias) ?? 0) + 1)
     // The old connection's channel budget goes with it too: this call ends the
     // connections, so their in-flight operations can only fail, and a budget row
     // left behind would make the NEXT connection start out looking busy.
     this.sftpSlots.delete(alias)
     this.netSlots.delete(alias)
     this.gitSlots.delete(alias)
+    this.monitorSlots.delete(alias)
   }
 
   /** Close every pooled connection. */
@@ -627,6 +737,7 @@ export class RemotePool {
       ...this.shellConns.keys(),
       ...this.forwardConns.keys(),
       ...this.sftpConns.keys(),
+      ...this.monitorConns.keys(),
     ])) {
       this.drop(alias)
     }
@@ -674,14 +785,15 @@ export class RemotePool {
       return {
         alias,
         state: entry?.state ?? 'idle',
-        // "open" = any of the FOUR connection classes (shared / PTY / forward /
-        // SFTP) is fully dialed. `connecting` means a DIAL is in flight (the
+        // "open" = any of the FIVE connection classes (shared / PTY / forward /
+        // SFTP / monitor) is fully dialed. `connecting` means a DIAL is in flight (the
         // pooled entry exists before the Client does), so that is not an open
         // connection yet.
         open: (pooled !== undefined && pooled.connecting === undefined)
           || (this.shellConns.get(alias)?.connecting === undefined && this.shellConns.has(alias))
           || (this.forwardConns.get(alias)?.connecting === undefined && this.forwardConns.has(alias))
-          || (this.sftpConns.get(alias)?.connecting === undefined && this.sftpConns.has(alias)),
+          || (this.sftpConns.get(alias)?.connecting === undefined && this.sftpConns.has(alias))
+          || (this.monitorConns.get(alias)?.connecting === undefined && this.monitorConns.has(alias)),
         ...(entry?.okAt === undefined ? {} : { okAt: entry.okAt }),
         ...(entry?.errorAt === undefined ? {} : { errorAt: entry.errorAt }),
         ...(entry?.error === undefined ? {} : { error: entry.error }),
@@ -707,6 +819,7 @@ export class RemotePool {
       ...this.shellConns.keys(),
       ...this.forwardConns.keys(),
       ...this.sftpConns.keys(),
+      ...this.monitorConns.keys(),
       ...this.health.keys(),
     ])
     try {
@@ -724,6 +837,7 @@ export class RemotePool {
           pty: this.laneOf(this.shellConns, alias),
           forward: this.laneOf(this.forwardConns, alias),
           sftp: this.laneOf(this.sftpConns, alias),
+          monitor: this.laneOf(this.monitorConns, alias),
         },
         slots: this.slotsOf(this.slots.get(alias)),
         // Absent while the dedicated SFTP connection has never been used: a zero
@@ -736,10 +850,15 @@ export class RemotePool {
         ...(this.netSlots.has(alias) ? { netSlots: this.slotsOf(this.netSlots.get(alias), NET_CHANNEL_LIMIT) } : {}),
         // …and for git commands.
         ...(this.gitSlots.has(alias) ? { gitSlots: this.slotsOf(this.gitSlots.get(alias), GIT_CHANNEL_LIMIT) } : {}),
+        // …and for the monitor probe's own connection. A zero-row would read as
+        // "the lane exists and is empty", which is a different statement from
+        // "this lane is not in play"; the same rule the two budgets above follow.
+        ...(this.monitorSlots.has(alias) ? { monitorSlots: this.slotsOf(this.monitorSlots.get(alias), MONITOR_CHANNEL_LIMIT) } : {}),
         // Only a DIALED shared connection has a route to report (the same rule as
         // `status()`): a route belongs to the link that took it.
         ...(sharedOpen && shared.egress !== undefined ? { egress: shared.egress } : {}),
         ...(this.sftpFallback.has(alias) ? { sftpFallback: true } : {}),
+        ...(this.monitorFallback.has(alias) ? { monitorFallback: true } : {}),
       }
     })
   }
@@ -766,12 +885,12 @@ export class RemotePool {
   /**
    * The egress of the alias' LIVE connection, whichever class owns it.
    *
-   * All four classes open through the same resolved route, so the first one that
+   * All five classes open through the same resolved route, so the first one that
    * is up answers for the alias; the shared connection is preferred because it is
    * the one exec/browse (the surface the chip describes) rides.
    */
   private liveEgress(alias: string): EgressInfo | undefined {
-    for (const map of [this.conns, this.forwardConns, this.shellConns, this.sftpConns]) {
+    for (const map of [this.conns, this.forwardConns, this.shellConns, this.sftpConns, this.monitorConns]) {
       const pooled = map.get(alias)
       if (pooled === undefined || pooled.connecting !== undefined) continue
       if (pooled.egress !== undefined) return pooled.egress
@@ -886,7 +1005,14 @@ export class RemotePool {
    * one budget and double-count on the other.
    */
   async exec(alias: string, command: string, opts: ExecOptions = {}): Promise<RemoteExecResult> {
+    // `bare` is the pool's own control path (the setsid probe, the group kill): it
+    // is never budgeted and never carries a lane. A caller that passes both gets
+    // the bare behaviour, because wrapping/budgeting a control command would
+    // recurse into the machinery that dispatched it.
     if (opts.bare === true) return this.runExec(alias, command, opts)
+    // The monitor probe is the one caller that runs on a timer: it gets its own
+    // connection (and its own slot table) instead of one of the four exec slots.
+    if (opts.lane === 'monitor') return this.execMonitor(alias, command, opts)
     const started = Date.now()
     const slots = this.execBudget(opts.lane)
     try {
@@ -921,18 +1047,165 @@ export class RemotePool {
     return this.slots
   }
 
+  /**
+   * Run one MONITOR probe: its own channel slot, its own connection when the host
+   * accepts one, the shared connection otherwise.
+   *
+   * The channel slot follows the connection the sample ACTUALLY rides (the same
+   * rule `withSftp` follows with `laneSlots`): the dedicated connection's own
+   * budget when the host accepted one, the SHARED exec table when it fell back.
+   * Charging a fallback sample to the monitor table would put a real channel on
+   * the shared link without a slot behind it, and the shared connection's 9+1
+   * ceiling (`MaxSessions` 10) would stop bounding anything.
+   *
+   * Health: a fallback sample reports the shared link's outcome (it IS that link);
+   * a sample on the dedicated connection does not touch the chip — the same
+   * `quiet` rule `forwardOut` follows, because the chip answers "is the shared
+   * link healthy", not "is the extra connection up".
+   */
+  private async execMonitor(
+    alias: string,
+    command: string,
+    opts: ExecOptions,
+  ): Promise<RemoteExecResult> {
+    const started = Date.now()
+    const fail = (error: string): RemoteExecResult => ({
+      success: false, exitCode: null, timedOut: false, stdout: '', stderr: '',
+      durationMs: Date.now() - started, error,
+    })
+    // The lane decision comes FIRST: the budget belongs to the link that carries
+    // the sample, and that is not known until the dedicated dial is attempted.
+    let lane: { connMap: Map<string, Pooled>; dedicated: boolean }
+    try {
+      lane = await this.acquireMonitor(alias)
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : String(error))
+    }
+    const slots = lane.dedicated ? this.monitorSlots : this.slots
+    if (lane.dedicated) {
+      // Non-blocking: the sampler already single-flights, so a busy monitor budget
+      // means a bug or a forgotten in-flight probe — waiting 30 s for it would
+      // recreate the "host is busy" symptom this lane exists to remove.
+      if (!this.tryAcquireSlot(alias, slots)) {
+        return fail('a monitor sample for this host is already in flight')
+      }
+    } else {
+      // The fallback IS the pre-lane behaviour: a normal exec on the shared
+      // connection, so it queues on the shared budget like everything else there.
+      try {
+        await this.acquireSlot(alias, slots)
+      } catch (error) {
+        return fail(error instanceof Error ? error.message : String(error))
+      }
+    }
+    try {
+      const result = await this.runExec(alias, command, opts, lane.connMap)
+      if (!lane.dedicated) {
+        // A sample that fell back is riding the shared link, so its outcome IS the
+        // shared link's outcome (same rule as the exec wrapper above).
+        if (result.error !== undefined && isConnectionFailure(result.error)) this.markError(alias, result.error)
+        else if (result.success || result.exitCode !== null) this.markOk(alias)
+      }
+      return result
+    } finally {
+      this.releaseSlot(alias, slots)
+    }
+  }
+
+  /**
+   * The connection a monitor sample should ride: the dedicated one, else the
+   * shared one (recorded as the fallback).
+   *
+   * Same three-part shape as the PTY/forward/SFTP precedents, for the same
+   * reasons: `quiet` on the dial (a refused OPTIMIZATION says nothing about the
+   * shared link), a short own budget ({@link MONITOR_DEDICATED_BUDGET_MS}) so a
+   * refused extra connection cannot delay the sample past its poll interval, and a
+   * cooldown ({@link MONITOR_DEDICATED_BLOCK_MS}) so the next poll does not pay the
+   * same budget again. A success or `drop()` clears the cooldown.
+   */
+  private async acquireMonitor(alias: string): Promise<{ connMap: Map<string, Pooled>; dedicated: boolean }> {
+    // A dedicated connection that is already POOLED is used even inside the
+    // cooldown: the cooldown only says "do not pay another dial now", not "never
+    // use the link we already have" — an abandoned dial may have succeeded after
+    // its deadline, and leaving it unused would let the panel claim the host
+    // refused a connection that is open right there.
+    const pooled = this.monitorConns.get(alias)
+    if (pooled !== undefined && pooled.connecting === undefined) {
+      this.monitorBlocked.delete(alias)
+      this.monitorFallback.delete(alias)
+      return { connMap: this.monitorConns, dedicated: true }
+    }
+    if (!this.monitorCoolingDown(alias)) {
+      const generation = this.dropGenerations.get(alias) ?? 0
+      const dialing = this.acquireIn(this.monitorConns, alias, true)
+      try {
+        await withDeadline(
+          dialing,
+          MONITOR_DEDICATED_BUDGET_MS,
+          `dedicated monitor connection to ${alias} did not settle within ${MONITOR_DEDICATED_BUDGET_MS / 1000}s`,
+        )
+        // A real dedicated connection clears the downgrade: the host accepts them.
+        this.monitorBlocked.delete(alias)
+        this.monitorFallback.delete(alias)
+        return { connMap: this.monitorConns, dedicated: true }
+      } catch (error) {
+        // The race's loser must never surface as an unhandled rejection: the pool
+        // still owns it (its own success/failure updates the map).
+        void dialing.catch(() => undefined)
+        // A dial that lost its alias (host edited/removed while connecting) is not
+        // a refusal: `drop()` already cleared the verdicts, and parking them again
+        // would leak them onto the next host under this alias.
+        if ((this.dropGenerations.get(alias) ?? 0) !== generation) throw error
+        this.blockMonitor(alias, error)
+      }
+    }
+    await this.acquire(alias)
+    this.monitorFallback.add(alias)
+    return { connMap: this.conns, dedicated: false }
+  }
+
+  /**
+   * Is this alias's dedicated monitor connection in its short cooldown?
+   *
+   * Expired entries are dropped eagerly so the map cannot grow per alias forever.
+   */
+  private monitorCoolingDown(alias: string): boolean {
+    const until = this.monitorBlocked.get(alias)
+    if (until === undefined) return false
+    if (Date.now() >= until) {
+      this.monitorBlocked.delete(alias)
+      return false
+    }
+    return true
+  }
+
+  /** Park the dedicated monitor connection for one alias and log the downgrade, once. */
+  private blockMonitor(alias: string, error: unknown): void {
+    this.monitorBlocked.set(alias, Date.now() + MONITOR_DEDICATED_BLOCK_MS)
+    if (this.monitorFallbackNoted.has(alias)) return
+    this.monitorFallbackNoted.add(alias)
+    const detail = error instanceof Error ? error.message : String(error ?? '')
+    // eslint-disable-next-line no-console
+    console.warn(`[dsh-remote-vs] dedicated monitor connection to ${alias} failed; using the shared one:`, detail)
+  }
+
   /** The exec body, run while the caller already holds a channel slot. */
-  private async runExec(alias: string, command: string, opts: ExecOptions = {}): Promise<RemoteExecResult> {
+  private async runExec(
+    alias: string,
+    command: string,
+    opts: ExecOptions = {},
+    connMap: Map<string, Pooled> = this.conns,
+  ): Promise<RemoteExecResult> {
     const started = Date.now()
     const timeoutMs = opts.timeoutMs ?? 60_000
     // Run the line in its own session, or the timeout below has nothing to kill
     // (see sessionLine). The probe is one extra channel per alias, not per
     // call; a remote that cannot host the wrapper keeps working unwrapped.
-    const session = opts.bare === true ? false : await this.supportsSetsid(alias)
+    const session = opts.bare === true ? false : await this.supportsSetsid(alias, connMap)
     let conn: Client
     try {
-      conn = await this.acquire(alias)
-      this.hold(alias)
+      conn = await this.acquireIn(connMap, alias)
+      this.holdIn(connMap, alias)
     } catch (error) {
       return {
         success: false, exitCode: null, timedOut: false, stdout: '', stderr: '',
@@ -959,7 +1232,7 @@ export class RemotePool {
           if (settled) return
           settled = true
           clearTimeout(timer)
-          this.release(alias)
+          this.releaseIn(connMap, alias)
           resolve({ ...result, durationMs: Date.now() - started })
         }
         /**
@@ -970,7 +1243,11 @@ export class RemotePool {
          */
         const killGroup = (signal: 'TERM' | 'KILL'): void => {
           if (pgid === undefined) return
-          void this.exec(alias, `kill -${signal} -- -${pgid}`, { timeoutMs: CONTROL_TIMEOUT_MS, bare: true }).catch(() => undefined)
+          // Signalled over the SAME link the command runs on: killing it through
+          // another connection would wake a link the operation never used (and for
+          // the monitor lane that is the shared connection we are avoiding).
+          void this.runExec(alias, `kill -${signal} -- -${pgid}`, { timeoutMs: CONTROL_TIMEOUT_MS, bare: true }, connMap)
+            .catch(() => undefined)
         }
         const terminateGroup = (): void => {
           killGroup('TERM')
@@ -1052,7 +1329,7 @@ export class RemotePool {
           } else {
             stream = channel
           }
-          this.countChannel(this.conns, alias, channel)
+          this.countChannel(connMap, alias, channel)
           channel.on('close', (code: number | null, signalName?: string | null) => {
             // An exit status is the server's proof the child is gone; the close
             // we send ourselves is not.
@@ -1121,7 +1398,7 @@ export class RemotePool {
         })
       })
     } catch (error) {
-      this.release(alias)
+      this.releaseIn(connMap, alias)
       return {
         success: false, exitCode: null, timedOut: false, stdout: '', stderr: '',
         durationMs: Date.now() - started, error: error instanceof Error ? error.message : String(error),
@@ -1898,6 +2175,10 @@ export class RemotePool {
   private budgetOf(slots: Map<string, Slots>): { limit: number; noun: string } {
     if (slots === this.netSlots) return { limit: NET_CHANNEL_LIMIT, noun: 'network operations' }
     if (slots === this.gitSlots) return { limit: GIT_CHANNEL_LIMIT, noun: 'git commands' }
+    // The monitor connection is not part of the shared-connection ledger either:
+    // it has its own `MaxSessions` and the sampler is single-flight, so the two
+    // slots only cover a steady probe plus a forgotten one being replaced.
+    if (slots === this.monitorSlots) return { limit: MONITOR_CHANNEL_LIMIT, noun: 'monitor samples' }
     // The dedicated file connection is not part of the shared-connection ledger,
     // so it keeps the ceiling the transfer measurement landed on.
     if (slots === this.sftpSlots) return { limit: SFTP_CHANNEL_LIMIT, noun: 'operations' }
@@ -1958,6 +2239,11 @@ export class RemotePool {
    * setsid keeps the pre-existing behaviour, where a timeout can only close the
    * channel, and says so in the log.
    *
+   * The capability is a property of the HOST, not of one link, so the probe may
+   * ride any pooled connection: a monitor sample probes over its own dedicated
+   * connection instead of waking the shared one (otherwise "monitoring only"
+   * would still dial a second connection per host on the first sample).
+   *
    * Only SUCCESS is remembered. A failed probe means "this host has no
    * setsid OR this one call did not get through", and folding the second case
    * into the first would be permanent: a single transient blip — a dropped
@@ -1966,10 +2252,11 @@ export class RemotePool {
    * disable the kill this wrapper exists to perform. Every other backoff in
    * this codebase retries rather than blacklisting; so does this one now.
    */
-  private supportsSetsid(alias: string): Promise<boolean> {
+  private supportsSetsid(alias: string, connMap: Map<string, Pooled> = this.conns): Promise<boolean> {
     const cached = this.setsidProbes.get(alias)
     if (cached !== undefined) return cached
-    const probe = this.exec(alias, SETSID_PROBE, { timeoutMs: CONTROL_TIMEOUT_MS, bare: true })
+    // `bare`: a capability probe must not spend a channel budget or wrap itself.
+    const probe = this.runExec(alias, SETSID_PROBE, { timeoutMs: CONTROL_TIMEOUT_MS, bare: true }, connMap)
       .then(result => result.stdout.includes(SETSID_PROBE_MARK), () => false)
     this.setsidProbes.set(alias, probe)
     void probe.then((supported) => {

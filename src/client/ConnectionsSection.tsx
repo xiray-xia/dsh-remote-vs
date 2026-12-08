@@ -3,11 +3,11 @@
  * process table.
  *
  * The pool is where "why is this slow" has an actual answer: one shared TCP
- * connection per host carries exec/git/monitor traffic, terminals and port
- * forwards dial their own, file operations ride a third, and each lane has a
+ * connection per host carries exec/git traffic, terminals and port forwards dial
+ * their own, file operations ride a third, monitoring a fourth, and each lane has a
  * channel budget. When a budget is full the work QUEUES — and that is invisible
  * from the file tree, where a slow listing just looks like a slow remote. So
- * the page prints the four lanes, their channel counts, the slot occupancy and
+ * the page prints the lanes, their channel counts, the slot occupancy and
  * the route the shared connection took.
  *
  * Cost rules, the same ones the process section above follows:
@@ -40,12 +40,16 @@ export const POOL_POLL_MS = 5_000
 /**
  * Rounds waiting for a channel on ANY budget of one host.
  *
- * All three budgets are queues the user can be stuck behind, so the badge, the
+ * Every budget is a queue the user can be stuck behind, so the badge, the
  * summary and the "a queue sorts first" rank count them together; which budget
  * is full is the per-line detail below the lanes.
  */
 export function queuedOf(host: RemoteHostPoolStats): number {
-  return host.slots.queued + (host.sftpSlots?.queued ?? 0) + (host.netSlots?.queued ?? 0) + (host.gitSlots?.queued ?? 0)
+  return host.slots.queued
+    + (host.sftpSlots?.queued ?? 0)
+    + (host.netSlots?.queued ?? 0)
+    + (host.gitSlots?.queued ?? 0)
+    + (host.monitorSlots?.queued ?? 0)
 }
 
 /**
@@ -59,6 +63,7 @@ export function queuedOf(host: RemoteHostPoolStats): number {
 export function channelsOf(host: RemoteHostPoolStats): number {
   const lanes = host.connections
   return lanes.shared.channels + lanes.pty.channels + lanes.forward.channels + lanes.sftp.channels
+    + (lanes.monitor?.channels ?? 0)
     + (lanes.helper?.channels ?? 0)
 }
 
@@ -130,7 +135,7 @@ function PoolLane(props: {
   )
 }
 
-/** One host's pool: the four lanes, then its channel budget(s). */
+/** One host's pool: the lanes, then its channel budget(s). */
 function PoolHost(props: { t: (key: string) => string; host: RemoteHostPoolStats }): ReactNode {
   const t = props.t
   const host = props.host
@@ -143,6 +148,9 @@ function PoolHost(props: { t: (key: string) => string; host: RemoteHostPoolStats
   // shared connection. Without this line the "file transfer: closed, 0 channels"
   // row would read as "files are down", which is the opposite of the truth.
   const fallback = host.sftpFallback === true ? t('pool.sftpFallback') : undefined
+  // The same sentence for the monitor lane: a refused extra connection means the
+  // samples ride the shared one, which is exactly when a 5 s poll can arrive late.
+  const monitorFallback = host.monitorFallback === true ? t('pool.monitorFallback') : undefined
   /**
    * The SSH helper (the p2 transport: the file/Git fast path).
    *
@@ -172,7 +180,18 @@ function PoolHost(props: { t: (key: string) => string; host: RemoteHostPoolStats
       <PoolLane t={t} label={t('pool.pty')} lane={host.connections.pty} />
       <PoolLane t={t} label={t('pool.forward')} lane={host.connections.forward} />
       <PoolLane t={t} label={t('pool.sftp')} lane={host.connections.sftp} fallback={fallback} />
-      {/* Fifth, and after the four pool lanes on purpose: the pool owns those,
+      {/* The monitor lane sits with the pool lanes (the pool owns it): its own
+          connection when the host accepts one, the shared one otherwise. Only
+          rendered when the Host reports it, so an older Host keeps the old table. */}
+      {host.connections.monitor !== undefined && (
+        <PoolLane
+          t={t}
+          label={t('pool.monitor')}
+          lane={host.connections.monitor}
+          fallback={monitorFallback}
+        />
+      )}
+      {/* Last, and after the pool lanes on purpose: the pool owns those,
           the p2 layer owns this one, and an absent key means "no helper to
           report" rather than "closed". */}
       {helper !== undefined && (
@@ -215,6 +234,18 @@ function PoolHost(props: { t: (key: string) => string; host: RemoteHostPoolStats
             .replace('{active}', String(host.gitSlots.active))
             .replace('{limit}', String(host.gitSlots.limit))
             .replace('{queued}', String(host.gitSlots.queued))}
+        </div>
+      )}
+      {/* The monitor connection's own budget (two slots): printed while a sample
+          is in flight, so "the monitor is sampling" is a number on the page
+          rather than an assumption. A sample that fell back spends the SHARED
+          budget instead, so this line is absent then by design. */}
+      {host.monitorSlots !== undefined && (
+        <div className="rvs-pool-slots">
+          {t('pool.monitorSlots')
+            .replace('{active}', String(host.monitorSlots.active))
+            .replace('{limit}', String(host.monitorSlots.limit))
+            .replace('{queued}', String(host.monitorSlots.queued))}
         </div>
       )}
     </div>

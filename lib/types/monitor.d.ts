@@ -6,7 +6,7 @@
  * within the same second (several browser tabs, a manual refresh, the first
  * paint after a rail switch), so the sampler:
  *
- * - reuses a sample younger than `freshMs` (default 3 s, below the panel's 5 s
+ * - reuses a sample younger than `freshMs` (default 1 s, below the panel's 2 s
  *   poll) — a refresh storm costs one channel, not one per request;
  * - joins an in-flight sample instead of opening a second channel for the same
  *   alias (the pool's own slot budget would otherwise queue them for up to 30 s);
@@ -21,8 +21,14 @@
 import type { RemoteExecResult, RemoteHostMetrics } from './protocol.ts';
 /** The slice of `RemotePool` the sampler needs (fake in gates, real at runtime). */
 export interface MetricsExecutor {
+    /**
+     * `lane: 'monitor'` is what routes the probe onto the host's DEDICATED monitor
+     * connection (falling back to the shared one), so the sampler never spends one
+     * of the four exec slots agent tools depend on.
+     */
     exec(alias: string, command: string, opts?: {
         timeoutMs?: number;
+        lane?: 'monitor';
     }): Promise<RemoteExecResult>;
 }
 export interface HostMonitorOptions {
@@ -31,8 +37,14 @@ export interface HostMonitorOptions {
     /** Snapshot reuse window. Deliberately below the panel's 5 s poll. */
     freshMs?: number;
 }
-/** Default reuse window: below the panel poll, above a refresh storm. */
-export declare const DEFAULT_FRESH_MS = 3000;
+/**
+ * Default reuse window: below the panel's 2 s floor, above a refresh storm.
+ *
+ * It has to UNDER the shortest poll interval or a 2 s cadence would silently
+ * become ~3 s (every second tick hitting the cache). 1 s still collapses the
+ * first paint + a manual refresh + several tabs into one probe.
+ */
+export declare const DEFAULT_FRESH_MS = 1000;
 /** Every field null: an honest "we did not get an answer". */
 export declare function emptyMetrics(alias: string, state: 'unknown' | 'error', reason: string, sampledAt: number): RemoteHostMetrics;
 export declare class HostMonitor {

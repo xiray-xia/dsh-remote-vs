@@ -73,15 +73,29 @@ export interface ParsedMetrics {
   cpuCores: number | null
   cpuModel: string | null
   ip: string | null
+  /** `/etc/os-release` PRETTY_NAME, when the host has one. */
+  distro: string | null
+  /** `/proc/sys/kernel/hostname` (read as a file, not a forked command). */
+  hostname: string | null
   uptimeSeconds: number | null
   load: [number, number, number] | null
   cpu: CpuCounters | null
   memTotalBytes: number | null
   memUsedBytes: number | null
+  swapTotalBytes: number | null
+  swapUsedBytes: number | null
   diskTotalBytes: number | null
   diskUsedBytes: number | null
   temperatureC: number | null
   net: NetCounters | null
+  /** Processes in the current PID namespace (`/proc/<pid>` entries). */
+  procCount: number | null
+  /** Threads from `/proc/loadavg`'s `runnable/total` pair. */
+  threadCount: number | null
+  /** TCP sockets allocated, from `/proc/net/sockstat` (`inuse`). */
+  tcpCount: number | null
+  /** UDP sockets allocated, from `/proc/net/sockstat` (`inuse`). */
+  udpCount: number | null
 }
 
 /**
@@ -103,11 +117,38 @@ export function metricsCommand(): string {
     `printf '%s load %s\\n' '${mark}' "$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null)"`,
     `printf '%s cpu %s\\n' '${mark}' "$(awk '/^cpu /{print $2,$3,$4,$5,$6,$7,$8,$9; exit}' /proc/stat 2>/dev/null)"`,
     `printf '%s mem %s\\n' '${mark}' "$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} /^MemFree:/{f=$2} /^Buffers:/{b=$2} /^Cached:/{c=$2} END{if(t=="")exit; if(a=="")a=f+b+c; printf "%s %s", t, a}' /proc/meminfo 2>/dev/null)"`,
+    // Swap is the other pair in the same file. A host WITHOUT swap answers `0 0`
+    // (a real zero, shown as "no swap"); a host whose /proc/meminfo cannot be read
+    // answers nothing (unknown). That distinction is the whole point of the line.
+    `printf '%s swap %s\\n' '${mark}' "$(awk '/^SwapTotal:/{t=$2} /^SwapFree:/{f=$2} END{if(t=="")exit; printf "%s %s", t, f}' /proc/meminfo 2>/dev/null)"`,
     `printf '%s disk %s\\n' '${mark}' "$(df -Pk / 2>/dev/null | awk 'NR==2{print $2, $3}')"`,
-    `printf '%s net %s\\n' '${mark}' "$(awk 'NR>2{iface=$1; sub(/:$/,"",iface); if(iface=="lo")next; rx+=$2; tx+=$10} END{printf "%s %s", rx+0, tx+0}' /proc/net/dev 2>/dev/null)"`,
+    // `n` guards an empty-but-readable /proc/net/dev: no interface row means the
+    // counters were not read, so the line prints nothing (unknown) instead of
+    // `0 0` — the same rule the swap/socks lines follow.
+    `printf '%s net %s\\n' '${mark}' "$(awk 'NR>2{iface=$1; sub(/:$/,"",iface); if(iface=="lo")next; rx+=$2; tx+=$10; n++} END{if(n==0)exit; printf "%s %s", rx+0, tx+0}' /proc/net/dev 2>/dev/null)"`,
     `printf '%s temp %s\\n' '${mark}' "$(for f in /sys/class/thermal/thermal_zone*/temp; do if [ -r "$f" ]; then cat "$f"; break; fi; done 2>/dev/null)"`,
     `printf '%s model %s\\n' '${mark}' "$(awk -F: '/model name/{sub(/^[ \\t]+/,"",$2); print $2; exit}' /proc/cpuinfo 2>/dev/null)"`,
     `printf '%s ip %s\\n' '${mark}' "$(hostname -I 2>/dev/null | awk '{print $1}')"`,
+    // Process count without `ps`: the numeric entries of /proc are the processes
+    // this PID namespace can see (a container answers with its own count). Pure
+    // shell builtins — one loop, no fork.
+    `printf '%s procs %s\\n' '${mark}' "$(n=0; for d in /proc/[0-9]*; do [ -d "$d" ] && n=$((n+1)); done; printf '%s' "$n")"`,
+    // Thread count comes free with loadavg: `runnable/total`, and that total is the
+    // kernel's thread count (kernel threads included). No `ps -eLf` needed.
+    `printf '%s threads %s\\n' '${mark}' "$(awk '{split($4,a,"/"); print a[2]; exit}' /proc/loadavg 2>/dev/null)"`,
+    // TCP/UDP socket counts without `ss`: the kernel's own allocation count, IPv4
+    // and IPv6 summed. The two families live in DIFFERENT files, and a missing file
+    // makes awk exit 2 without running END, so each path is guarded and only the
+    // readable ones are passed to one awk (see the note above the probe).
+    // `inuse` differs from `ss -t | wc -l` (which lists non-listening sockets only
+    // by default) — the UI says "sockets", not "connections".
+    `printf '%s socks %s\\n' '${mark}' "$(s=''; for f in /proc/net/sockstat /proc/net/sockstat6; do [ -r "$f" ] && s="$s $f"; done; [ -n "$s" ] && awk '/^TCP:/{t=$3} /^UDP:/{u=$3} /^TCP6:/{t6=$3} /^UDP6:/{u6=$3} END{if(t==""&&t6=="")exit; printf "%s %s", t+t6, u+u6}' $s)"`,
+    // The distribution name, so a card can say "Debian 12" instead of only
+    // "Linux 6.1.0". Quoted and unquoted PRETTY_NAME both come out bare. Two
+    // candidate paths (os-release(5): /etc may be read-only or empty), each
+    // guarded: an unreadable file would make awk exit 2 and print nothing.
+    `printf '%s distro %s\\n' '${mark}' "$(for f in /etc/os-release /usr/lib/os-release; do [ -r "$f" ] || continue; v=$(awk -F= '/^PRETTY_NAME=/{sub(/^"/,"",$2); sub(/"$/,"",$2); print $2; exit}' "$f"); [ -n "$v" ] && { printf '%s' "$v"; break; }; done)"`,
+    `printf '%s hostname %s\\n' '${mark}' "$(IFS= read -r h </proc/sys/kernel/hostname 2>/dev/null && printf '%s' "$h")"`,
     `printf '%s end\\n' '${mark}'`,
   ].join('\n')
 }
@@ -120,15 +161,23 @@ const EMPTY: Omit<ParsedMetrics, 'state' | 'reason'> = {
   cpuCores: null,
   cpuModel: null,
   ip: null,
+  distro: null,
+  hostname: null,
   uptimeSeconds: null,
   load: null,
   cpu: null,
   memTotalBytes: null,
   memUsedBytes: null,
+  swapTotalBytes: null,
+  swapUsedBytes: null,
   diskTotalBytes: null,
   diskUsedBytes: null,
   temperatureC: null,
   net: null,
+  procCount: null,
+  threadCount: null,
+  tcpCount: null,
+  udpCount: null,
 }
 
 function unavailable(reason: string): ParsedMetrics {
@@ -210,6 +259,14 @@ export function parseMetrics(stdout: string, options: MetricsParseOptions): Pars
     ? null
     : Math.max(0, memTotalBytes - memAvailableKb * 1024)
 
+  const swapTokens = tokensOf(facts.get('swap'))
+  const swapTotalKb = swapTokens.length >= 2 ? numberFrom(swapTokens[0]) : null
+  const swapFreeKb = swapTokens.length >= 2 ? numberFrom(swapTokens[1]) : null
+  const swapTotalBytes = swapTotalKb === null ? null : swapTotalKb * 1024
+  const swapUsedBytes = swapTotalBytes === null || swapFreeKb === null
+    ? null
+    : Math.max(0, swapTotalBytes - swapFreeKb * 1024)
+
   const diskTokens = tokensOf(facts.get('disk'))
   const diskTotalKb = diskTokens.length >= 2 ? numberFrom(diskTokens[0]) : null
   const diskUsedKb = diskTokens.length >= 2 ? numberFrom(diskTokens[1]) : null
@@ -225,6 +282,14 @@ export function parseMetrics(stdout: string, options: MetricsParseOptions): Pars
   const net: NetCounters | null = netTokens.length >= 2
     ? { rx: Number(netTokens[0]) || 0, tx: Number(netTokens[1]) || 0 }
     : null
+
+  // The probe sums IPv4 (`sockstat`) and IPv6 (`sockstat6`) into one pair. A host
+  // without either file answers nothing and stays unknown; a HALF-written line
+  // (only one of the two protocols) is not half a measurement — both sides are
+  // dropped, the same "unknown, never a guessed zero" rule as everywhere else.
+  const sockTokens = tokensOf(facts.get('socks'))
+  const tcpCount = sockTokens.length >= 2 ? intFrom(sockTokens[0]) : null
+  const udpCount = sockTokens.length >= 2 ? intFrom(sockTokens[1]) : null
 
   const temperatureMilli = intFrom(facts.get('temp'))
   const temperatureC = temperatureMilli === null ? null : temperatureMilli / 1000
@@ -242,15 +307,23 @@ export function parseMetrics(stdout: string, options: MetricsParseOptions): Pars
     cpuCores: intFrom(facts.get('cores')),
     cpuModel: textOf(facts, 'model'),
     ip: tokensOf(facts.get('ip'))[0] ?? null,
+    distro: textOf(facts, 'distro'),
+    hostname: textOf(facts, 'hostname'),
     uptimeSeconds: numberFrom(facts.get('uptime')),
     load,
     cpu,
     memTotalBytes,
     memUsedBytes,
+    swapTotalBytes,
+    swapUsedBytes,
     diskTotalBytes,
     diskUsedBytes,
     temperatureC,
     net,
+    procCount: intFrom(facts.get('procs')),
+    threadCount: intFrom(facts.get('threads')),
+    tcpCount,
+    udpCount,
   }
 }
 

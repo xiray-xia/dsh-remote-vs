@@ -3,11 +3,11 @@
  * process table.
  *
  * The pool is where "why is this slow" has an actual answer: one shared TCP
- * connection per host carries exec/git/monitor traffic, terminals and port
- * forwards dial their own, file operations ride a third, and each lane has a
+ * connection per host carries exec/git traffic, terminals and port forwards dial
+ * their own, file operations ride a third, monitoring a fourth, and each lane has a
  * channel budget. When a budget is full the work QUEUES — and that is invisible
  * from the file tree, where a slow listing just looks like a slow remote. So
- * the page prints the four lanes, their channel counts, the slot occupancy and
+ * the page prints the lanes, their channel counts, the slot occupancy and
  * the route the shared connection took.
  *
  * Cost rules, the same ones the process section above follows:
@@ -30,7 +30,7 @@ export declare const POOL_POLL_MS = 5000;
 /**
  * Rounds waiting for a channel on ANY budget of one host.
  *
- * All three budgets are queues the user can be stuck behind, so the badge, the
+ * Every budget is a queue the user can be stuck behind, so the badge, the
  * summary and the "a queue sorts first" rank count them together; which budget
  * is full is the per-line detail below the lanes.
  */

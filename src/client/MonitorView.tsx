@@ -17,13 +17,20 @@ import {
   combineDomain,
   emptyHistory,
   formatAgeShort,
+  formatBytes,
   formatCapacity,
   formatPercent,
   formatRate,
+  formatSockets,
+  formatSwap,
   formatTemperature,
   formatUptime,
+  lastOkFor,
   metricTone,
   placeholderMetrics,
+  pruneLastOk,
+  recordLastOk,
+  sortMonitorAliases,
   sparklinePath,
   type MetricHistory,
 } from './metrics-model.ts'
@@ -43,11 +50,17 @@ const INTERVAL_KEY = 'dsh-remote-vs.monitor.interval'
  * The refresh-interval setting.
  *
  * `MONITOR_POLL_MS` stays the default and the documented cadence; the other
- * choices exist for slow links / many hosts. The value is validated against
- * this list on read, so a hand-edited localStorage value cannot turn the poll
- * into a 1 ms loop.
+ * choices exist for slow links / many hosts, and 2 s is the high-frequency floor.
+ * The value is validated against this list on read, so a hand-edited localStorage
+ * value cannot turn the poll into a 1 ms loop.
+ *
+ * Why 2 s is the floor and not 1 s: each frame is one POSIX probe (~17 execve on
+ * the host, measured), one SSH channel, and one sparkline point. At 2 s that is
+ * ~8 processes/s on a weak ARM box; at 1 s it doubles for no extra information,
+ * and the 150-point history would cover one minute. The dedicated monitor
+ * connection is what makes the 2 s cadence honest (no exec-slot queueing).
  */
-export const INTERVAL_CHOICES = [5_000, 10_000, 30_000] as const
+export const INTERVAL_CHOICES = [2_000, 5_000, 10_000, 30_000] as const
 
 function readIntervalMs(): number {
   try {
@@ -201,10 +214,21 @@ function Gauge(props: {
   )
 }
 
-/** One small static fact (temperature, uptime, load, network). */
-function Fact(props: { label: string; value: string; title?: string }): ReactNode {
+/**
+ * One small static fact (temperature, uptime, load, network).
+ *
+ * `detail` is the full sentence a screen reader gets when the panel can only show
+ * a short value (the process/thread pair and the since-boot totals live in a
+ * `title` tooltip otherwise, which a keyboard/screen-reader user cannot reach).
+ */
+function Fact(props: { label: string; value: string; title?: string; detail?: string }): ReactNode {
   return (
-    <div className="rvs-monitor-fact" title={props.title}>
+    <div
+      className="rvs-monitor-fact"
+      title={props.title}
+      role={props.detail === undefined ? undefined : 'group'}
+      aria-label={props.detail}
+    >
       <div className="rvs-monitor-fact-label">{props.label}</div>
       <div className="rvs-monitor-fact-value">{props.value}</div>
     </div>
@@ -307,6 +331,15 @@ export function MonitorView(props: {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [samples, setSamples] = useState<Record<string, RemoteHostMetrics>>({})
   const [histories, setHistories] = useState<Record<string, MetricHistory>>({})
+  /**
+   * Per-alias time of the last HEALTHY sample, browser-side only.
+   *
+   * It survives the error placeholder that overwrites `samples`, which is the
+   * whole point: "sample failed" without "last healthy 2m ago" cannot tell a
+   * blip from a host that has been down since lunch. In memory only — the panel
+   * still persists nothing but its two settings.
+   */
+  const [lastOk, setLastOk] = useState<Record<string, number>>({})
   const [paused, setPaused] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   /** Aliases with a sample request in flight (a second interval tick is a no-op). */
@@ -328,6 +361,15 @@ export function MonitorView(props: {
   const aliasesRef = useRef<string[]>(aliases)
   aliasesRef.current = aliases
 
+  /** Host list identity for the "last healthy" pruning effect below. */
+  const hostsKey = props.hosts.map(host => host.alias).join('|')
+  // A deleted host re-created under the same alias must not inherit the old
+  // machine's "last healthy" time; the store never reuses a timestamp for us.
+  // `hostsKey` is the dependency because the array identity changes per publish.
+  useEffect(() => {
+    setLastOk(previous => pruneLastOk(previous, props.hosts.map(host => host.alias)))
+  }, [hostsKey])
+
   const currentAlias = currentHostAlias(props.hosts, workspaceAlias)
   const selectValue: string = useMemo(() => {
     if (scope === 'all') return 'all'
@@ -347,6 +389,7 @@ export function MonitorView(props: {
         if (!alive.current) return
         setSamples(previous => ({ ...previous, [alias]: metrics }))
         setHistories(previous => ({ ...previous, [alias]: appendMetrics(previous[alias] ?? emptyHistory(), metrics) }))
+        setLastOk(previous => recordLastOk(previous, alias, metrics.state, metrics.sampledAt))
       } catch (error) {
         if (!alive.current) return
         const reason = error instanceof RemoteApiError ? error.message : String(error)
@@ -427,12 +470,37 @@ export function MonitorView(props: {
     const history = histories[alias] ?? emptyHistory()
     const memPercent = metrics.memPercent
     const diskPercent = metrics.diskPercent
+    // A host with no swap answers 0/0 (a real zero); only a host that could not
+    // answer is "unknown". `formatSwap` owns that order — doing it here once
+    // already got the two branches backwards.
+    const swapText = formatSwap(
+      metrics.swapTotalBytes,
+      metrics.swapPercent,
+      unknown,
+      t('monitor.noSwap'),
+    )
+    const processTitle = metrics.procCount === null && metrics.threadCount === null
+      ? undefined
+      : t('monitor.procThreads')
+        .replace('{procs}', metrics.procCount === null ? unknown : String(metrics.procCount))
+        .replace('{threads}', metrics.threadCount === null ? unknown : String(metrics.threadCount))
+    const totalTitle = metrics.netRxBytes === null && metrics.netTxBytes === null
+      ? undefined
+      : t('monitor.netTotal')
+        .replace('{rx}', metrics.netRxBytes === null ? unknown : formatBytes(metrics.netRxBytes))
+        .replace('{tx}', metrics.netTxBytes === null ? unknown : formatBytes(metrics.netTxBytes))
     const loadText = metrics.load1 === null || metrics.load5 === null || metrics.load15 === null
       ? unknown
       : [metrics.load1, metrics.load5, metrics.load15].map(value => value.toFixed(2)).join(' / ')
     const netText = metrics.netRxBps === null && metrics.netTxBps === null
       ? unknown
       : `${metrics.netRxBps === null ? unknown : formatRate(metrics.netRxBps)} ↓ / ${metrics.netTxBps === null ? unknown : formatRate(metrics.netTxBps)} ↑`
+    // Identity line: the distribution leads (it is the fact a user recognises),
+    // then the kernel/CPU/IP the card already showed. A missing part is dropped
+    // rather than printed as an empty separator.
+    const identity = [metrics.distro, metrics.kernel, metrics.cpuModel, metrics.ip]
+      .filter((value): value is string => value !== null && value !== '')
+    const lastOkAt = lastOkFor(lastOk, alias, state)
     return (
       <div className={`rvs-monitor-card ${state}`}>
         <div className="rvs-monitor-head">
@@ -444,6 +512,11 @@ export function MonitorView(props: {
         <div className="rvs-monitor-sub">
           <span className={`rvs-monitor-state ${state}`}>{label}</span>
           <span className="rvs-monitor-age">{ageLabel(metrics)}</span>
+          {lastOkAt !== undefined && (
+            <span className="rvs-monitor-age" title={t('monitor.lastOkHint')}>
+              {t('monitor.lastOk').replace('{age}', formatAgeShort(Date.now() - lastOkAt))}
+            </span>
+          )}
           {metrics.reason !== undefined && (
             <span className="rvs-monitor-reason" title={metrics.reason}>{t('monitor.reason').replace('{reason}', metrics.reason)}</span>
           )}
@@ -481,9 +554,26 @@ export function MonitorView(props: {
               <Fact label={t('monitor.uptime')} value={metrics.uptimeSeconds === null ? unknown : formatUptime(metrics.uptimeSeconds)} />
               <Fact label={t('monitor.load')} value={loadText} />
               <Fact
+                label={t('monitor.swap')}
+                value={swapText}
+                title={metrics.swapUsedBytes !== null && metrics.swapTotalBytes !== null && metrics.swapTotalBytes > 0
+                  ? formatCapacity(metrics.swapUsedBytes, metrics.swapTotalBytes)
+                  : undefined}
+                detail={metrics.swapUsedBytes !== null && metrics.swapTotalBytes !== null && metrics.swapTotalBytes > 0
+                  ? formatCapacity(metrics.swapUsedBytes, metrics.swapTotalBytes)
+                  : undefined}
+              />
+              <Fact
                 label={t('monitor.net')}
                 value={netText}
-                title={metrics.netRxBps === null && metrics.netTxBps === null ? t('monitor.warming') : undefined}
+                title={totalTitle}
+                detail={totalTitle}
+              />
+              <Fact
+                label={t('monitor.sockets')}
+                value={formatSockets(metrics.tcpCount, metrics.udpCount, unknown)}
+                title={processTitle}
+                detail={processTitle}
               />
             </div>
             <div className="rvs-monitor-sparks">
@@ -492,10 +582,8 @@ export function MonitorView(props: {
               <Spark label={t('monitor.netHistory')} values={history.netRx} valuesAlt={history.netTx} tone="net" empty={t('monitor.warming')} />
               <Spark label={t('monitor.tempHistory')} values={history.temp} tone="temp" empty={t('monitor.unknown')} />
             </div>
-            <div className="rvs-monitor-hint">
-              {metrics.kernel === null
-                ? t('monitor.linuxOnly')
-                : `${metrics.kernel}${metrics.cpuModel === null ? '' : ` · ${metrics.cpuModel}`}${metrics.ip === null ? '' : ` · ${metrics.ip}`}`}
+            <div className="rvs-monitor-hint" title={metrics.hostname ?? undefined}>
+              {identity.length === 0 ? t('monitor.linuxOnly') : identity.join(' · ')}
             </div>
           </>
         ) : (
@@ -514,19 +602,25 @@ export function MonitorView(props: {
             .replace('{ok}', String(okCount))
             .replace('{total}', String(targets.length))}
         </div>
-        {targets.map((alias) => {
+        {sortMonitorAliases(targets, alias => samples[alias]?.state ?? 'pending').map((alias) => {
           const metrics = samples[alias]
           const state: RemoteMetricsState = metrics?.state ?? 'unknown'
           const label = stateLabel(state)
           const cpuPercent = metrics?.cpuPercent ?? null
           const memPercent = metrics?.memPercent ?? null
+          const lastOkAt = lastOkFor(lastOk, alias, state)
+          // "Failed" alone cannot distinguish a blip from a host that has been
+          // down for an hour; the tooltip carries the last healthy time.
+          const rowTitle = lastOkAt !== undefined
+            ? `${t('monitor.inspect')} · ${t('monitor.lastOk').replace('{age}', formatAgeShort(Date.now() - lastOkAt))}`
+            : t('monitor.inspect')
           return (
             <button
               key={alias}
               type="button"
               className={`rvs-monitor-row ${state}`}
               onClick={() => choose(`host:${alias}`)}
-              title={t('monitor.inspect')}
+              title={rowTitle}
             >
               <span className="rvs-monitor-row-top">
                 <span className={`rvs-monitor-dot ${state}`} role="img" aria-label={label} />
@@ -619,6 +713,7 @@ export function MonitorView(props: {
             value={String(intervalMs)}
             onChange={chooseInterval}
             options={[
+              { id: '2000', label: t('monitor.interval2') },
               { id: '5000', label: t('monitor.interval5') },
               { id: '10000', label: t('monitor.interval10') },
               { id: '30000', label: t('monitor.interval30') },

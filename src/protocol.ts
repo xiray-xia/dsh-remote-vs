@@ -393,9 +393,9 @@ export interface RemotePoolSlots {
  */
 export interface RemoteHostPoolStats {
   alias: string
-  /** The four connection classes the pool can hold for one host. */
+  /** The five connection classes the pool can hold for one host. */
   connections: {
-    /** Everything that is not isolated: exec, git, monitor, helper, agent tools. */
+    /** Everything that is not isolated: exec, git, helper, agent tools, short commands. */
     shared: RemotePoolLane
     /** Interactive terminals (their own connection). */
     pty: RemotePoolLane
@@ -403,6 +403,15 @@ export interface RemoteHostPoolStats {
     forward: RemotePoolLane
     /** File operations: browse, read, write, upload, download (their own connection). */
     sftp: RemotePoolLane
+    /**
+     * Host-metrics sampling (its own connection, with a fallback to the shared one).
+     *
+     * Optional like `helper`: a Host that predates the dedicated monitor connection
+     * omits the key rather than reporting a closed lane it never had. When present,
+     * `channels` is the sample probe in flight and `held` pins the connection for
+     * the duration of that probe.
+     */
+    monitor?: RemotePoolLane
     /**
      * The SSH helper (p2 transport: the file/Git fast path).
      *
@@ -430,13 +439,26 @@ export interface RemoteHostPoolStats {
    * Channel budget of the GIT-COMMAND lane (git status / diff / log, the session
    * ledger's own scans, and the SCM panel's local writes such as commit / stage).
    *
-   * A repository-wide `git status` is the longest single command the plugin runs
-   * outside the network verbs (300 s by default, 30 min at the ceiling) and it
-   * shares the connection with monitoring, the process panel and agent tools. Its
-   * own budget keeps a slow command from spending the exec slots those poll on.
+     * A repository-wide `git status` is the longest single command the plugin runs
+     * outside the network verbs (300 s by default, 30 min at the ceiling) and it
+     * shares the connection with the process panel and agent tools. Its own budget
+     * keeps a slow command from spending the exec slots those poll on.
    * Absent while no git command is running and none is queued.
    */
   gitSlots?: RemotePoolSlots
+  /**
+   * Channel budget of the MONITOR connection.
+   *
+   * Two slots, on its own connection: the steady probe plus the replacement of a
+   * probe whose promise was forgotten by a host edit (the sampler's single-flight
+   * means a third never happens in practice, so the budget is non-blocking). The
+   * dedicated link has its own `MaxSessions` instead of the shared connection's
+   * 9+1 ceiling. A sample that FELL BACK to the shared connection spends the
+   * shared exec budget instead and this key is absent — the budget follows the
+   * connection the sample really rides (same rule as `sftpSlots` on a fallback).
+   * Absent while no monitor sample is running on the dedicated link.
+   */
+  monitorSlots?: RemotePoolSlots
   /** Route the shared connection was opened through, when it is open. */
   egress?: EgressInfo
   /**
@@ -449,6 +471,15 @@ export interface RemoteHostPoolStats {
    * exactly the thing a user staring at the monitor page cannot see otherwise.
    */
   sftpFallback?: boolean
+  /**
+   * Monitor samples are riding the SHARED connection right now, because the host
+   * refused the dedicated one.
+   *
+   * Diagnostic, not an error: sampling still works, it just lost the isolation
+   * (a probe can queue behind agent commands again). Sticky until a dedicated
+   * connection succeeds or the host is edited.
+   */
+  monitorFallback?: boolean
 }
 
 /** Response of {@link REMOTE_API.connections}. */
@@ -1183,6 +1214,10 @@ export interface RemoteHostMetrics {
   cpuCores: number | null
   cpuModel: string | null
   ip: string | null
+  /** `/etc/os-release` PRETTY_NAME (`Debian GNU/Linux 12 (bookworm)`), when present. */
+  distro: string | null
+  /** Host name from `/proc/sys/kernel/hostname`, when readable. */
+  hostname: string | null
   uptimeSeconds: number | null
   load1: number | null
   load5: number | null
@@ -1192,6 +1227,17 @@ export interface RemoteHostMetrics {
   memUsedBytes: number | null
   memTotalBytes: number | null
   memPercent: number | null
+  /**
+   * Swap usage.
+   *
+   * A host WITHOUT swap answers `0` for both (a real zero, shown as "no swap");
+   * a host whose `/proc/meminfo` cannot be read answers null ("unknown"). The two
+   * must never be collapsed: 0 % used on a host that has no swap is a different
+   * statement from "we could not read it".
+   */
+  swapUsedBytes: number | null
+  swapTotalBytes: number | null
+  swapPercent: number | null
   diskUsedBytes: number | null
   diskTotalBytes: number | null
   diskPercent: number | null
@@ -1200,6 +1246,30 @@ export interface RemoteHostMetrics {
   /** Receive/transmit bytes per second since the previous sample. */
   netRxBps: number | null
   netTxBps: number | null
+  /**
+   * Cumulative received/transmitted bytes SINCE BOOT (the same non-loopback
+   * counter pair the rate is derived from). Deliberately not called "monthly":
+   * the plugin keeps no baseline and must not claim a billing-period number.
+   */
+  netRxBytes: number | null
+  netTxBytes: number | null
+  /**
+   * Processes the login user can see in the current PID namespace (a container
+   * sees its own; a `hidepid=1/2` mount reports fewer — that is the visibility
+   * rule, not a missing measurement).
+   */
+  procCount: number | null
+  /** Threads, from `/proc/loadavg`'s `runnable/total` pair (kernel threads included). */
+  threadCount: number | null
+  /**
+   * TCP sockets in use, IPv4 + IPv6 summed (`sockstat` + `sockstat6`).
+   *
+   * NOT `ss -t | wc -l`: the kernel's `inuse` counts every allocated socket
+   * (listening included), while `ss` lists non-listening sockets only by default.
+   */
+  tcpCount: number | null
+  /** UDP sockets in use, IPv4 + IPv6 summed (`sockstat` + `sockstat6`). */
+  udpCount: number | null
 }
 
 /** The monitor route's answer (`alias` omitted = every configured host). */

@@ -792,8 +792,8 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
       },
     },
     // ------------------------------------------------------ pool shape
-    // The live pool per host: the four connection lanes, their open channels and
-    // the two channel budgets. Same contract as `status` (read-only, dial-free) —
+    // The live pool per host: the five connection lanes, their open channels and
+    // every channel budget. Same contract as `status` (read-only, dial-free) —
     // it answers "why is this slow" with numbers instead of a hunch, which is
     // what the monitor page needs.
     {
