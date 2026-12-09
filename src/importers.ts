@@ -231,19 +231,22 @@ export function readDefaultSshConfig(): string {
   return readFileSync(file, 'utf8')
 }
 
-interface DshSshDoc {
-  hosts?: unknown
-}
-
 /** Migrate entries from the third-party dsh-ssh.json (one-shot copy). */
 export function migrateDshSsh(home: string = dshHome()): ParsedImport {
   const file = join(home, 'dsh-ssh.json')
   if (!existsSync(file)) throw new Error(`no such file: ${file} (nothing to import)`)
-  const doc = JSON.parse(readFileSync(file, 'utf8')) as DshSshDoc
-  if (!Array.isArray(doc.hosts)) throw new Error(`${file}: hosts is not an array`)
+  const doc: unknown = JSON.parse(readFileSync(file, 'utf8'))
+  if (typeof doc !== 'object' || doc === null) throw new Error(`${file}: hosts is not an array`)
+  const hosts = (doc as { hosts?: unknown }).hosts
+  if (!Array.isArray(hosts)) throw new Error(`${file}: hosts is not an array`)
   const payloads: HostPayload[] = []
   const skipped: { alias: string; reason: string }[] = []
-  for (const raw of doc.hosts as Record<string, unknown>[]) {
+  for (const element of hosts) {
+    if (typeof element !== 'object' || element === null) {
+      skipped.push({ alias: '(unknown)', reason: 'host entry is not an object' })
+      continue
+    }
+    const raw = element as Record<string, unknown>
     const alias = typeof raw.alias === 'string' ? raw.alias : '(unknown)'
     const auth = (raw.auth ?? {}) as Record<string, unknown>
     const kind = auth.kind

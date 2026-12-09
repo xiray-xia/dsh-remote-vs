@@ -242,7 +242,11 @@ export declare class RemotePool {
      * captured before the dial is compared on failure.
      */
     private readonly dropGenerations;
-    /** TOFU fingerprints observed this process (alias -> sha256). */
+    /**
+     * TOFU fingerprints (alias -> sha256 base64): seeded from the store's
+     * persisted `hostFingerprints` at construction, extended whenever a dial
+     * presents an unrecorded key (and persisted back through the store).
+     */
     private readonly hostKeys;
     /** Per-alias `setsid --wait` capability, probed once (see supportsSetsid). */
     private readonly setsidProbes;
@@ -310,6 +314,23 @@ export declare class RemotePool {
      * learned about that alias.
      */
     forget(alias: string): void;
+    /**
+     * The ssh2 `hostVerifier` every dial of `alias` shares (pool and helper RPC).
+     *
+     * Semantics: an unrecorded fingerprint is recorded (memory + store) and
+     * accepted (TOFU); the recorded one is accepted; a DIFFERENT one is refused
+     * — ssh2 aborts the handshake on `false` — and logged with both fingerprints
+     * and the alias. One implementation for both transports is the point: the
+     * helper dial must not be able to accept a key the pool would refuse (or
+     * vice versa) for the same alias.
+     */
+    hostVerifierFor(alias: string): (key: Buffer) => boolean;
+    /** The store's pinned fingerprint for one alias (undefined when none/unreadable). */
+    private storedFingerprint;
+    /** Persist a first-seen fingerprint; a failed write degrades to in-memory TOFU. */
+    private persistFingerprint;
+    /** Clear the persisted fingerprint for one alias (best effort; see `forget`). */
+    private clearStoredFingerprint;
     /**
      * Per-alias connection health for the browser's status indicator.
      *

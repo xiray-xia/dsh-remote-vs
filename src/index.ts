@@ -141,7 +141,7 @@ function readField<T>(field: ConfigField<T> | undefined, fallback: T): T {
 
 const TOOL_NAMES = ['remote_hosts', 'remote_exec', 'remote_ls', 'remote_read', 'remote_write'] as const
 
-const GUIDANCE = '本机已安装 dsh-remote-vs 插件（DSH 远程开发）：侧边栏「远程」tab 管理 SSH 主机与远端工作区。能力：主机配置存 $DSH_HOME/dsh-remote.json（证书/密码，与 dsh-ssh.json 独立）；remote_hosts 列出主机、remote_exec 执行远程命令、remote_ls/remote_read/remote_write 经 SFTP 读写远端文件；推送流水线做版本比对后推送 helper 可执行文件；Remote 预设提供远端 bash 工具集。限制：主机必须先在 GUI 里配好，agent 不可建主机；密码明文存于 0600 私有文件；远端输出原样返回，可能含敏感信息；只支持直连主机（跳板机/代理命令未排期）。'
+const GUIDANCE = '本机已安装 dsh-remote-vs 插件（DSH 远程开发）：侧边栏「远程工作台」页管理 SSH 主机与远端工作区。能力：主机配置存 $DSH_HOME/dsh-remote.json（证书/密码，与 dsh-ssh.json 独立）；remote_hosts 列出主机、remote_exec 执行远程命令、remote_ls/remote_read/remote_write 经 SFTP 读写远端文件；推送流水线做版本比对后推送 helper 可执行文件；Remote 预设提供远端 bash 工具集。限制：主机必须先在 GUI 里配好，agent 不可建主机；密码明文存于 0600 私有文件；远端输出原样返回，可能含敏感信息。网络出口支持跟随 profile 默认出口、直连、HTTP CONNECT 或 SOCKS5 代理、单跳跳板。'
 
 /**
  * Per-session remote mapping block (dynamic runtime context provider).

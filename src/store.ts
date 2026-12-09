@@ -2,10 +2,10 @@
  * Durable store for dsh-remote-vs: hosts + workspace bindings in
  * $DSH_HOME/dsh-remote.json (0600, atomic tmp+rename writes).
  */
-import { existsSync, statSync, openSync, readFileSync, renameSync, writeSync, closeSync, fsyncSync, mkdirSync } from 'node:fs'
+import { existsSync, statSync, openSync, readFileSync, renameSync, writeSync, closeSync, fsyncSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
-import { aliasRoot, keysDir, storePath } from './paths.ts'
+import { aliasRoot, ensurePrivateDir, keysDir, storePath } from './paths.ts'
 import { normalizeProxy, type ProxyConfig } from './proxy.ts'
 import type {
   RemoteDeployState,
@@ -42,6 +42,15 @@ interface StoreDoc {
    * is the behaviour an upgrade must not change.
    */
   defaultProxy?: StoredDefaultProxy
+  /**
+   * Pinned SSH host-key fingerprints (alias -> sha256 base64 of the key), the
+   * TOFU record `RemotePool.hostVerifierFor` enforces.
+   *
+   * Optional so every pre-existing file keeps loading (absent = trust on first
+   * use, then record). A host edit/delete clears its entry, so re-adding the
+   * alias seeds a fresh fingerprint instead of inheriting a stale pin.
+   */
+  hostFingerprints?: Record<string, string>
 }
 
 /** Empty document. */
@@ -231,6 +240,17 @@ export class RemoteStore {
         const defaultProxy = sanitizeDefaultProxy((doc as { defaultProxy?: unknown }).defaultProxy)
         return defaultProxy === undefined ? {} : { defaultProxy }
       })(),
+      ...(() => {
+        const raw = (doc as { hostFingerprints?: unknown }).hostFingerprints
+        if (typeof raw !== 'object' || raw === null) return {}
+        const clean: Record<string, string> = {}
+        for (const [alias, fingerprint] of Object.entries(raw)) {
+          if (typeof fingerprint === 'string' && fingerprint.length <= 128 && /^[A-Za-z0-9+/]+={0,2}$/.test(fingerprint)) {
+            clean[alias] = fingerprint
+          }
+        }
+        return Object.keys(clean).length > 0 ? { hostFingerprints: clean } : {}
+      })(),
     }
   }
 
@@ -243,8 +263,10 @@ export class RemoteStore {
     const payload = JSON.stringify(this.doc, null, 2)
     const dir = dirname(this.file)
     // A fresh $DSH_HOME may not exist yet: the first host/workspace write must
-    // not fail with ENOENT.
-    mkdirSync(dir, { recursive: true })
+    // not fail with ENOENT. The directory holds plaintext credentials, so it
+    // is tightened to 0700 (best effort on Windows) instead of the mkdir
+    // default — `ensurePrivateDir` is the same helper the keys dir uses.
+    ensurePrivateDir(dir)
     const tmp = `${this.file}.${process.pid}.tmp`
     // 0600 from creation (Windows: best effort, mode is advisory there).
     const fd = openSync(tmp, 'w', 0o600)
@@ -341,6 +363,9 @@ export class RemoteStore {
       }
       const entry = this.normalize(payload, undefined)
       this.doc.hosts.push(entry)
+      // A fingerprint record left for this alias by an older/removal path must
+      // not pin a brand-new host: the first dial re-seeds it.
+      if (this.doc.hostFingerprints !== undefined) delete this.doc.hostFingerprints[payload.alias]
       return entry
     })
   }
@@ -420,6 +445,10 @@ export class RemoteStore {
         }
       }
       this.doc.hosts[index] = next
+      // An edited host is a new identity claim: drop its pinned fingerprint in
+      // the SAME write, so the next dial re-seeds from whatever key the edited
+      // endpoint presents (the pool's forget() clears its in-memory copy).
+      if (this.doc.hostFingerprints !== undefined) delete this.doc.hostFingerprints[alias]
       return next
     })
   }
@@ -441,6 +470,9 @@ export class RemoteStore {
       // Unknown alias: do not mutate (and do not record tombstones for nothing).
       if (hosts.length === this.doc.hosts.length) return false
       this.doc.hosts = hosts
+      // The identity pin goes with the host: re-adding the alias must not be
+      // judged against the deleted host's key.
+      if (this.doc.hostFingerprints !== undefined) delete this.doc.hostFingerprints[alias]
       for (const binding of this.doc.workspaces) {
         if (binding.alias === alias) this.recordTombstone(join(aliasRoot(), binding.id))
       }
@@ -763,6 +795,44 @@ export class RemoteStore {
       if (entry === undefined) throw new Error(`unknown host alias: ${alias}`)
       entry.deploy = state
       entry.updatedAt = Date.now()
+    })
+  }
+
+  // ------------------------------------------------------ host fingerprints
+
+  /** Every pinned host-key fingerprint (alias -> sha256 base64); `{}` when none. */
+  hostFingerprints(): Record<string, string> {
+    this.reload()
+    return { ...this.doc.hostFingerprints }
+  }
+
+  /** The pinned fingerprint for one alias, or undefined when none is recorded. */
+  hostFingerprint(alias: string): string | undefined {
+    this.reload()
+    return this.doc.hostFingerprints?.[alias]
+  }
+
+  /**
+   * Record the fingerprint a first dial presented (TOFU), durably.
+   *
+   * Same-value writes are a no-op (the mutation layer compares before/after
+   * and skips the rewrite), so a verifier that re-presents the recorded key
+   * never touches disk.
+   */
+  setHostFingerprint(alias: string, fingerprint: string): void {
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(fingerprint) || fingerprint.length > 128) {
+      throw new Error('invalid host fingerprint')
+    }
+    this.mutate(() => {
+      if (this.doc.hostFingerprints === undefined) this.doc.hostFingerprints = {}
+      this.doc.hostFingerprints[alias] = fingerprint
+    })
+  }
+
+  /** Forget one alias's pinned fingerprint; a missing record is a no-op. */
+  clearHostFingerprint(alias: string): void {
+    this.mutate(() => {
+      if (this.doc.hostFingerprints !== undefined) delete this.doc.hostFingerprints[alias]
     })
   }
 

@@ -170,6 +170,20 @@ export declare class RemoteStore {
     resolveProxy(alias: string): ResolvedProxy;
     private requireStoredProxy;
     setDeploy(alias: string, state: RemoteDeployState): void;
+    /** Every pinned host-key fingerprint (alias -> sha256 base64); `{}` when none. */
+    hostFingerprints(): Record<string, string>;
+    /** The pinned fingerprint for one alias, or undefined when none is recorded. */
+    hostFingerprint(alias: string): string | undefined;
+    /**
+     * Record the fingerprint a first dial presented (TOFU), durably.
+     *
+     * Same-value writes are a no-op (the mutation layer compares before/after
+     * and skips the rewrite), so a verifier that re-presents the recorded key
+     * never touches disk.
+     */
+    setHostFingerprint(alias: string, fingerprint: string): void;
+    /** Forget one alias's pinned fingerprint; a missing record is a no-op. */
+    clearHostFingerprint(alias: string): void;
     listWorkspaces(): RemoteWorkspaceBinding[];
     createWorkspace(payload: WorkspacePayload): RemoteWorkspaceBinding;
     removeWorkspace(id: string): boolean;

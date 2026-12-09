@@ -119,10 +119,30 @@ const HEX64 = /^[0-9a-f]{64}$/
  * `-` is allowed only after the first character so the value cannot look like a
  * command-line option.
  */
-const HELPER_VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$/
+export const HELPER_VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$/
 
 /** Platforms `mapPlatform()` can produce; a cache entry must name one of them. */
-const HELPER_PLATFORMS = new Set(['linux-x64', 'linux-arm64', 'macos-x64', 'macos-arm64'])
+export const HELPER_PLATFORMS = new Set(['linux-x64', 'linux-arm64', 'macos-x64', 'macos-arm64'])
+
+/**
+ * Pinned sha256 of the vendored tarball(s) shipped with this build, keyed by
+ * file name (values taken from `vendor/dsh-remote-helpers/*.tar.gz.sha256`).
+ *
+ * The sidecar in the cache is self-attesting: a cache directory rewritten
+ * consistently (tarball + `.helper.json` together) satisfies every
+ * sidecar-relative check. This pin is the one expectation that does NOT live
+ * in the cache, so a vendored NAME whose bytes hash elsewhere is refused.
+ * A self-built helper under a NEW tarball name is not pinned. Bump together
+ * with the vendor set.
+ */
+export const VENDORED_HELPER_TARBALL_SHA256: Readonly<Record<string, string>> = {
+  'dsh-ssh-helper-0.2.3-alpha.3-linux-x64.tar.gz': '5429ff8e390a5ac29e5aa72bfd7c3dea2bbb5b03335e4210bb56d0e82572e4f0',
+}
+
+/** sha256 hex of one local file — the single recompute every deploy check shares. */
+function tarballSha256Of(path: string): string {
+  return createHash('sha256').update(readFileSync(path)).digest('hex')
+}
 
 /**
  * Wire protocol this plugin's `dsh-ssh` generation speaks (see MAINTENANCE §2.7).
@@ -337,8 +357,12 @@ export interface SeedReport {
 /**
  * Seed the local helper cache from the vendored copies shipped with the
  * plugin, so a fresh install can push without manual staging. Copy-if-absent
- * only — never overwrites (a newer/different local build always wins);
- * tarballs are hash-verified after copy. Best-effort: throws nothing.
+ * only — never overwrites (a newer/different local build always wins).
+ * Tarballs are hash-verified after copy, and a tarball ALREADY in the cache
+ * under a vendored name is re-verified too: wrong bytes report `failed`
+ * instead of sitting there as a silent successful seed (the file is left in
+ * place; the upload path recomputes before pushing). Best-effort: throws
+ * nothing.
  */
 export function seedHelperCache(): SeedReport {
   const report: SeedReport = { seeded: [], skipped: [], failed: [], vendorMissing: true }
@@ -351,6 +375,22 @@ export function seedHelperCache(): SeedReport {
     for (const name of readdirSync(vendor)) {
       const dest = join(cache, name)
       if (existsSync(dest)) {
+        if (name.endsWith('.tar.gz')) {
+          let verified = false
+          try {
+            const expected = readFileSync(join(vendor, `${name}.sha256`), 'utf8').split(/\s+/)[0]?.trim()
+            const pinned = VENDORED_HELPER_TARBALL_SHA256[name]
+            const actual = tarballSha256Of(dest)
+            verified = expected !== undefined && expected !== '' && actual === expected
+              && (pinned === undefined || actual === pinned)
+          } catch {
+            verified = false
+          }
+          if (!verified) {
+            report.failed.push(name)
+            continue
+          }
+        }
         report.skipped.push(name)
         continue
       }
@@ -360,7 +400,7 @@ export function seedHelperCache(): SeedReport {
         const expected = existsSync(sidecar)
           ? readFileSync(sidecar, 'utf8').split(/\s+/)[0]?.trim()
           : readFileSync(join(vendor, `${name}.sha256`), 'utf8').split(/\s+/)[0]?.trim()
-        const actual = createHash('sha256').update(readFileSync(dest)).digest('hex')
+        const actual = tarballSha256Of(dest)
         if (expected === undefined || expected === '' || actual !== expected) {
           try {
             rmSync(dest, { force: true })
@@ -607,8 +647,26 @@ async function pushHelper(
   try {
     const files = new RemoteFiles(pool)
     await files.mkdir(alias, root)
-    // 1. Upload (host streams the local tarball over SFTP; the browser never touches bytes).
-    await pool.putFile(alias, helperTarballPath(helper), paths.tmpFile)
+    // 1. Verify LOCALLY, then upload (host streams the local tarball over
+    // SFTP; the browser never touches bytes). The remote `sha256sum -c`
+    // only proves the uploaded bytes match the sidecar — which a rewritten
+    // pair also satisfies — so the bytes are recomputed here against the
+    // sidecar (and the vendored pin, when this tarball carries a shipped
+    // name) and a mismatch refuses the upload outright.
+    const tarballPath = helperTarballPath(helper)
+    const actualTarballSha256 = tarballSha256Of(tarballPath)
+    if (actualTarballSha256 !== helper.tarballSha256) {
+      throw new Error(
+        `helper tarball sha256 mismatch for ${helper.tarball}: local ${actualTarballSha256} != sidecar ${helper.tarballSha256}; refusing to upload`,
+      )
+    }
+    const pinnedTarballSha256 = VENDORED_HELPER_TARBALL_SHA256[helper.tarball]
+    if (pinnedTarballSha256 !== undefined && actualTarballSha256 !== pinnedTarballSha256) {
+      throw new Error(
+        `helper tarball sha256 mismatch for vendored ${helper.tarball}: local ${actualTarballSha256} != pinned ${pinnedTarballSha256}; refusing to upload`,
+      )
+    }
+    await pool.putFile(alias, tarballPath, paths.tmpFile)
     // 2. Verify + extract + swap with the old version kept until the new one is in.
     const installedRun = await pool.exec(alias, helperInstallScript(helper, paths), { timeoutMs: 180_000 })
     if (!installedRun.success) {

@@ -44,6 +44,16 @@ export const UPLOAD_MAX_BYTES = 2 * 1024 * 1024 * 1024
  */
 export const TRANSFER_MAX_ENTRIES = 100_000
 
+/**
+ * Ceiling on entries one recursive tree removal may visit.
+ *
+ * The transfer walk has the same order of bound; a delete walk had none, so
+ * a pathological tree turned one confirmation into an unbounded recursive
+ * round-trip sequence. Past the cap the removal refuses (partially deleted
+ * tree stays partially deleted — the error names the cap, not a silent stop).
+ */
+export const REMOVE_TREE_MAX_ENTRIES = 100_000
+
 /** What one finished cross-host transfer did. */
 export interface TransferResult {
   /** Files copied in full. */
@@ -62,6 +72,16 @@ export interface TransferResult {
   skipped: number
   /** The paths those skipped files would have written (for the overwrite prompt). */
   skippedPaths: string[]
+  /**
+   * Symlinks copied as their target's CONTENT, each as `link -> target`.
+   *
+   * A cross-host transfer dereferences file symlinks (never descending into
+   * a linked directory), so a link pointing outside the selected tree moves
+   * that outside file's bytes to the destination. Listing the dereferenced
+   * links is the audit trail for that: what arrived may not be what the
+   * link's own path suggests. Only links actually COPIED are listed.
+   */
+  dereferencedLinks: string[]
   /** Path currently/last on the wire. */
   current?: string
 }
@@ -735,6 +755,7 @@ export class RemoteFiles {
       failed: rejected.map(entry => `${entry.path}: ${entry.reason}`),
       skipped: 0,
       skippedPaths: [],
+      dereferencedLinks: [],
     }
     if (base.targets.length === 0) return result
 
@@ -842,6 +863,9 @@ export class RemoteFiles {
               this.forgetPartial(targetAlias, partial)
               result.bytes += copied
               result.files += 1
+              if (item.kind === 'symlink') {
+                result.dereferencedLinks.push(`${item.from} -> ${item.linkTarget ?? '(unknown target)'}`)
+              }
             } catch (error) {
               await this.discardPartial(targetSftp, targetAlias, partial).catch(() => undefined)
               throw error
@@ -859,6 +883,12 @@ export class RemoteFiles {
       if (error instanceof TransferCancelled) return
       throw error
     })
+    if (result.dereferencedLinks.length > 0) {
+      const shown = result.dereferencedLinks.slice(0, 20).join(', ')
+      const more = result.dereferencedLinks.length > 20 ? `, … (+${result.dereferencedLinks.length - 20} more)` : ''
+      // eslint-disable-next-line no-console
+      console.warn(`[dsh-remote-vs] transfer dereferenced ${result.dereferencedLinks.length} symlink(s) to file content: ${shown}${more}`)
+    }
     return result
   }
 
@@ -1848,14 +1878,26 @@ function renameAsync(sftp: SFTPWrapper, from: string, to: string): Promise<void>
   })
 }
 
-async function removeTree(sftp: SFTPWrapper, dir: string): Promise<void> {
+async function removeTree(
+  sftp: SFTPWrapper,
+  dir: string,
+  budget: { left: number } = { left: REMOVE_TREE_MAX_ENTRIES },
+): Promise<void> {
+  budget.left -= 1
+  if (budget.left < 0) {
+    throw new Error(`refusing to remove a tree with more than ${REMOVE_TREE_MAX_ENTRIES} entries (stopped at ${dir})`)
+  }
   const rows = await readdirAsync(sftp, dir)
   for (const row of rows) {
+    budget.left -= 1
+    if (budget.left < 0) {
+      throw new Error(`refusing to remove a tree with more than ${REMOVE_TREE_MAX_ENTRIES} entries (stopped at ${dir})`)
+    }
     const child = posix.join(dir, row.filename)
     if (isSymlink(row.attrs.mode) || !isDir(row.attrs.mode)) {
       await unlinkAsync(sftp, child)
     } else {
-      await removeTree(sftp, child)
+      await removeTree(sftp, child, budget)
     }
   }
   await rmdirAsync(sftp, dir)

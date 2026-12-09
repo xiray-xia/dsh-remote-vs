@@ -13,6 +13,7 @@ const STATUS_ROW_CAP = 200
 
 /** Wrap a value for POSIX sh single-quote context. */
 export function shQuote(value: string): string {
+  if (value.includes('\0')) throw new Error('NUL byte in shell argument')
   return `'${value.replace(/'/g, `'\\''`)}'`
 }
 

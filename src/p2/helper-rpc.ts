@@ -11,7 +11,9 @@ import { helloSchema } from '@deepseek-ai/dsh-ssh/schemas'
 import { z } from 'zod'
 import type { RemoteHostEntry } from '../protocol.ts'
 import type { RoutedDial } from '../pool.ts'
+import { clampTimeout } from '../timeouts.ts'
 import { InFlightGate } from './in-flight-gate.ts'
+import { shq } from './ssh-proc.ts'
 
 export interface RpcDialOpts {
   entry: RemoteHostEntry
@@ -33,6 +35,14 @@ export interface RpcDialOpts {
    * `release` is called here (once) on failure, close, reconnect and dispose.
    */
   openSocket?: () => Promise<RoutedDial>
+  /**
+   * ssh2 host-key verifier for this alias, owned by the pool
+   * (`RemotePool.hostVerifierFor`): first-seen keys are recorded (and
+   * persisted), a changed key is REFUSED. Without it ssh2 accepts any host
+   * key, so the helper dial — which carries the stored password/key — must
+   * never run unverified when a pool exists to own the record.
+   */
+  hostVerifier?: (key: Buffer) => boolean
   /**
    * The ssh2 client factory.
    *
@@ -62,11 +72,11 @@ export interface RpcHello {
  * caller's turn failed. 30s still fails fast for a host that is genuinely
  * unreachable — but it did NOT survive a two-core host under load with password
  * auth, where the exchange could not finish at all. Raised to 45s to match the
- * pool, and overridable with DSH_REMOTE_VS_CONNECT_TIMEOUT_MS (ms, >= 1000).
+ * pool, and overridable with DSH_REMOTE_VS_CONNECT_TIMEOUT_MS (ms, >= 1000;
+ * clamped to the shared ceiling, like the pool's).
  */
 const CONNECT_READY_TIMEOUT_MS = (() => {
-  const raw = Number(process.env.DSH_REMOTE_VS_CONNECT_TIMEOUT_MS)
-  return Number.isFinite(raw) && raw >= 1_000 ? raw : 45_000
+  return clampTimeout(Number(process.env.DSH_REMOTE_VS_CONNECT_TIMEOUT_MS), 45_000)
 })()
 
 const MAX_FRAME = 64 * 1024 * 1024
@@ -473,6 +483,7 @@ export class RpcConnection {
             readyTimeout: CONNECT_READY_TIMEOUT_MS,
             keepaliveInterval: 30000,
             keepaliveCountMax: 3,
+            hostVerifier: this.opts.hostVerifier,
           })
         } else {
           conn.connect({
@@ -482,6 +493,7 @@ export class RpcConnection {
             readyTimeout: CONNECT_READY_TIMEOUT_MS,
             keepaliveInterval: 30000,
             keepaliveCountMax: 3,
+            hostVerifier: this.opts.hostVerifier,
           })
         }
       } catch (error) {
@@ -490,7 +502,10 @@ export class RpcConnection {
     })
     if (this.disposed) throw new Error('disposed')
     const channel = await new Promise<ClientChannel>((resolve, reject) => {
-      conn.exec(this.opts.helperPath, (error, stream) => {
+      // Quoted: the path is assembled from a probed $HOME plus stored
+      // version/platform segments, and `exec` hands the whole string to the
+      // remote login shell — a space or quote in any segment must stay data.
+      conn.exec(shq(this.opts.helperPath), (error, stream) => {
         if (error !== undefined && error !== null) reject(error)
         else resolve(stream)
       })

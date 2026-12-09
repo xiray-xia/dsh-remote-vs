@@ -1,4 +1,11 @@
-/** Assert an absolute POSIX path (no `..`, no control characters). */
+/**
+ * Assert an absolute POSIX path (no `..`, no control characters).
+ *
+ * Backslashes are kept AS-IS, like `assertRemovablePath` below: on POSIX a
+ * `\` is an ordinary filename character, and rewriting it to `/` would make
+ * cp/mv act on a DIFFERENT path than the one listed. (Windows-shaped input
+ * is therefore rejected as not absolute instead of being translated.)
+ */
 export declare function assertAbsPath(path: string): string;
 /** Join an absolute directory with one user-supplied name (no escapes). */
 export declare function joinAbs(dir: string, name: string): string;

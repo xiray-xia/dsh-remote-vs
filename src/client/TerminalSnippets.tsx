@@ -127,7 +127,7 @@ export function TerminalSnippets(props: TerminalSnippetsProps): ReactNode {
    * Esc in the terminal closed the panel while the shell received the same ESC.
    */
   const onPanelKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-    if (event.nativeEvent.isComposing) return
+    if (event.nativeEvent.isComposing === true || event.nativeEvent.keyCode === 229) return
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
@@ -380,7 +380,7 @@ function SnippetForm(props: {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
-      if (event.isComposing) return
+      if (event.isComposing === true || event.keyCode === 229) return
       if (event.key === 'Escape') {
         event.preventDefault()
         props.onCancel()
@@ -407,7 +407,7 @@ function SnippetForm(props: {
             value={name}
             placeholder={t('term.snippetNamePlaceholder')}
             onChange={(event) => { setName(event.target.value); setError(undefined) }}
-            onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); submit() } }}
+            onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); submit() } }}
           />
         </label>
         <label className="rvs-snips-field">

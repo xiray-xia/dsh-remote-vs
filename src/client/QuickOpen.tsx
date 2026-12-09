@@ -178,6 +178,7 @@ export function QuickOpen(props: { onClose: () => void }): ReactNode {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
+      if (event.isComposing === true || event.keyCode === 229) return
       if (event.key !== 'Escape') return
       event.preventDefault()
       event.stopPropagation()

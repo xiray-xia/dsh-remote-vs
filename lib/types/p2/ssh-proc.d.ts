@@ -1,5 +1,7 @@
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess';
 import type { RemotePool } from '../pool.ts';
+/** Single-quote one argv/env word for POSIX sh. */
+export declare function shq(word: string): string;
 /** Strip a Windows absolute executable to a remote-resolvable bare name. */
 export declare function remoteCommand(input: string): string;
 export declare class SshProcRuntime {

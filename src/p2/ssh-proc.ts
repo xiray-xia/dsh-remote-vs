@@ -25,7 +25,7 @@
  * same as Yan-Zero); waitForExit observes channel close.
  */
 import { PassThrough, Writable, type Readable } from 'node:stream'
-import { closeSync, mkdirSync, openSync, readdirSync, rmSync, statSync, writeSync } from 'node:fs'
+import { closeSync, openSync, readdirSync, rmSync, statSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -41,11 +41,28 @@ import type {
   SubprocessStdinMode,
 } from '@deepseek-ai/dsh-subprocess'
 import type { RemotePool } from '../pool.ts'
+import { ensurePrivateDir } from '../paths.ts'
 
 /** Single-quote one argv/env word for POSIX sh. */
-function shq(word: string): string {
+export function shq(word: string): string {
   if (word.includes('\0')) throw new Error('NUL byte in spawn argument')
   return `'${word.replace(/'/g, `'\\''`)}'`
+}
+
+/**
+ * Grammar of one environment variable NAME.
+ *
+ * Keys reach the remote line BARE (`-u ${key}` / `${key}=${shq(value)}` — the
+ * value is quoted, the key was not), so a key carrying a space, `;` or `$(…)`
+ * would be shell syntax, not data. Validating here (spawn refuses early, the
+ * builders re-assert) makes the key's safety a property of the grammar
+ * instead of of quoting the builders do not do.
+ */
+const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+/** Assert one env key is a plain POSIX variable name. */
+function assertEnvKey(key: string): void {
+  if (!ENV_KEY_RE.test(key)) throw new Error(`invalid environment variable name: ${key}`)
 }
 
 /** Strip a Windows absolute executable to a remote-resolvable bare name. */
@@ -63,7 +80,9 @@ const SAFETY_CLOSE_MS = 5000
 /** Host-side spill dir for over-cap collected output (seam-internal, transient). */
 function spillDir(): string {
   const dir = join(tmpdir(), 'dsh-remote-spills')
-  mkdirSync(dir, { recursive: true })
+  // Spills hold raw remote output (possibly sensitive) in the SHARED tmpdir:
+  // 0700 keeps other local users out (the UUID names alone are enumerable).
+  ensurePrivateDir(dir)
   return dir
 }
 
@@ -211,9 +230,22 @@ class CollectStream {
   private spillCreate(): void {
     try {
       sweepSpills(Date.now())
-      const path = join(spillDir(), `dsh-remote-spill-${this.streamName}-${randomUUID()}.bin`)
-      this.spillFd = openSync(path, 'w')
-      this.spillPath = path
+      // 'wx' + 0600: never follow a pre-planted symlink or overwrite an
+      // existing file. A collision (astronomically unlikely with a UUID
+      // name, so this is about a planted entry) just picks a fresh name;
+      // anything else degrades to tail-only via the catch below.
+      const dir = spillDir()
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const path = join(dir, `dsh-remote-spill-${this.streamName}-${randomUUID()}.bin`)
+        try {
+          this.spillFd = openSync(path, 'wx', 0o600)
+          this.spillPath = path
+          return
+        } catch (error) {
+          if ((error as { code?: unknown }).code !== 'EEXIST') throw error
+        }
+      }
+      throw new Error('cannot create a unique spill file')
     } catch {
       this.warnSpill('cannot create spill file; degrading to tail-only')
       this.spillDead = true
@@ -276,6 +308,7 @@ function isCollect(mode: SubprocessOutputMode): mode is SubprocessCollect {
 function buildCommand(spec: SubprocessSpawnSpec): string {
   const parts: string[] = [`cd ${shq(spec.cwd)}`, '&&']
   const env = spec.env ?? {}
+  for (const key of Object.keys(env)) assertEnvKey(key)
   const unsets = Object.entries(env).filter(([, value]) => value === undefined).map(([key]) => key)
   const sets = Object.entries(env).filter(([, value]) => value !== undefined) as [string, string][]
   const inner: string[] = []
@@ -302,6 +335,7 @@ function buildCommand(spec: SubprocessSpawnSpec): string {
 function buildCommandNoSetsid(spec: SubprocessSpawnSpec): string {
   const parts: string[] = [`cd ${shq(spec.cwd)}`, '&&']
   const env = spec.env ?? {}
+  for (const key of Object.keys(env)) assertEnvKey(key)
   const unsets = Object.entries(env).filter(([, value]) => value === undefined).map(([key]) => key)
   const sets = Object.entries(env).filter(([, value]) => value !== undefined) as [string, string][]
   if (unsets.length > 0 || sets.length > 0) {
@@ -354,6 +388,9 @@ export class SshProcRuntime {
     if (spec.stdio.control === 'pipe') {
       throw new Error('remote control channels are not implemented in P2-v1')
     }
+    // Refuse a malformed env KEY at spawn time (see ENV_KEY_RE): the builders
+    // would only meet it after a channel is already being opened.
+    for (const key of Object.keys(spec.env ?? {})) assertEnvKey(key)
     if (spec.signal?.aborted === true) {
       throw new Error('spawn aborted before start')
     }

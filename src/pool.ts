@@ -2,9 +2,12 @@
  * Persistent ssh2 connection pool: one long-lived connection per host alias,
  * dropped after 30 idle minutes. All remote ops (exec / shell / sftp) ride it.
  *
- * Trust model (P0): host keys are accepted on first use (TOFU); a changed key
- * for a known host is logged loudly but the connection still proceeds. Strict
- * known-hosts enforcement is P1 work.
+ * Trust model: host keys are accepted on first use (TOFU) and the fingerprint
+ * is persisted in the store (`hostFingerprints`, seeded into `hostKeys` at
+ * construction); a CHANGED key for a known host is refused (`hostVerifierFor`
+ * returns false, so ssh2 aborts the handshake) and logged with both
+ * fingerprints. Editing/deleting a host clears the pin (`forget` + the store
+ * write), so a re-added alias starts over.
  */
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -13,7 +16,7 @@ import type { Duplex } from 'node:stream'
 import { Client, type ClientChannel, type SFTPWrapper } from 'ssh2'
 import type { RemoteStore, ResolvedProxy } from './store.ts'
 import { openProxySocket, ProxyError, type ProxyConfig, type ProxyFailure } from './proxy.ts'
-import { DeadlineError } from './timeouts.ts'
+import { clampTimeout, DeadlineError } from './timeouts.ts'
 import type {
   EgressInfo,
   RemoteConnectionStatus,
@@ -197,11 +200,12 @@ const PROC_DEDICATED_BLOCK_MS = 60_000
  * while the banner was arriving in 15ms. Key auth fixed the common case (~1s),
  * but a loaded host is still slow enough to be worth headroom.
  *
- * Override with DSH_REMOTE_VS_CONNECT_TIMEOUT_MS (milliseconds, >= 1000).
+ * Override with DSH_REMOTE_VS_CONNECT_TIMEOUT_MS (milliseconds, >= 1000;
+ * clamped to the shared timeout ceiling so an absurd value cannot overflow
+ * ssh2's timers).
  */
 const READY_TIMEOUT_MS = (() => {
-  const raw = Number(process.env.DSH_REMOTE_VS_CONNECT_TIMEOUT_MS)
-  return Number.isFinite(raw) && raw >= 1_000 ? raw : 45_000
+  return clampTimeout(Number(process.env.DSH_REMOTE_VS_CONNECT_TIMEOUT_MS), 45_000)
 })()
 
 /**
@@ -744,7 +748,11 @@ export class RemotePool {
    * captured before the dial is compared on failure.
    */
   private readonly dropGenerations = new Map<string, number>()
-  /** TOFU fingerprints observed this process (alias -> sha256). */
+  /**
+   * TOFU fingerprints (alias -> sha256 base64): seeded from the store's
+   * persisted `hostFingerprints` at construction, extended whenever a dial
+   * presents an unrecorded key (and persisted back through the store).
+   */
   private readonly hostKeys = new Map<string, string>()
   /** Per-alias `setsid --wait` capability, probed once (see supportsSetsid). */
   private readonly setsidProbes = new Map<string, Promise<boolean>>()
@@ -799,7 +807,20 @@ export class RemotePool {
   /** Per-alias connection health for the browser's status chip (see status). */
   private readonly health = new Map<string, Health>()
 
-  constructor(private readonly store: RemoteStore) {}
+  constructor(private readonly store: RemoteStore) {
+    // Seed the durable TOFU record so a restart (or a second process sharing
+    // the store file) still judges a changed key against the first-seen one,
+    // instead of trusting whatever the next dial presents. Guarded because
+    // gates drive the pool with partial fake stores.
+    try {
+      const stored = typeof store.hostFingerprints === 'function' ? store.hostFingerprints() : undefined
+      if (stored !== undefined) {
+        for (const [alias, fingerprint] of Object.entries(stored)) this.hostKeys.set(alias, fingerprint)
+      }
+    } catch {
+      // In-memory TOFU only this boot; dials still record (and persist) below.
+    }
+  }
 
   /** Drop one pooled connection (call after host update/delete). */
   drop(alias: string): void {
@@ -835,6 +856,7 @@ export class RemotePool {
     // The old connection's channel budget goes with it too: this call ends the
     // connections, so their in-flight operations can only fail, and a budget row
     // left behind would make the NEXT connection start out looking busy.
+    this.slots.delete(alias)
     this.sftpSlots.delete(alias)
     this.netSlots.delete(alias)
     this.gitSlots.delete(alias)
@@ -868,6 +890,76 @@ export class RemotePool {
   forget(alias: string): void {
     this.drop(alias)
     this.health.delete(alias)
+    // The host's identity claim is gone with the host: clear the pinned
+    // fingerprint (memory AND store), so re-adding the alias re-seeds instead
+    // of being judged against the old host's key. The store write is
+    // best-effort here — `update`/`remove` clear it in their own write too,
+    // and a failure must never turn a landed host edit into a route error.
+    this.hostKeys.delete(alias)
+    this.clearStoredFingerprint(alias)
+  }
+
+  /**
+   * The ssh2 `hostVerifier` every dial of `alias` shares (pool and helper RPC).
+   *
+   * Semantics: an unrecorded fingerprint is recorded (memory + store) and
+   * accepted (TOFU); the recorded one is accepted; a DIFFERENT one is refused
+   * — ssh2 aborts the handshake on `false` — and logged with both fingerprints
+   * and the alias. One implementation for both transports is the point: the
+   * helper dial must not be able to accept a key the pool would refuse (or
+   * vice versa) for the same alias.
+   */
+  hostVerifierFor(alias: string): (key: Buffer) => boolean {
+    return (key: Buffer): boolean => {
+      const fingerprint = createHash('sha256').update(key).digest('base64')
+      // A miss in memory may still be recorded in the store (written by this
+      // pool before a restart — seeded above — or by a sibling process
+      // sharing the store file), so consult it before calling this "first use".
+      const known = this.hostKeys.get(alias) ?? this.storedFingerprint(alias)
+      if (known === undefined) {
+        this.hostKeys.set(alias, fingerprint)
+        this.persistFingerprint(alias, fingerprint)
+        // eslint-disable-next-line no-console
+        console.warn(`[dsh-remote-vs] host key recorded for ${alias}: ${fingerprint} (trusted on first use; a changed key will be refused)`)
+        return true
+      }
+      if (known === fingerprint) {
+        this.hostKeys.set(alias, fingerprint)
+        return true
+      }
+      // eslint-disable-next-line no-console
+      console.warn(`[dsh-remote-vs] host key changed for ${alias}: was ${known}, now ${fingerprint}; rejecting connection`)
+      return false
+    }
+  }
+
+  /** The store's pinned fingerprint for one alias (undefined when none/unreadable). */
+  private storedFingerprint(alias: string): string | undefined {
+    try {
+      return typeof this.store.hostFingerprint === 'function' ? this.store.hostFingerprint(alias) : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Persist a first-seen fingerprint; a failed write degrades to in-memory TOFU. */
+  private persistFingerprint(alias: string, fingerprint: string): void {
+    try {
+      if (typeof this.store.setHostFingerprint === 'function') this.store.setHostFingerprint(alias, fingerprint)
+    } catch (error) {
+      // eslint-disable-next-line no-console
+      console.warn(`[dsh-remote-vs] cannot persist host key for ${alias}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  /** Clear the persisted fingerprint for one alias (best effort; see `forget`). */
+  private clearStoredFingerprint(alias: string): void {
+    try {
+      if (typeof this.store.clearHostFingerprint === 'function') this.store.clearHostFingerprint(alias)
+    } catch (error) {
+      // eslint-disable-next-line no-console
+      console.warn(`[dsh-remote-vs] cannot clear stored host key for ${alias}: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   /**
@@ -2457,6 +2549,11 @@ export class RemotePool {
       state.active += 1
       return
     }
+    // A grant that lands after `drop()` bumped the generation belongs to a
+    // host identity that no longer exists (the monitor lane checks the same
+    // generation after its dial). The granted slot lives on the orphaned
+    // state `drop()` removed from the table, so refusing here leaks nothing.
+    const generation = this.dropGenerations.get(alias) ?? 0
     await new Promise<void>((resolve, reject) => {
       const waiter: SlotWaiter = { granted: false, resolve, reject, timer: undefined }
       waiter.timer = setTimeout(() => {
@@ -2475,6 +2572,9 @@ export class RemotePool {
       waiter.timer.unref?.()
       state.queue.push(waiter)
     })
+    if ((this.dropGenerations.get(alias) ?? 0) !== generation) {
+      throw new Error(`remote host ${alias} changed while waiting for a channel slot (retry the operation)`)
+    }
   }
 
   /**
@@ -3072,18 +3172,9 @@ export class RemotePool {
           // Ignore.
         }
       })
-      // TOFU host-key observation (P0): record, warn on change, still connect.
-      const hostVerifier = (key: Buffer): boolean => {
-        const fingerprint = createHash('sha256').update(key).digest('base64')
-        const known = this.hostKeys.get(alias)
-        if (known === undefined) {
-          this.hostKeys.set(alias, fingerprint)
-        } else if (known !== fingerprint) {
-          // eslint-disable-next-line no-console
-          console.warn(`[dsh-remote-vs] host key changed for ${alias}: was ${known}, now ${fingerprint}`)
-        }
-        return true
-      }
+      // TOFU host-key pinning: shared with the helper-RPC dial (one record,
+      // one verdict per alias — see `hostVerifierFor`).
+      const hostVerifier = this.hostVerifierFor(alias)
       try {
         const transport = routed.sock === undefined
           ? { host: host.host, port: host.port }
@@ -3241,6 +3332,7 @@ function sessionLine(command: string): string {
 
 /** Single-quote one word for POSIX sh (same quoting p2/ssh-proc.ts uses). */
 function shq(word: string): string {
+  if (word.includes('\0')) throw new Error('NUL byte in shell argument')
   return `'${word.replaceAll("'", `'\\''`)}'`
 }
 

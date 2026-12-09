@@ -104,6 +104,8 @@ export interface TransferSourceSftp {
     lstat: (path: string, callback: (error: Error | null | undefined, attrs: StatLike) => void) => void;
     /** Follows symlinks: the ONLY way to learn a link target's real size. */
     stat?: (path: string, callback: (error: Error | null | undefined, attrs: StatLike) => void) => void;
+    /** The link TEXT a symlink contains; absent on minimal sessions/stubs. */
+    readlink?: (path: string, callback: (error: Error | null | undefined, linkPath: string) => void) => void;
     readdir: (path: string, callback: (error: Error | null | undefined, rows: ReaddirLike[]) => void) => void;
     read: (handle: Buffer, buffer: Buffer, offset: number, length: number, position: number, callback: (error: Error | null | undefined, bytesRead: number) => void) => void;
     close: (handle: Buffer, callback: (error: Error | null | undefined) => void) => void;
@@ -192,6 +194,16 @@ export interface TransferItem {
     to: string;
     size: number;
     kind: 'file' | 'symlink';
+    /**
+     * For a symlink: the absolute source-host path its target resolves to.
+     *
+     * The copy dereferences the link (the destination gets the target's
+     * CONTENT as a plain file), so the report names where the bytes really
+     * came from — a link pointing outside the selected tree otherwise moves
+     * that outside file to another host with no trace in the result.
+     * Absent when the session cannot readlink.
+     */
+    linkTarget?: string;
 }
 /**
  * Walk one source entry into the flat list of files a transfer copies, plus the

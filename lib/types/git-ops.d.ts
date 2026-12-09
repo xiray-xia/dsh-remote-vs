@@ -11,7 +11,14 @@ export declare function assertStashRef(ref: string): string;
 export declare function assertBranchName(name: string): string;
 /** Assert a remote name (`origin`, `upstream`, ...). */
 export declare function assertRemoteName(name: string): string;
-/** Assert a remote URL (anything printable without control characters). */
+/**
+ * Assert a remote URL (anything printable without control characters).
+ *
+ * Two shapes are refused on top of that: a leading `-` (git would parse the
+ * URL as an option once it reaches a command line) and the `ext::`/`fd::`
+ * transports, which make the LATER fetch/push execute an arbitrary command
+ * on the remote — quoting at `remote add` time cannot contain either.
+ */
 export declare function assertRemoteUrl(url: string): string;
 /**
  * Assert a push refspec (`HEAD:refs/for/master`, `+refs/heads/x:refs/heads/y`).

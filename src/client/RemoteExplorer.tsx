@@ -314,7 +314,13 @@ function pointerOf(event: Event): { x: number; y: number } | undefined {
   return { x: clientX, y: clientY }
 }
 
+/** Opt-in like DirectoryFlow's traceFlow: silent unless the debug switch is on. */
 function dropLog(step: string, data: unknown): void {
+  try {
+    if (typeof localStorage === 'undefined' || localStorage.getItem('dsh-remote-vs.debug') !== '1') return
+  } catch {
+    return
+  }
   // eslint-disable-next-line no-console
   console.info('[dsh-remote-vs] drop', step, data)
 }
@@ -3082,6 +3088,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
         label: t('files.referenceFile'),
         onSelect: () => {
           if (chatTarget.sessionId === undefined) return
+          let insertFailed = false
           for (const item of targets) {
             // The mention is WORKSPACE-relative: the model resolves it against
             // the session workspace root. `repoRoot` is the SCM panel's selected
@@ -3090,8 +3097,9 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
             // file outside that repository unrepresentable and every file inside
             // it off by the repository prefix. See the reference-root rule in
             // composer.ts's `remoteRelativePath`.
-            insertRemoteReference(ctx, chatTarget.sessionId, root, item.path, item.isDir)
+            if (!insertRemoteReference(ctx, chatTarget.sessionId, root, item.path, item.isDir)) insertFailed = true
           }
+          if (insertFailed) toast(t('files.referenceFailed'), true)
         },
         disabled: !chatEnabled,
         separated: true,
@@ -3338,7 +3346,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       if (chatTarget.sessionId === undefined) return
       // Workspace-rooted, never `repoRoot`: see the rule at the context-menu
       // call site above (the selected repository may be a workspace subdir).
-      insertRemoteReference(ctx, chatTarget.sessionId, root, entry.path, entry.isDir)
+      if (!insertRemoteReference(ctx, chatTarget.sessionId, root, entry.path, entry.isDir)) toast(t('files.referenceFailed'), true)
     },
     keyDown: onRowKeyDown,
     focusPath: (path) => { setFocusedPath(path) },

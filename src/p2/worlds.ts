@@ -18,7 +18,7 @@ import type {} from '@deepseek-ai/dsh-working-directory'
 import type {} from '@deepseek-ai/dsh-workspace'
 import type { RemoteStore } from '../store.ts'
 import type { RemotePool } from '../pool.ts'
-import { EXPECTED_HELPER_PROTOCOL, deployFailure, probe, protocolOfStoredHelper, pushPipeline, type PushReport } from '../deploy.ts'
+import { EXPECTED_HELPER_PROTOCOL, HELPER_PLATFORMS, HELPER_VERSION_RE, deployFailure, probe, protocolOfStoredHelper, pushPipeline, type PushReport } from '../deploy.ts'
 import { pushHostNotice } from '../notices.ts'
 import { aliasRoot } from '../paths.ts'
 import type { RemoteHostEntry, RemoteWorkspaceBinding } from '../protocol.ts'
@@ -992,6 +992,17 @@ export class RemoteWorlds {
       // handshake so its error explains what the pipeline could not fix.
       return this.createRpc(alias, false)
     }
+    // The stored version/platform are assembled into a path the remote login
+    // shell will execute (and worlds re-reads them from a store file a
+    // hand edit can corrupt). The deploy pipeline writes only charset-clean
+    // values; anything else here is refused outright instead of being
+    // carried into the remote command on the strength of quoting alone.
+    if (!HELPER_VERSION_RE.test(helper.version)) {
+      throw new Error(`invalid helper version stored for ${alias}; re-deploy the helper from Settings`)
+    }
+    if (!HELPER_PLATFORMS.has(platform)) {
+      throw new Error(`invalid helper platform stored for ${alias}; re-deploy the helper from Settings`)
+    }
     const helperPath = `${home}/.dsh-helpers/dsh-ssh-helper-${helper.version}-${platform}/dsh-ssh-helper`
     const conn = new RpcConnection({
       entry: this.deps.store.require(alias),
@@ -1005,6 +1016,10 @@ export class RemoteWorlds {
       // file/Git path that rides the helper. The pool owns the decision and the
       // error layering; this transport releases the transport when it tears down.
       openSocket: () => this.deps.pool.openRoutedSocket(alias),
+      // Same host-key record as every pool dial: the helper connection must
+      // refuse a changed key exactly like the pool (it carries the same
+      // stored password/key).
+      hostVerifier: this.deps.pool.hostVerifierFor(alias),
     })
     try {
       await conn.ready

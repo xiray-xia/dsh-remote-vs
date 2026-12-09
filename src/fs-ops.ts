@@ -10,10 +10,17 @@
  */
 import { shQuote } from './git-format.ts'
 
-/** Assert an absolute POSIX path (no `..`, no control characters). */
+/**
+ * Assert an absolute POSIX path (no `..`, no control characters).
+ *
+ * Backslashes are kept AS-IS, like `assertRemovablePath` below: on POSIX a
+ * `\` is an ordinary filename character, and rewriting it to `/` would make
+ * cp/mv act on a DIFFERENT path than the one listed. (Windows-shaped input
+ * is therefore rejected as not absolute instead of being translated.)
+ */
 export function assertAbsPath(path: string): string {
   if (typeof path !== 'string' || path === '' || path.length > 4096) throw new Error(`invalid path: ${String(path)}`)
-  const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '') || '/'
+  const normalized = path.replace(/\/+$/, '') || '/'
   if (/[\0\n\r]/.test(normalized)) throw new Error('path contains control characters')
   if (!normalized.startsWith('/')) throw new Error('path must be absolute')
   if (normalized.split('/').some(seg => seg === '..')) throw new Error('path must not contain ..')

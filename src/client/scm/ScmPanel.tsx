@@ -1199,6 +1199,7 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
                 spellCheck={false}
                 onChange={(e) => setMessage(e.target.value)}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing === true || e.keyCode === 229) return
                   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
                     e.preventDefault()
                     void doCommit()

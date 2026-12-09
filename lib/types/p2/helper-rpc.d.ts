@@ -29,6 +29,14 @@ export interface RpcDialOpts {
      */
     openSocket?: () => Promise<RoutedDial>;
     /**
+     * ssh2 host-key verifier for this alias, owned by the pool
+     * (`RemotePool.hostVerifierFor`): first-seen keys are recorded (and
+     * persisted), a changed key is REFUSED. Without it ssh2 accepts any host
+     * key, so the helper dial — which carries the stored password/key — must
+     * never run unverified when a pool exists to own the record.
+     */
+    hostVerifier?: (key: Buffer) => boolean;
+    /**
      * The ssh2 client factory.
      *
      * A seam, not a preference — the same one `RemotePool.makeClient` has: the only

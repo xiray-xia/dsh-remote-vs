@@ -7,7 +7,7 @@ import '@xterm/xterm/css/xterm.css'
 import { useEffect, useRef, type ReactNode } from 'react'
 import { Terminal, type ILink, type ILinkProvider } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import type { TerminalClientFrame, TerminalServerFrame } from '../protocol.ts'
+import type { TerminalClientFrame } from '../protocol.ts'
 import { isDarkScheme, subscribeColorScheme } from './theme.ts'
 import { ContextMenu, useContextMenu, type MenuEntry } from './vsc/kit.tsx'
 import {
@@ -384,13 +384,18 @@ export function XTerm(props: {
       pushSize()
     })
     ws.addEventListener('message', (event) => {
-      let frame: TerminalServerFrame
+      // Parse as unknown and verify the root before touching any field: a
+      // null/array frame would otherwise throw outside the try. Malformed
+      // frames are dropped exactly like unparsable ones.
+      let parsed: unknown
       try {
-        frame = JSON.parse(String(event.data)) as TerminalServerFrame
+        parsed = JSON.parse(String(event.data))
       } catch {
         return
       }
-      if (frame.t === 'ready') {
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return
+      const frame = parsed as { t?: unknown; d?: unknown; id?: unknown; code?: unknown; message?: unknown }
+      if (frame.t === 'ready' && typeof frame.id === 'string') {
         hostReady = true
         // The host is listening now: apply the size this client really has.
         pushSize()
@@ -402,16 +407,16 @@ export function XTerm(props: {
           seeded = true
           send(ws, { t: 'in', d: `${seed}\n` })
         }
-      } else if (frame.t === 'out') {
+      } else if (frame.t === 'out' && typeof frame.d === 'string') {
         writeOut(frame.d)
-      } else if (frame.t === 'exit') {
+      } else if (frame.t === 'exit' && (typeof frame.code === 'number' || frame.code === null)) {
         reportExit(frame.code)
         try {
           ws.close()
         } catch {
           // Ignore.
         }
-      } else if (frame.t === 'error') {
+      } else if (frame.t === 'error' && typeof frame.message === 'string') {
         writeOut(`\r\n[dsh-remote] ${frame.message}\r\n`)
         reportExit(null, frame.message)
       }

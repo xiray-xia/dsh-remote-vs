@@ -7,7 +7,7 @@ import { StringDecoder } from 'node:string_decoder'
 import type { WebSocket } from 'ws'
 import type { ClientChannel } from 'ssh2'
 import type { RemotePool } from './pool.ts'
-import type { TerminalClientFrame, TerminalServerFrame } from './protocol.ts'
+import type { TerminalServerFrame } from './protocol.ts'
 
 interface Session {
   id: string
@@ -341,12 +341,17 @@ export class TerminalSessionRegistry {
         }
         return
       }
-      let frame: TerminalClientFrame
+      // Parse as unknown and verify the root before touching any field: a
+      // null/array frame would otherwise throw outside the try. Malformed
+      // frames are dropped exactly like unparsable ones.
+      let parsed: unknown
       try {
-        frame = JSON.parse(String(raw)) as TerminalClientFrame
+        parsed = JSON.parse(String(raw))
       } catch {
         return
       }
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return
+      const frame = parsed as { t?: unknown; d?: unknown; cols?: unknown; rows?: unknown }
       if (!session.alive) return
       if (frame.t === 'in' && typeof frame.d === 'string') {
         try {
@@ -354,7 +359,7 @@ export class TerminalSessionRegistry {
         } catch {
           // Ignore.
         }
-      } else if (frame.t === 'resize' && Number.isFinite(frame.cols) && Number.isFinite(frame.rows)) {
+      } else if (frame.t === 'resize' && typeof frame.cols === 'number' && Number.isFinite(frame.cols) && typeof frame.rows === 'number' && Number.isFinite(frame.rows)) {
         try {
           session.channel.setWindow(frame.rows, frame.cols, 0, 0)
         } catch {

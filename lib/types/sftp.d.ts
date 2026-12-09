@@ -23,6 +23,15 @@ export declare const UPLOAD_MAX_BYTES: number;
  * otherwise hold two SFTP sessions and grow the work list without bound.
  */
 export declare const TRANSFER_MAX_ENTRIES = 100000;
+/**
+ * Ceiling on entries one recursive tree removal may visit.
+ *
+ * The transfer walk has the same order of bound; a delete walk had none, so
+ * a pathological tree turned one confirmation into an unbounded recursive
+ * round-trip sequence. Past the cap the removal refuses (partially deleted
+ * tree stays partially deleted — the error names the cap, not a silent stop).
+ */
+export declare const REMOVE_TREE_MAX_ENTRIES = 100000;
 /** What one finished cross-host transfer did. */
 export interface TransferResult {
     /** Files copied in full. */
@@ -41,6 +50,16 @@ export interface TransferResult {
     skipped: number;
     /** The paths those skipped files would have written (for the overwrite prompt). */
     skippedPaths: string[];
+    /**
+     * Symlinks copied as their target's CONTENT, each as `link -> target`.
+     *
+     * A cross-host transfer dereferences file symlinks (never descending into
+     * a linked directory), so a link pointing outside the selected tree moves
+     * that outside file's bytes to the destination. Listing the dereferenced
+     * links is the audit trail for that: what arrived may not be what the
+     * link's own path suggests. Only links actually COPIED are listed.
+     */
+    dereferencedLinks: string[];
     /** Path currently/last on the wire. */
     current?: string;
 }

@@ -127,10 +127,19 @@ export function assertRemoteName(name: string): string {
   return name
 }
 
-/** Assert a remote URL (anything printable without control characters). */
+/**
+ * Assert a remote URL (anything printable without control characters).
+ *
+ * Two shapes are refused on top of that: a leading `-` (git would parse the
+ * URL as an option once it reaches a command line) and the `ext::`/`fd::`
+ * transports, which make the LATER fetch/push execute an arbitrary command
+ * on the remote — quoting at `remote add` time cannot contain either.
+ */
 export function assertRemoteUrl(url: string): string {
   if (typeof url !== 'string' || url === '' || url.length > 2048) throw new Error('invalid remote URL')
   if (/[\0\n\r]/.test(url)) throw new Error('remote URL contains control characters')
+  if (url.startsWith('-')) throw new Error('invalid remote URL: must not start with -')
+  if (/^(ext|fd)::/i.test(url)) throw new Error('invalid remote URL: ext::/fd:: transports are refused')
   return url
 }
 

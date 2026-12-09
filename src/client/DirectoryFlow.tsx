@@ -453,6 +453,7 @@ export function RemoteDirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFl
       boxRef.current?.querySelector<HTMLElement>('button:not([disabled])')?.focus()
     }, 0)
     const onKey = (e: KeyboardEvent): void => {
+      if (e.isComposing === true || e.keyCode === 229) return
       if (e.key !== 'Escape' || busyRef.current) return
       e.preventDefault()
       cancelRef.current()

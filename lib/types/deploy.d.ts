@@ -50,6 +50,30 @@ export interface HelperCacheEntry {
     nodeVersion: string;
 }
 /**
+ * Charset for a cached helper version.
+ *
+ * The version reaches a REMOTE shell line and remote directory names, so it is
+ * not "just metadata": the sidecar in the cache directory (or a vendored copy
+ * seeded into it) could otherwise smuggle `'`/`;` into the install script.
+ * `-` is allowed only after the first character so the value cannot look like a
+ * command-line option.
+ */
+export declare const HELPER_VERSION_RE: RegExp;
+/** Platforms `mapPlatform()` can produce; a cache entry must name one of them. */
+export declare const HELPER_PLATFORMS: Set<string>;
+/**
+ * Pinned sha256 of the vendored tarball(s) shipped with this build, keyed by
+ * file name (values taken from `vendor/dsh-remote-helpers/*.tar.gz.sha256`).
+ *
+ * The sidecar in the cache is self-attesting: a cache directory rewritten
+ * consistently (tarball + `.helper.json` together) satisfies every
+ * sidecar-relative check. This pin is the one expectation that does NOT live
+ * in the cache, so a vendored NAME whose bytes hash elsewhere is refused.
+ * A self-built helper under a NEW tarball name is not pinned. Bump together
+ * with the vendor set.
+ */
+export declare const VENDORED_HELPER_TARBALL_SHA256: Readonly<Record<string, string>>;
+/**
  * Wire protocol this plugin's `dsh-ssh` generation speaks (see MAINTENANCE §2.7).
  *
  * Derived from the installed package instead of hardcoded: helper and client
@@ -113,8 +137,12 @@ export interface SeedReport {
 /**
  * Seed the local helper cache from the vendored copies shipped with the
  * plugin, so a fresh install can push without manual staging. Copy-if-absent
- * only — never overwrites (a newer/different local build always wins);
- * tarballs are hash-verified after copy. Best-effort: throws nothing.
+ * only — never overwrites (a newer/different local build always wins).
+ * Tarballs are hash-verified after copy, and a tarball ALREADY in the cache
+ * under a vendored name is re-verified too: wrong bytes report `failed`
+ * instead of sitting there as a silent successful seed (the file is left in
+ * place; the upload path recomputes before pushing). Best-effort: throws
+ * nothing.
  */
 export declare function seedHelperCache(): SeedReport;
 /** Probe one host's OS/arch/node/home. */

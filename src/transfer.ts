@@ -192,6 +192,8 @@ export interface TransferSourceSftp {
   lstat: (path: string, callback: (error: Error | null | undefined, attrs: StatLike) => void) => void
   /** Follows symlinks: the ONLY way to learn a link target's real size. */
   stat?: (path: string, callback: (error: Error | null | undefined, attrs: StatLike) => void) => void
+  /** The link TEXT a symlink contains; absent on minimal sessions/stubs. */
+  readlink?: (path: string, callback: (error: Error | null | undefined, linkPath: string) => void) => void
   readdir: (path: string, callback: (error: Error | null | undefined, rows: ReaddirLike[]) => void) => void
   read: (
     handle: Buffer,
@@ -495,6 +497,29 @@ export interface TransferItem {
   to: string
   size: number
   kind: 'file' | 'symlink'
+  /**
+   * For a symlink: the absolute source-host path its target resolves to.
+   *
+   * The copy dereferences the link (the destination gets the target's
+   * CONTENT as a plain file), so the report names where the bytes really
+   * came from — a link pointing outside the selected tree otherwise moves
+   * that outside file to another host with no trace in the result.
+   * Absent when the session cannot readlink.
+   */
+  linkTarget?: string
+}
+
+/** Resolve one symlink's target text to an absolute path on the source host. */
+function resolveLinkTarget(linkPath: string, target: string): string {
+  if (target.startsWith('/')) return target
+  const dir = linkPath.slice(0, linkPath.lastIndexOf('/')) || '/'
+  const parts: string[] = []
+  for (const part of `${dir}/${target}`.split('/')) {
+    if (part === '' || part === '.') continue
+    if (part === '..') parts.pop()
+    else parts.push(part)
+  }
+  return `/${parts.join('/')}`
 }
 
 /**
@@ -557,6 +582,7 @@ export async function walkTransferEntry(
        */
       const link = isSymlinkMode(attrs.mode)
       let size = attrs.size
+      let linkTarget: string | undefined
       if (link) {
         if (source.stat === undefined) throw new Error(`cannot size the symlink ${sourcePath} (no stat on the source session)`)
         const target = await callSftp<StatLike>(callback => { (source.stat as NonNullable<TransferSourceSftp['stat']>)(sourcePath, callback) })
@@ -564,12 +590,24 @@ export async function walkTransferEntry(
         // the user never selected, and a "file" copy of a directory is nothing.
         if (isDirectoryMode(target.mode)) throw new Error(`symlink to a directory: ${sourcePath}`)
         size = target.size
+        // Name the target for the result report (audit trail for the
+        // dereference): readlink failure must not fail a copy the stat
+        // already sized — the entry is still reported, target unknown.
+        if (source.readlink !== undefined) {
+          try {
+            const raw = await callSftp<string>(callback => { (source.readlink as NonNullable<TransferSourceSftp['readlink']>)(sourcePath, callback) })
+            linkTarget = resolveLinkTarget(sourcePath, raw)
+          } catch {
+            linkTarget = undefined
+          }
+        }
       }
       items.push({
         from: sourcePath,
         to: targetPath,
         size,
         kind: link ? 'symlink' : 'file',
+        ...(linkTarget === undefined ? {} : { linkTarget }),
       })
       return
     }

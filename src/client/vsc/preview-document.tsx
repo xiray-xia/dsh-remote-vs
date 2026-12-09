@@ -39,7 +39,7 @@ export function officeConvertCommand(path: string): string {
   if (ext === undefined) throw new Error('unsupported office extension')
   const input = `input.${ext}`
   return [
-    "tmp=$(mktemp -d) || { echo '@@RVS_FAIL mktemp'; exit 2; }",
+    "tmp=$(mktemp -d /tmp/tmp.XXXXXXXXXX) || { echo '@@RVS_FAIL mktemp'; exit 2; }",
     `cp ${shQuote(path)} "$tmp/${input}" || { rm -rf "$tmp"; echo '@@RVS_FAIL copy'; exit 3; }`,
     'if command -v soffice >/dev/null 2>&1; then bin=soffice;',
     'elif command -v libreoffice >/dev/null 2>&1; then bin=libreoffice;',
@@ -96,6 +96,13 @@ async function fetchOfficePdf(alias: string, path: string, signal?: AbortSignal)
     throw new Error(result.stderr.trim() || 'remote LibreOffice conversion failed')
   }
   const tempDir = line.slice('@@RVS_PDF '.length).trim()
+  // The echoed path comes from remote stdout, so it is untrusted input: only
+  // the exact shape the explicit mktemp template above produces may be read
+  // from or removed — anything else (empty, '/', '..', a relative path, or
+  // whitespace/control characters) is refused before either use.
+  if (!/^\/tmp\/tmp\.[A-Za-z0-9]+$/.test(tempDir)) {
+    throw new Error('remote LibreOffice conversion returned an invalid temporary directory')
+  }
   try {
     return await fetchRemoteBytes(alias, `${tempDir}/input.pdf`, signal)
   } finally {

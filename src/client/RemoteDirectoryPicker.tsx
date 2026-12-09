@@ -88,6 +88,7 @@ export function RemoteDirectoryPicker(props: {
     openerRef.current = typeof document === 'undefined' ? null : (document.activeElement as HTMLElement | null)
     const focusTimer = window.setTimeout(() => inputRef.current?.focus(), 0)
     const onKey = (e: KeyboardEvent): void => {
+      if (e.isComposing === true || e.keyCode === 229) return
       if (e.key === 'Escape') {
         e.preventDefault()
         cancelRef.current()

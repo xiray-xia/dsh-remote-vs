@@ -1204,7 +1204,7 @@ export const CodeEditor = forwardRef<CodeEditorHandle, {
       const primary = host.querySelectorAll('[class*="rvs-ck-"]').length
       const fallback = host.querySelectorAll('span[class^="rvs-t-"]').length
       const count = primary > 0 ? primary : fallback
-      console.info(`[dsh-remote-vs] build ${__RVS_BUILD__} · ${source} · colored tokens: ${count} (${propsRef.current.path})`)
+      console.debug(`[dsh-remote-vs] build ${__RVS_BUILD__} · ${source} · colored tokens: ${count} (${propsRef.current.path})`)
       propsRef.current.onTokens?.(count)
     }
     const armFallback = (): void => {
