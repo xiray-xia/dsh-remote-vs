@@ -125,13 +125,16 @@ export function initialsOf(name: string): string {
   const trimmed = name.trim()
   if (trimmed === '') return '?'
   const chars = Array.from(trimmed)
-  if (/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(chars[0])) {
+  const firstChar = chars[0]
+  if (firstChar !== undefined && /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(firstChar)) {
     return chars.filter(char => !/\s/.test(char)).slice(0, 2).join('')
   }
   const words = trimmed.split(/[\s._-]+/).filter(word => word !== '')
-  if (words.length >= 2) {
-    const a = Array.from(words[0])[0]
-    const b = Array.from(words[1])[0]
+  const firstWord = words[0]
+  const secondWord = words[1]
+  if (words.length >= 2 && firstWord !== undefined && secondWord !== undefined) {
+    const a = Array.from(firstWord)[0] ?? ''
+    const b = Array.from(secondWord)[0] ?? ''
     return (a + b).toUpperCase()
   }
   const word = words[0] ?? ''
@@ -154,7 +157,9 @@ export function avatarLabelOf(label: string): AvatarLabel {
     return { lines: [label], condensed: glyphs.length === AVATAR_LINE_MAX }
   }
   const parts = /^(\D+)(\d+)$/.exec(label)
-  if (parts !== null) return { lines: [parts[1], parts[2]], condensed: false }
+  const head = parts?.[1]
+  const tail = parts?.[2]
+  if (head !== undefined && tail !== undefined) return { lines: [head, tail], condensed: false }
   const breakAt = Math.ceil(glyphs.length / 2)
   return { lines: [glyphs.slice(0, breakAt).join(''), glyphs.slice(breakAt).join('')], condensed: false }
 }
@@ -170,7 +175,8 @@ export function avatarLabelsOf(entries: Iterable<{ id: string; name: string }>):
   }
   const labels = new Map<string, string>()
   for (const [base, ids] of groups) {
-    if (ids.length === 1) labels.set(ids[0], base)
+    const onlyId = ids[0]
+    if (ids.length === 1 && onlyId !== undefined) labels.set(onlyId, base)
     else ids.sort().forEach((id, index) => labels.set(id, `${base}${index + 1}`))
   }
   return labels

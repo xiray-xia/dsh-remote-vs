@@ -6,11 +6,11 @@
  * local viewer's twin — see selection-popup.ts); the payload is a fenced
  * `rel:lines` block inserted into the on-screen session's composer draft.
  */
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Context } from '@deepseek-ai/cordis'
-import { EditorSelection, EditorState, StateEffect, StateField, Compartment, type Extension, type Text } from '@codemirror/state'
-import { Decoration, EditorView, drawSelection, highlightActiveLine, keymap, lineNumbers, type DecorationSet } from '@codemirror/view'
+import { EditorSelection, EditorState, Compartment, type Extension, type Text } from '@codemirror/state'
+import { EditorView, drawSelection, highlightActiveLine, keymap, lineNumbers } from '@codemirror/view'
 import { history } from '@codemirror/commands'
 import { bracketMatching, ensureSyntaxTree, indentOnInput } from '@codemirror/language'
 import { closeBrackets } from '@codemirror/autocomplete'
@@ -21,22 +21,6 @@ import { FindWidget, clearFindMarks, findMatchHighlight, stepFind } from './vsc/
 import { editorKeymap, parseGotoLine } from './vsc/editor-keymap.ts'
 import { promptDialog, toast } from './vsc/kit.tsx'
 import { isModalLayerOpen } from './vsc/save-shortcut.ts'
-import { javascript } from '@codemirror/lang-javascript'
-import { python } from '@codemirror/lang-python'
-import { json } from '@codemirror/lang-json'
-import { markdown } from '@codemirror/lang-markdown'
-import { html } from '@codemirror/lang-html'
-import { css } from '@codemirror/lang-css'
-import { yaml } from '@codemirror/lang-yaml'
-import { java } from '@codemirror/lang-java'
-import { cpp } from '@codemirror/lang-cpp'
-import { go } from '@codemirror/lang-go'
-import { rust } from '@codemirror/lang-rust'
-import { xml } from '@codemirror/lang-xml'
-import { shell } from '@codemirror/legacy-modes/mode/shell'
-import { properties } from '@codemirror/legacy-modes/mode/properties'
-import { dockerFile } from '@codemirror/legacy-modes/mode/dockerfile'
-import { diff } from '@codemirror/legacy-modes/mode/diff'
 import { buildRemoteSelectionInsert, insertReferenceOrText, type PendingReference } from './composer.ts'
 import { useSelectionPopup } from './selection-popup.ts'
 import { initialEditorTheme, watchEditorScheme } from './vsc/editor-theme.ts'
@@ -777,7 +761,6 @@ export const CodeEditor = forwardRef<CodeEditorHandle, {
   useEffect(() => {
     if (!chatGate) popupRef.current.hide()
     // popupRef is a live mirror; only the gate flip must re-run this.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chatGate])
 
   useEffect(() => {
@@ -1276,7 +1259,6 @@ export const CodeEditor = forwardRef<CodeEditorHandle, {
       viewRef.current = undefined
     }
     // Mount-once: the parent remounts (key) when the file identity changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const popup = selectionPopup.popup

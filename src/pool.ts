@@ -916,7 +916,6 @@ export class RemotePool {
       if (known === undefined) {
         this.hostKeys.set(alias, fingerprint)
         this.persistFingerprint(alias, fingerprint)
-        // eslint-disable-next-line no-console
         console.warn(`[dsh-remote-vs] host key recorded for ${alias}: ${fingerprint} (trusted on first use; a changed key will be refused)`)
         return true
       }
@@ -924,7 +923,6 @@ export class RemotePool {
         this.hostKeys.set(alias, fingerprint)
         return true
       }
-      // eslint-disable-next-line no-console
       console.warn(`[dsh-remote-vs] host key changed for ${alias}: was ${known}, now ${fingerprint}; rejecting connection`)
       return false
     }
@@ -944,7 +942,6 @@ export class RemotePool {
     try {
       if (typeof this.store.setHostFingerprint === 'function') this.store.setHostFingerprint(alias, fingerprint)
     } catch (error) {
-      // eslint-disable-next-line no-console
       console.warn(`[dsh-remote-vs] cannot persist host key for ${alias}: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
@@ -954,7 +951,6 @@ export class RemotePool {
     try {
       if (typeof this.store.clearHostFingerprint === 'function') this.store.clearHostFingerprint(alias)
     } catch (error) {
-      // eslint-disable-next-line no-console
       console.warn(`[dsh-remote-vs] cannot clear stored host key for ${alias}: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
@@ -1394,7 +1390,6 @@ export class RemotePool {
     if (this.monitorFallbackNoted.has(alias)) return
     this.monitorFallbackNoted.add(alias)
     const detail = error instanceof Error ? error.message : String(error ?? '')
-    // eslint-disable-next-line no-console
     console.warn(`[dsh-remote-vs] dedicated monitor connection to ${alias} failed; using the shared one:`, detail)
   }
 
@@ -1469,7 +1464,7 @@ export class RemotePool {
           try {
             stream?.close()
           } catch {
-            // Ignore.
+            // Teardown is best-effort: the resource is going away either way.
           }
           // Closing the channel releases our side only: a `git` or `rg` that is
           // still working never notices and keeps burning remote CPU until it
@@ -1636,7 +1631,6 @@ export class RemotePool {
       conn = await this.acquire(alias)
       this.hold(alias)
       if (!(error instanceof Error) || !isConnectionFailure(error)) {
-        // eslint-disable-next-line no-console
         console.warn('[dsh-remote-vs] dedicated PTY connection failed; using the shared one:', error)
       }
     }
@@ -1730,7 +1724,6 @@ export class RemotePool {
     if (this.procFallbackNoted.has(alias)) return
     this.procFallbackNoted.add(alias)
     const detail = error instanceof Error ? error.message : String(error ?? '')
-    // eslint-disable-next-line no-console
     console.warn(`[dsh-remote-vs] dedicated subprocess connection to ${alias} failed; using the shared one:`, detail)
   }
 
@@ -2055,7 +2048,6 @@ export class RemotePool {
     if (this.forwardFallbackNoted.has(alias)) return
     this.forwardFallbackNoted.add(alias)
     const detail = error instanceof Error ? error.message : String(error ?? '')
-    // eslint-disable-next-line no-console
     console.warn(`[dsh-remote-vs] dedicated forward connection to ${alias} failed; using the shared one:`, detail)
   }
 
@@ -2871,7 +2863,6 @@ export class RemotePool {
     if (this.sftpFallbackNoted.has(alias)) return
     this.sftpFallbackNoted.add(alias)
     const detail = error instanceof Error ? error.message : String(error ?? '')
-    // eslint-disable-next-line no-console
     console.warn(`[dsh-remote-vs] dedicated file connection to ${alias} failed; using the shared one:`, detail)
   }
 
@@ -3116,7 +3107,7 @@ export class RemotePool {
         try {
           conn.end()
         } catch {
-          // Ignore.
+          // Teardown is best-effort: the resource is going away either way.
         }
         routed.release()
         reject(explainAuthError(host, error))
@@ -3354,7 +3345,6 @@ function takePgid(out: string): { pgid: number | undefined; out: string } {
  * say it out loud instead of pretending the command stopped.
  */
 function warnDetached(alias: string): void {
-  // eslint-disable-next-line no-console
   console.warn(`[dsh-remote-vs] exec timed out on ${alias}: the channel is closed but the remote command may still be running (no killable process group)`)
 }
 

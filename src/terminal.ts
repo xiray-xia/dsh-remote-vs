@@ -202,7 +202,7 @@ export class TerminalSessionRegistry {
       try {
         ws.close(1011)
       } catch {
-        // Ignore.
+        // Teardown is best-effort: the resource is going away either way.
       }
       throw error
     }
@@ -249,7 +249,7 @@ export class TerminalSessionRegistry {
         try {
           socket.close(1000)
         } catch {
-          // Ignore.
+          // Teardown is best-effort: the resource is going away either way.
         }
       }
     })
@@ -300,13 +300,13 @@ export class TerminalSessionRegistry {
     try {
       session.channel.close()
     } catch {
-      // Ignore.
+      // Teardown is best-effort: the resource is going away either way.
     }
     for (const socket of session.sockets) {
       try {
         socket.close(1000)
       } catch {
-        // Ignore.
+        // Teardown is best-effort: the resource is going away either way.
       }
     }
     session.sockets.clear()
@@ -357,13 +357,13 @@ export class TerminalSessionRegistry {
         try {
           session.channel.write(frame.d)
         } catch {
-          // Ignore.
+          // The channel is closing; the write has nowhere to go.
         }
       } else if (frame.t === 'resize' && typeof frame.cols === 'number' && Number.isFinite(frame.cols) && typeof frame.rows === 'number' && Number.isFinite(frame.rows)) {
         try {
           session.channel.setWindow(frame.rows, frame.cols, 0, 0)
         } catch {
-          // Ignore.
+          // Resizing a closing channel: there is nothing left to size.
         }
       }
     })

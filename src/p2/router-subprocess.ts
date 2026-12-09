@@ -12,7 +12,7 @@ import type {
   SubprocessTerminalHandle,
   SubprocessTerminalSpawnSpec,
 } from '@deepseek-ai/dsh-subprocess'
-import type { RemoteWorlds, WorldRoute } from './worlds.ts'
+import { serviceOf, type RemoteWorlds, type WorldRoute } from './worlds.ts'
 import { remoteCommand } from './ssh-proc.ts'
 
 /**
@@ -39,11 +39,11 @@ export default class TransparentSubprocessRuntime extends SubprocessRuntime {
   static inject = ['localSubprocess', 'remoteWorlds']
 
   private get local(): SubprocessRuntime {
-    return (this.ctx as unknown as { localSubprocess: SubprocessRuntime }).localSubprocess
+    return serviceOf<SubprocessRuntime>(this.ctx, 'localSubprocess')
   }
 
   private get remote(): RemoteWorlds {
-    return (this.ctx as unknown as { remoteWorlds: RemoteWorlds }).remoteWorlds
+    return serviceOf<RemoteWorlds>(this.ctx, 'remoteWorlds')
   }
 
   private effective(route: WorldRoute, what: string): WorldRoute {

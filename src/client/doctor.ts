@@ -313,10 +313,13 @@ function isCount(value: string): boolean {
  */
 function describeDisk(row: string): { state: DoctorState; detail: string } {
   const cols = row.split(/\s+/).filter(col => col !== '')
-  if (cols.length < 6 || !/^\d+(?:[.,]\d+)?[KMGTPE]?i?$/.test(cols[3]) || !/^(?:\d+%|-)$/.test(cols[4])) {
+  const filesystem = cols[0]
+  const avail = cols[3]
+  const usePct = cols[4]
+  if (cols.length < 6 || filesystem === undefined || avail === undefined || usePct === undefined || !/^\d+(?:[.,]\d+)?[KMGTPE]?i?$/.test(avail) || !/^(?:\d+%|-)$/.test(usePct)) {
     return { state: 'unknown', detail: `unexpected df row: ${row}` }
   }
-  return { state: 'ok', detail: `avail ${cols[3]} · use ${cols[4]} · ${cols[0]} on ${cols.slice(5).join(' ')}` }
+  return { state: 'ok', detail: `avail ${avail} · use ${usePct} · ${filesystem} on ${cols.slice(5).join(' ')}` }
 }
 
 /**
@@ -329,10 +332,13 @@ function describeDisk(row: string): { state: DoctorState; detail: string } {
  */
 function describeMemory(row: string): { state: DoctorState; detail: string } {
   const cols = row.split(/\s+/).filter(col => col !== '')
-  if (cols.length < 4 || cols[0] !== 'Mem:' || !isCount(cols[1]) || !isCount(cols[2]) || !isCount(cols[3])) {
+  const total = cols[1]
+  const used = cols[2]
+  const free = cols[3]
+  if (cols.length < 4 || cols[0] !== 'Mem:' || total === undefined || used === undefined || free === undefined || !isCount(total) || !isCount(used) || !isCount(free)) {
     return { state: 'unknown', detail: `unexpected free row: ${row}` }
   }
-  return { state: 'ok', detail: `total ${cols[1]}M · used ${cols[2]}M · free ${cols[3]}M` }
+  return { state: 'ok', detail: `total ${total}M · used ${used}M · free ${free}M` }
 }
 
 /** Per-key reinterpretation of a successful capture; undefined = keep as-is. */
@@ -387,11 +393,14 @@ export function parseDoctor(stdout: string, stderr: string, exitCode: number | n
     const match = MARKER.exec(line)
     if (match === null) continue
     const key = match[1]
+    const stateText = match[2]
+    // The marker regex carries both groups whenever it matches.
+    if (key === undefined || stateText === undefined) continue
     // A marker for a probe this build does not know is ignored, never rendered.
     if (!KNOWN.has(key) || found.has(key)) continue
     const detail = (match[3] ?? '').trim()
     // `-` is the script's "nothing to report" placeholder, not a detail.
-    found.set(key, { state: match[2] as DoctorState, detail: detail === '-' ? '' : detail })
+    found.set(key, { state: stateText as DoctorState, detail: detail === '-' ? '' : detail })
   }
   return DOCTOR_PROBES.map((probe) => {
     const hit = found.get(probe.key)

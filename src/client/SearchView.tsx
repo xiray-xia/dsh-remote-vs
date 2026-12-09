@@ -475,7 +475,6 @@ export function SearchView(): ReactNode {
     setMode(request.mode)
     setScope(request.scope === root ? '' : request.scope)
     setQuery(request.query)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request?.id])
 
   /**

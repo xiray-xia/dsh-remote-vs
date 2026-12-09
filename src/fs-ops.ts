@@ -112,7 +112,10 @@ export function assertRemovablePath(path: string): string {
 export function batchRemoveScript(paths: string[]): string {
   const lines: string[] = []
   for (let index = 0; index < paths.length; index += 1) {
-    const target = shQuote(assertRemovablePath(paths[index]))
+    const path = paths[index]
+    // The loop bound keeps the index in range.
+    if (path === undefined) continue
+    const target = shQuote(assertRemovablePath(path))
     lines.push(`echo 'RV_DEL_ITEM ${index}'`)
     lines.push(`if rm -rf -- ${target}; then echo 'RV_DEL_OK ${index}'; else echo 'RV_DEL_FAIL ${index}'; fi`)
   }

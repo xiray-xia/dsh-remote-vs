@@ -221,7 +221,7 @@ class CollectStream {
       try {
         closeSync(this.spillFd)
       } catch {
-        // Ignore.
+        // Teardown is best-effort: the resource is going away either way.
       }
       this.spillFd = undefined
     }
@@ -268,7 +268,7 @@ class CollectStream {
       try {
         closeSync(this.spillFd)
       } catch {
-        // Ignore.
+        // Teardown is best-effort: the resource is going away either way.
       }
       this.spillFd = undefined
     }
@@ -276,7 +276,7 @@ class CollectStream {
       try {
         rmSync(this.spillPath, { force: true })
       } catch {
-        // Ignore.
+        // Teardown is best-effort: the resource is going away either way.
       }
       this.spillPath = undefined
     }
@@ -295,7 +295,6 @@ class CollectStream {
   private warnSpill(message: string): void {
     if (this.spillWarned) return
     this.spillWarned = true
-    // eslint-disable-next-line no-console
     console.warn(`[dsh-remote-vs] ${message}`)
   }
 }
@@ -521,7 +520,7 @@ class SshProcHandle implements SubprocessHandle {
           try {
             channel.end()
           } catch {
-            // Ignore.
+            // Teardown is best-effort: the resource is going away either way.
           }
         }
       }
@@ -622,18 +621,18 @@ class SshProcHandle implements SubprocessHandle {
         try {
           channel.end()
         } catch {
-          // Ignore.
+          // Teardown is best-effort: the resource is going away either way.
         }
       } else if (typeof stdinMode === 'object') {
         try {
           channel.write(stdinMode.data)
         } catch {
-          // Ignore.
+          // The channel is closing; the write has nowhere to go.
         }
         try {
           channel.end()
         } catch {
-          // Ignore.
+          // Teardown is best-effort: the resource is going away either way.
         }
       } else {
         this.stdinFlush()
@@ -706,7 +705,7 @@ class SshProcHandle implements SubprocessHandle {
         try {
           this.channel?.close()
         } catch {
-          // Ignore.
+          // Teardown is best-effort: the resource is going away either way.
         }
       }, SAFETY_CLOSE_MS).unref?.()
     }, grace).unref?.()
@@ -725,9 +724,8 @@ class SshProcHandle implements SubprocessHandle {
     try {
       this.channel?.signal('TERM')
     } catch {
-      // Ignore.
+      // Teardown is best-effort: the resource is going away either way.
     }
-    // eslint-disable-next-line no-console
     console.warn(`[dsh-remote-vs] remote kill without pgid for ${this.alias} (marker missing): the wrapper chain was signalled but detached descendants may survive`)
   }
 
@@ -864,7 +862,7 @@ class SshProcHandle implements SubprocessHandle {
     try {
       this.channel?.close()
     } catch {
-      // Ignore.
+      // Teardown is best-effort: the resource is going away either way.
     }
     this.abortListener?.()
     this.rejectDone(error)

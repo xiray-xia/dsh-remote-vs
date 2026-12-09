@@ -76,7 +76,7 @@ function saveIntervalMs(value: number): void {
   try {
     localStorage.setItem(INTERVAL_KEY, String(value))
   } catch {
-    // Ignore.
+    // Storage unavailable (private mode): this session keeps working without it.
   }
 }
 
@@ -105,7 +105,7 @@ function saveScope(scope: MonitorScope): void {
   try {
     localStorage.setItem(SCOPE_KEY, scope)
   } catch {
-    // Ignore.
+    // Storage unavailable (private mode): this session keeps working without it.
   }
 }
 

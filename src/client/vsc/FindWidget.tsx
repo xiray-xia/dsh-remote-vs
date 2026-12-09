@@ -187,7 +187,7 @@ function toQuery(state: FindState): SearchQuery {
 }
 
 /** True when the editor's current search query can actually be stepped. */
-function steppable(view: EditorView, state: FindState): boolean {
+function steppable(state: FindState): boolean {
   if (state.query === '') return false
   let query: SearchQuery
   try {
@@ -232,7 +232,7 @@ export function stepFind(view: EditorView, forward: boolean, state?: FindState):
   // Enter did exactly that. With a caller-supplied state validity is known up
   // front; without one, fall back to the editor's own query.
   if (state !== undefined) {
-    if (!steppable(view, state)) return
+    if (!steppable(state)) return
   } else if (!getSearchQuery(view.state).valid) {
     return
   }
@@ -285,7 +285,6 @@ export function FindWidget(props: {
   useEffect(() => {
     if (props.seed.id === 0 || props.seed.text === '') return
     setState(prev => ({ ...prev, query: props.seed.text }))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.seed.id])
 
   // Focus + select on open (VS Code re-selects the previous query).
@@ -366,7 +365,6 @@ export function FindWidget(props: {
       clearTimeout(timer)
       findTimer.current = undefined
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state, props.open, props.view])
 
   /**

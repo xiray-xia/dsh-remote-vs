@@ -110,7 +110,6 @@ export function RemoteTransferDialog(props: {
     )
     // Open-once per (open, alias): re-running on every render would re-list the
     // directory the user is already looking at.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.open, alias])
 
   /**

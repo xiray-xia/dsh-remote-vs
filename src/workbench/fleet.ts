@@ -178,16 +178,6 @@ interface TokenMeterLike {
   measure?: (session: unknown) => unknown
 }
 
-/** One prepared observation distilled to what the fold needs. */
-interface ObservationLike {
-  header?: SessionHeaderLike
-  events?: unknown
-  /** Projection values computed for this cut when `projectionMode: 'all'`. */
-  projections?: unknown
-  source?: string
-  [Symbol.dispose]?: unknown
-}
-
 /** One catalog entry distilled. */
 interface CatalogRow {
   id: string
@@ -310,11 +300,6 @@ function readService<T>(ctx: Context, name: string): T | undefined {
   }
 }
 
-/** Keep the tail of `text` at most `max` characters long. */
-function tailChars(text: string, max: number): string {
-  return text.length <= max ? text : text.slice(0, max)
-}
-
 /** Concatenate the text blocks of an event content array. */
 function textOfContent(content: unknown): string {
   if (!Array.isArray(content)) return ''
@@ -350,9 +335,6 @@ function withDeadline<T>(run: (signal: AbortSignal) => Promise<T>, ms: number): 
 const RELAY_PREFIX = /^(?:Agent \S+ sent a message: |Team message from ([^:\n]{1,64}):\s*)/
 /** Envelope prefix of a team mailbox message. */
 const MAILBOX_PREFIX = /^Team message \S+ from ([^:]{1,64}):\s*/
-/** Leading system-reminder block of an injected prompt. */
-const REMINDER_PREFIX = /^\s*<system-reminder>[\s\S]*?<\/system-reminder>\s*/
-
 /** Clip with an ellipsis, reporting whether it cut. */
 function clip(text: string, max: number): { text: string; cut: boolean } {
   return text.length > max ? { text: text.slice(0, max) + '…', cut: true } : { text, cut: false }
@@ -978,7 +960,7 @@ export class FleetService {
 
     for (const member of members.slice(0, MAX_AGENTS)) {
       if (this.disposed) break
-      const read = await this.readMember(sessionId, member, warnings)
+      const read = await this.readMember(member)
       if (read === null) continue
       agents.push(read.agent)
       for (const message of read.messages) messages.push(message)
@@ -1102,16 +1084,14 @@ export class FleetService {
    * background here, so the next 3 s poll already carries the row.
    */
   private async readMember(
-    rootId: string,
     member: FamilyMember,
-    warnings: string[],
   ): Promise<(MemberRead & { teamEnabled: boolean; tasks: FleetTaskInfo[]; teamFailure?: string }) | null> {
     const live = this.liveSession(member.id)
     if (live !== null) {
       // A live session answers from the live face; its cold facts (if any) are
       // stale by definition once an Agent is attached again.
       this.coldFacts.delete(member.id)
-      return this.readLive(rootId, member, live, warnings)
+      return this.readLive(member, live)
     }
     const facts = this.coldFacts.get(member.id)
     if (facts !== undefined) {
@@ -1119,12 +1099,12 @@ export class FleetService {
       // root of its own fleet and as a child of the lead's (see ColdFacts).
       return { ...this.coldRead(member, facts), teamEnabled: false, tasks: [] }
     }
-    this.startColdRead(member, warnings)
+    this.startColdRead(member)
     return null
   }
 
   /** Kick one detached member's read (deduplicated) and cache its result. */
-  private startColdRead(member: FamilyMember, warnings: string[]): void {
+  private startColdRead(member: FamilyMember): void {
     if (this.coldInflight.has(member.id)) return
     const failedAt = this.coldFailures.get(member.id)
     if (failedAt !== undefined) {
@@ -1132,9 +1112,9 @@ export class FleetService {
       this.coldFailures.delete(member.id)
     }
     // The read finishes AFTER this request answered, so its warnings must not go
-    // into the caller's array: that array is already serialized into the cached
-    // snapshot, and appending to it later both mutates a published object and
-    // describes a failure no client ever sees. Collect them into the pending
+    // into that request's warnings array: it is already serialized into the
+    // cached snapshot, and appending to it later both mutates a published object
+    // and describes a failure no client ever sees. Collect them into the pending
     // entry instead; the NEXT snapshot picks them up (see `drainColdWarnings`).
     const collected: string[] = []
     const pending = this.readCold(member, collected)
@@ -1191,10 +1171,8 @@ export class FleetService {
 
   /** Read a live family member. */
   private readLive(
-    rootId: string,
     member: FamilyMember,
     session: LiveSessionLike,
-    warnings: string[],
   ): MemberRead & { teamEnabled: boolean; tasks: FleetTaskInfo[]; teamFailure?: string } {
     const projections = readService<ProjectionsServiceLike>(this.ctx, 'sessionProjections')
     const snapshot = projections?.snapshot?.(session, PROJECTION_KEYS)

@@ -39,7 +39,6 @@ import {
   IconSave,
   MiniSpinner,
   Segmented,
-  baseName,
   toast,
 } from '../vsc/kit.tsx'
 

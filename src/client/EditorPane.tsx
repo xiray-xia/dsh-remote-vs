@@ -247,7 +247,9 @@ function rememberRecent(prev: Record<string, string>, path: string, value: strin
 
 /** Drop every oversized entry except the image that is on screen right now. */
 function dropOversized(prev: Record<string, string>, keep: string | undefined): Record<string, string> {
-  const dropped = Object.keys(prev).filter(key => key !== keep && prev[key].length > IMAGE_CACHE_MAX_URL)
+  // The key came from `prev` itself, so its value exists; `?? ''` only
+  // satisfies the checked-indexing narrowing.
+  const dropped = Object.keys(prev).filter(key => key !== keep && (prev[key] ?? '').length > IMAGE_CACHE_MAX_URL)
   if (dropped.length === 0) return prev
   const next = { ...prev }
   for (const key of dropped) delete next[key]

@@ -80,8 +80,10 @@ function splitAddressPort(value: string): SplitAddress | undefined {
   // and also `::1.9000`, where a colon split would land inside the address.
   const dotted = /^(.*)\.(\d+)$/.exec(value)
   if (dotted !== null) {
-    addr = dotted[1]
-    portText = dotted[2]
+    // A matching regex always carries both groups; the `?? ''` fallbacks are
+    // rejected by the port check below exactly like a non-numeric port.
+    addr = dotted[1] ?? ''
+    portText = dotted[2] ?? ''
   } else if (value.includes(':')) {
     const at = value.lastIndexOf(':')
     addr = value.slice(0, at)

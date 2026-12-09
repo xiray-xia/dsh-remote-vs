@@ -89,7 +89,9 @@ export function parseFileAddress(address: string): ParsedFileAddress | undefined
     if (unc) return { scope, path: `//${path.join('/')}` }
     // A drive-qualified first segment (`C:`) is already absolute without a
     // leading slash; a POSIX path is rooted.
-    const drive = /^[A-Za-z]:$/.test(path[0])
+    const firstSegment = path[0]
+    if (firstSegment === undefined) return undefined
+    const drive = /^[A-Za-z]:$/.test(firstSegment)
     return { scope, path: drive ? path.join('/') : `/${path.join('/')}` }
   }
   return undefined

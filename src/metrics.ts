@@ -230,6 +230,8 @@ export function parseMetrics(stdout: string, options: MetricsParseOptions): Pars
     if (match === null) continue
     const key = match[1]
     const detail = match[2] ?? ''
+    // The marker regex carries its key group whenever it matches.
+    if (key === undefined) continue
     if (key === 'begin') {
       sawBegin = true
       continue

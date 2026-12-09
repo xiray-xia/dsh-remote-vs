@@ -318,7 +318,7 @@ const selectScmStore = (snapshot: ExplorerValue) => ({
 
 export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean }): ReactNode {
   const store = useExplorerSelector(selectScmStore, shallowEqual)
-  const { t, lang, buckets, head, alias, repoRoot } = store
+  const { t, buckets, head, alias, repoRoot } = store
   const [folded, setFolded] = useState<Record<string, boolean>>({})
   /** Live log of the running network verb (undefined = panel closed). */
   const [execPanel, setExecPanel] = useState<ExecPanelState | undefined>(undefined)
@@ -669,7 +669,7 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
       try {
         localStorage.removeItem(MSG_KEY)
       } catch {
-        // Ignore.
+        // Storage unavailable (private mode): this session keeps working without it.
       }
       toast(t('scm.committed'))
     }, 'status')

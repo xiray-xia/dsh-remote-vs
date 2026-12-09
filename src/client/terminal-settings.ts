@@ -22,6 +22,7 @@
  * (private mode throws on `getItem`).
  */
 import {
+  createLocalStore,
   parseFontSize,
   stepFontSize,
 } from './vsc/editor-settings.ts'
@@ -70,49 +71,21 @@ export function serializeTerminalSettings(settings: TerminalSettings): string {
 
 // ------------------------------------------------------------------ store
 
-const listeners = new Set<() => void>()
-/** Lazy current value; undefined = localStorage not read yet. */
-let current: TerminalSettings | undefined
-
-function readFromStorage(): TerminalSettings {
-  try {
-    return parseTerminalSettings(localStorage.getItem(TERMINAL_SETTINGS_KEY))
-  } catch {
-    // Private mode / storage disabled: the defaults still work this session.
-    return DEFAULT_TERMINAL_SETTINGS
-  }
-}
-
-function persist(settings: TerminalSettings): void {
-  try {
-    localStorage.setItem(TERMINAL_SETTINGS_KEY, serializeTerminalSettings(settings))
-  } catch {
-    // Same as above: failing to persist does not affect this session.
-  }
-}
-
-function emit(): void {
-  for (const listener of [...listeners]) {
-    try {
-      listener()
-    } catch {
-      // One broken surface must not starve the others.
-    }
-  }
-}
+const store = createLocalStore<TerminalSettings>(
+  TERMINAL_SETTINGS_KEY,
+  parseTerminalSettings,
+  serializeTerminalSettings,
+  DEFAULT_TERMINAL_SETTINGS,
+)
 
 /** Current snapshot (identity-stable while unchanged, safe for useSyncExternalStore). */
 export function terminalSettingsSnapshot(): TerminalSettings {
-  if (current === undefined) current = readFromStorage()
-  return current
+  return store.snapshot()
 }
 
 /** Subscribe to preference changes; returns the unsubscribe. */
 export function subscribeTerminalSettings(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
-  }
+  return store.subscribe(listener)
 }
 
 /**
@@ -128,10 +101,7 @@ export function updateTerminalSettings(patch: Partial<TerminalSettings>): void {
     ? before.fontSize
     : parseFontSize(patch.fontSize) ?? before.fontSize
   if (fontSize === before.fontSize) return
-  const next: TerminalSettings = { fontSize }
-  current = next
-  persist(next)
-  emit()
+  store.set({ fontSize })
 }
 
 /** One zoom step from the CURRENT stored size, already clamped. */

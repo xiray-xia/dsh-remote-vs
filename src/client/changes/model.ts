@@ -114,8 +114,12 @@ function refineRanges(before: string, after: string, offset: number): InlineRang
     table[i] = row
     if (i === rows) continue
     const next = table[i + 1]
+    // The previous iteration filled row i+1; the guard only names that fact.
+    if (next === undefined) continue
     for (let j = columns - 1; j >= 0; j -= 1) {
-      row[j] = before[i] === after[j] ? next[j + 1] + 1 : Math.max(next[j], row[j + 1])
+      // Every cell read here was filled by an earlier step (or the zero fill);
+      // the `?? 0` only satisfies the checker.
+      row[j] = before[i] === after[j] ? (next[j + 1] ?? 0) + 1 : Math.max(next[j] ?? 0, row[j + 1] ?? 0)
     }
   }
   // Walk the table to get one longest common subsequence (both indices strictly
@@ -141,7 +145,9 @@ function refineRanges(before: string, after: string, offset: number): InlineRang
       continue
     }
     closeRun()
-    if (table[i + 1][j] >= table[i][j + 1]) i += 1
+    // Both cells exist (i < rows, j < columns, table is (rows+1)x(columns+1));
+    // the `?? 0` only satisfies the checker.
+    if ((table[i + 1]?.[j] ?? 0) >= (table[i]?.[j + 1] ?? 0)) i += 1
     else j += 1
   }
   closeRun()
@@ -345,8 +351,11 @@ function collectHunk(hunk: UnifiedHunk, marks: ChangeMark[], index: number): num
 
   const flush = (): void => {
     if (added.length > 0) {
-      const from = added[0].line
-      const to = added[added.length - 1].line
+      const firstAdded = added[0]
+      const lastAdded = added[added.length - 1]
+      if (firstAdded === undefined || lastAdded === undefined) return
+      const from = firstAdded.line
+      const to = lastAdded.line
       const kind = deleted.length > 0 ? 'mod' : 'add'
       const mark: ChangeMark = { from, to, kind, hunk: index }
       // A pure insertion is skipped on purpose: every character of those lines

@@ -216,11 +216,12 @@ export interface TransferItem {
  * @param source - SFTP session on the SOURCE host.
  * @param from - absolute source path of the entry (file or directory).
  * @param to - absolute destination path of the same entry.
- * @param isDir - whether the caller already knows it is a directory.
+ * @param _isDir - whether the caller already knows it is a directory (unused: the
+ *   entry type always comes from its own `lstat`, see the walk below).
  * @param maxEntries - walk ceiling (a runaway tree must not hang the request).
  * @param cancelled - polled per directory.
  */
-export declare function walkTransferEntry(source: TransferSourceSftp, from: string, to: string, isDir: boolean, maxEntries: number, cancelled: () => boolean): Promise<{
+export declare function walkTransferEntry(source: TransferSourceSftp, from: string, to: string, _isDir: boolean, maxEntries: number, cancelled: () => boolean): Promise<{
     dirs: string[];
     items: TransferItem[];
 }>;

@@ -274,7 +274,7 @@ function bounded<T>(promise: Promise<T>, ms: number, message: string): Promise<T
  * break the header.
  */
 export function attachmentHeader(fileName: string): string {
-  // eslint-disable-next-line no-control-regex -- stripping control bytes is the point
+  // Stripping control bytes is the point.
   const fallback = fileName.replace(/[^\u0020-\u007e]/g, '_').replace(/["\\]/g, '_')
   const encoded = encodeURIComponent(fileName).replace(/['()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)
   return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`
@@ -331,7 +331,6 @@ export class RemoteFiles {
         const key = `${alias}\u0000${path}`
         if (!this.capWarned.has(key)) {
           this.remember(this.capWarned, key)
-          // eslint-disable-next-line no-console
           console.warn(`[dsh-remote-vs] listing ${path} on ${alias} shows ${LIST_ENTRY_CAP} of ${entries.length} entries`)
         }
         return entries.slice(0, LIST_ENTRY_CAP)
@@ -886,7 +885,6 @@ export class RemoteFiles {
     if (result.dereferencedLinks.length > 0) {
       const shown = result.dereferencedLinks.slice(0, 20).join(', ')
       const more = result.dereferencedLinks.length > 20 ? `, … (+${result.dereferencedLinks.length - 20} more)` : ''
-      // eslint-disable-next-line no-console
       console.warn(`[dsh-remote-vs] transfer dereferenced ${result.dereferencedLinks.length} symlink(s) to file content: ${shown}${more}`)
     }
     return result

@@ -206,7 +206,7 @@ export function apply(ctx: Context, config?: ResolvedConfig): void {
     try {
       ctx.logger.warn(`[remote-vs] workspace sync failed: ${error instanceof Error ? error.message : String(error)}`)
     } catch {
-      // Ignore.
+      // A throwing logger must not mask the failure it was reporting.
     }
   })
   // Seed the helper cache from vendored copies (fresh installs can push
@@ -217,7 +217,7 @@ export function apply(ctx: Context, config?: ResolvedConfig): void {
       try {
         ctx.logger.info(`[remote-vs] helper cache seeded: ${seed.seeded.length} copied, ${seed.skipped.length} kept${seed.failed.length > 0 ? `, FAILED: ${seed.failed.join(', ')}` : ''}`)
       } catch {
-        // Ignore.
+        // A throwing logger must not mask the failure it was reporting.
       }
     }
   } catch {
@@ -624,7 +624,7 @@ export function apply(ctx: Context, config?: ResolvedConfig): void {
         try {
           ctx.logger.warn(`[remote-vs] preset auto-switch skipped: ${error instanceof Error ? error.message : String(error)}`)
         } catch {
-          // Ignore.
+          // A throwing logger must not mask the failure it was reporting.
         }
       }
     })()

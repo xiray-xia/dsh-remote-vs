@@ -72,7 +72,6 @@ export function RemoteDirectoryPicker(props: {
       generation.current += 1
     }
     // Open-once per mount of the dialog.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.open, props.alias])
 
   /**

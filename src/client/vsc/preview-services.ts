@@ -9,6 +9,7 @@
  * `unavailable` when a profile does not mount them.
  */
 import type { Context } from '@deepseek-ai/cordis'
+import { softGet } from '../ctx-soft-get.ts'
 
 export type PreviewFailureReason = 'unavailable' | 'too-large' | 'not-found' | 'remote' | 'failed'
 
@@ -41,7 +42,7 @@ function remoteNamespace(name: string): Record<string, unknown> | undefined {
   const ctx = rootCtx
   if (ctx === undefined) return undefined
   try {
-    const raw: unknown = (ctx as unknown as { get(service: string): unknown }).get(name)
+    const raw: unknown = softGet(ctx, name)
     return typeof raw === 'object' && raw !== null ? raw as Record<string, unknown> : undefined
   } catch {
     return undefined

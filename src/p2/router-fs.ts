@@ -21,7 +21,7 @@ import type {
 } from '@deepseek-ai/dsh-fs'
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import { aliasRoot } from '../paths.ts'
-import { isWindowsAbsolute, type RemoteWorlds, type WorldRoute } from './worlds.ts'
+import { isWindowsAbsolute, serviceOf, type RemoteWorlds, type WorldRoute } from './worlds.ts'
 
 export default class TransparentFileSystem extends FileSystem {
   static inject = ['localFs', 'remoteWorlds']
@@ -38,11 +38,11 @@ export default class TransparentFileSystem extends FileSystem {
   private readonly missNotes = new WeakMap<object, string>()
 
   private get localFs(): FileSystem {
-    return (this.ctx as unknown as { localFs: FileSystem }).localFs
+    return serviceOf<FileSystem>(this.ctx, 'localFs')
   }
 
   private get remote(): RemoteWorlds {
-    return (this.ctx as unknown as { remoteWorlds: RemoteWorlds }).remoteWorlds
+    return serviceOf<RemoteWorlds>(this.ctx, 'remoteWorlds')
   }
 
   get sandboxMode(): SandboxMode | undefined {

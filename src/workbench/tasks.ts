@@ -27,7 +27,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { JobInfo, TasksListResult, TasksOutputResult } from '../protocol.ts'
-import { WorkbenchBadRequest, WorkbenchNotFound, WorkbenchUnavailable } from './errors.ts'
+import { WorkbenchNotFound, WorkbenchUnavailable } from './errors.ts'
 
 /** Characters of a job's output returned by `tasks.output`. */
 const OUTPUT_MAX_CHARS = 64 * 1024

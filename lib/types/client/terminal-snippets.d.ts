@@ -1,18 +1,3 @@
-/**
- * Common-command snippets: the little "常用指令" library above the terminal.
- *
- * A snippet is a NAME plus the COMMAND it stands for. Clicking one in the panel
- * pastes the command into the active terminal's command line WITHOUT pressing
- * Enter — the user reviews and runs it themselves, so a misclick cannot execute
- * `rm -rf`.
- *
- * Storage is per browser (localStorage), like the port-forward rules and the
- * editor preferences: this is a personal convenience list, not workspace state,
- * and the host is told nothing about it. The pure half is exported so the gate
- * can drive parsing / CRUD / ordering without a DOM, and the module-level store
- * (snapshot + subscribe) is what makes the popover and the Ctrl+B shortcut share
- * one list.
- */
 /** One saved command. */
 export interface TerminalSnippet {
     /** Stable identity (never reused, so drag/reorder cannot swap rows). */

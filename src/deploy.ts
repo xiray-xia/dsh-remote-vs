@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { SSH_PROTOCOL_VERSION } from '@deepseek-ai/dsh-ssh/protocol'
 import type { RemotePool } from './pool.ts'
 import { RemoteFiles } from './sftp.ts'
+import { SHORT_OP_TIMEOUT_MS } from './timeouts.ts'
 import type { RemoteStore } from './store.ts'
 import { helpersDir } from './paths.ts'
 import type {
@@ -405,7 +406,7 @@ export function seedHelperCache(): SeedReport {
           try {
             rmSync(dest, { force: true })
           } catch {
-            // Ignore.
+            // Removing the unverified download is best-effort; the push already failed.
           }
           report.failed.push(name)
           continue
@@ -464,7 +465,7 @@ export async function probe(pool: RemotePool, alias: string): Promise<RemoteProb
 
 /** Read the installed remote manifest, or null when absent/invalid. */
 export async function readRemoteManifest(pool: RemotePool, alias: string): Promise<RemoteManifest | null> {
-  const result = await pool.exec(alias, `cat ${REMOTE_ROOT}/manifest.json 2>/dev/null`, { timeoutMs: 15_000 })
+  const result = await pool.exec(alias, `cat ${REMOTE_ROOT}/manifest.json 2>/dev/null`, { timeoutMs: SHORT_OP_TIMEOUT_MS })
   if (!result.success || result.stdout.trim() === '') return null
   try {
     const parsed = JSON.parse(result.stdout) as Partial<RemoteManifest>
@@ -688,7 +689,7 @@ async function pushHelper(
       installedAt: Date.now(),
     }
     await files.write(alias, manifestNext, JSON.stringify(manifest, null, 2) + '\n')
-    const renamed = await pool.exec(alias, `mv ${shRoot(manifestNext)} ${shRoot(manifestPath)}`, { timeoutMs: 15_000 })
+    const renamed = await pool.exec(alias, `mv ${shRoot(manifestNext)} ${shRoot(manifestPath)}`, { timeoutMs: SHORT_OP_TIMEOUT_MS })
     if (!renamed.success) {
       throw new Error(`manifest rename failed [exit code: ${renamed.exitCode}]: ${renamed.stderr || renamed.error || 'unknown'}`)
     }
@@ -709,7 +710,7 @@ async function pushHelper(
       `rm -f ${shRoot(manifestNext)}`,
       `if [ ! -d ${shRoot(paths.verDir)} ] && [ -d ${shRoot(paths.verDir + '.old')} ]; then mv ${shRoot(paths.verDir + '.old')} ${shRoot(paths.verDir)}; fi`,
     ].join('; ')
-    await pool.exec(alias, cleanup, { timeoutMs: 15_000 }).catch(() => undefined)
+    await pool.exec(alias, cleanup, { timeoutMs: SHORT_OP_TIMEOUT_MS }).catch(() => undefined)
     return { alias, probe: probed, action: 'failed', previous, installed: null, detail }
   }
 }

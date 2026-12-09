@@ -41,6 +41,25 @@ export declare function stepFontSize(size: number, direction: -1 | 1): number;
 export declare function parseEditorSettings(raw: string | null | undefined): EditorSettings;
 /** Serialize only the known fields (never whatever else the caller passed). */
 export declare function serializeEditorSettings(settings: EditorSettings): string;
+/** One lazy localStorage-backed module store (snapshot + subscribe + persist). */
+export interface LocalStore<T> {
+    /** Current snapshot (identity-stable while unchanged, safe for useSyncExternalStore). */
+    snapshot(): T;
+    /** Subscribe to changes; returns the unsubscribe. */
+    subscribe(listener: () => void): () => void;
+    /** Replace the value, persist it, and notify (the "did it change" check is the caller's). */
+    set(value: T): void;
+    /** Replace the value and drop every listener, without persisting or notifying (test seam). */
+    reset(value: T): void;
+}
+/**
+ * The settings-store scaffold every persisted client preference shares: a lazy
+ * `localStorage` read through `parse`, a guarded write through `serialize`,
+ * and a listener set whose broken member cannot starve the others. Storage
+ * failures (private mode / disabled storage) degrade to `defaults` for the
+ * session instead of throwing at page start.
+ */
+export declare function createLocalStore<T>(key: string, parse: (raw: string | null | undefined) => T, serialize: (value: T) => string, defaults: T): LocalStore<T>;
 /** Current snapshot (identity-stable while unchanged, safe for useSyncExternalStore). */
 export declare function editorSettingsSnapshot(): EditorSettings;
 /** Subscribe to preference changes; returns the unsubscribe. */

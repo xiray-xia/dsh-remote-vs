@@ -18,6 +18,7 @@
  */
 import { useCallback, useRef, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
+import { softGet } from './ctx-soft-get.ts'
 
 export interface RemoteChatTarget {
   /** The session on screen, or undefined while none is mounted. */
@@ -35,9 +36,7 @@ function asSubscribe(value: unknown): SubscribeFn | undefined {
 /** The on-screen session id, or undefined (no seat mounted / no feed). */
 export function mountedSessionId(ctx: Context): string | undefined {
   try {
-    const get = (ctx as unknown as { get?(name: string): unknown }).get
-    if (typeof get !== 'function') return undefined
-    const mounted = (get.call(ctx, 'sidebarRight') as { mounted?: { getSnapshot?: unknown } } | undefined)?.mounted
+    const mounted = (softGet(ctx, 'sidebarRight') as { mounted?: { getSnapshot?: unknown } } | undefined)?.mounted
     const snapshot = typeof mounted?.getSnapshot === 'function'
       ? (mounted.getSnapshot as () => unknown).call(mounted)
       : undefined
@@ -50,9 +49,7 @@ export function mountedSessionId(ctx: Context): string | undefined {
 /** Host-confirmed workspace path for one session (exact membership). */
 export function workspacePathOf(ctx: Context, sessionId: string): string | undefined {
   try {
-    const get = (ctx as unknown as { get?(name: string): unknown }).get
-    if (typeof get !== 'function') return undefined
-    const list = (get.call(ctx, 'workspaces') as { list?: { getSnapshot?: unknown } } | undefined)?.list
+    const list = (softGet(ctx, 'workspaces') as { list?: { getSnapshot?: unknown } } | undefined)?.list
     if (typeof list?.getSnapshot !== 'function') return undefined
     const snapshot = (list.getSnapshot as () => unknown).call(list) as {
       phase?: unknown
@@ -82,7 +79,7 @@ function subscribeTarget(ctx: Context, listener: () => void): () => void {
     try {
       // Soft read ONLY: direct `ctx.sessions` throws without inject (see
       // composer.ts sessionScope); `ctx.get` has no such requirement.
-      const sessions = (ctx as unknown as { get(name: string): unknown }).get('sessions') as
+      const sessions = softGet(ctx, 'sessions') as
         | { list?: { subscribe?: unknown } }
         | undefined
       const list = sessions?.list
@@ -94,10 +91,7 @@ function subscribeTarget(ctx: Context, listener: () => void): () => void {
     }
   }
   try {
-    const get = (ctx as unknown as { get?(name: string): unknown }).get
-    const mounted = (typeof get === 'function'
-      ? (get.call(ctx, 'sidebarRight') as { mounted?: { subscribe?: unknown } } | undefined)?.mounted
-      : undefined)
+    const mounted = (softGet(ctx, 'sidebarRight') as { mounted?: { subscribe?: unknown } } | undefined)?.mounted
     const subscribe = typeof mounted?.subscribe === 'function'
       ? asSubscribe((mounted.subscribe as SubscribeFn).bind(mounted))
       : undefined
@@ -107,10 +101,7 @@ function subscribeTarget(ctx: Context, listener: () => void): () => void {
     sessionsListSubscribe()
   }
   try {
-    const get = (ctx as unknown as { get?(name: string): unknown }).get
-    const list = (typeof get === 'function'
-      ? (get.call(ctx, 'workspaces') as { list?: { subscribe?: unknown } } | undefined)?.list
-      : undefined)
+    const list = (softGet(ctx, 'workspaces') as { list?: { subscribe?: unknown } } | undefined)?.list
     if (typeof list?.subscribe === 'function') {
       disposers.push((list.subscribe as SubscribeFn).call(list, listener))
     }
@@ -122,7 +113,7 @@ function subscribeTarget(ctx: Context, listener: () => void): () => void {
       try {
         dispose()
       } catch {
-        // Ignore.
+        // Teardown is best-effort: the resource is going away either way.
       }
     }
   }

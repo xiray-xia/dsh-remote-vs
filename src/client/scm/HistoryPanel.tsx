@@ -81,7 +81,7 @@ function readPaneHeight(): number {
     const cap = Math.max(PANE_MIN_HEIGHT, viewportCap)
     if (Number.isFinite(saved) && saved >= PANE_MIN_HEIGHT) return Math.round(Math.min(saved, cap))
   } catch {
-    // Ignore.
+    // Storage unavailable (private mode): this session keeps working without it.
   }
   return 300
 }
@@ -91,7 +91,7 @@ function readPaneTab(): HistoryTab | undefined {
     const saved = localStorage.getItem(PANE_TAB_KEY)
     if (isHistoryTab(saved)) return saved
   } catch {
-    // Ignore.
+    // Storage unavailable (private mode): this session keeps working without it.
   }
   return undefined
 }
@@ -568,7 +568,7 @@ export function HistoryPanel(): ReactNode {
     try {
       localStorage.setItem(PANE_TAB_KEY, next)
     } catch {
-      // Ignore.
+      // Storage unavailable (private mode): this session keeps working without it.
     }
   }, [])
 
@@ -743,7 +743,7 @@ export function HistoryPanel(): ReactNode {
     try {
       localStorage.setItem(PANE_HEIGHT_KEY, String(paneHeightRef.current))
     } catch {
-      // Ignore.
+      // Storage unavailable (private mode): this session keeps working without it.
     }
   }
   /** Keyboard resize (the splitter is a focusable separator): ↑ grows, ↓ shrinks. */
@@ -761,7 +761,7 @@ export function HistoryPanel(): ReactNode {
     try {
       localStorage.setItem(PANE_HEIGHT_KEY, String(next))
     } catch {
-      // Ignore.
+      // Storage unavailable (private mode): this session keeps working without it.
     }
   }
 

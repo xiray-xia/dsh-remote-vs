@@ -425,7 +425,6 @@ function Shell(props: { ctx: Context; visible: boolean }): ReactNode {
     // alias (two already-errored hosts change the alias without changing the
     // state, and the recovery must still fire for the second one).
     lastConnection.current = { alias: connectionAlias, state: connection?.state }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connectionAlias])
   useEffect(() => {
     const previous = lastConnection.current
@@ -448,7 +447,6 @@ function Shell(props: { ctx: Context; visible: boolean }): ReactNode {
       else store.info(t('connection.recovered'))
     }, RECOVERY_SETTLE_MS)
     return () => window.clearTimeout(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connection?.state])
 
   // Panels are mounted on first visit and then kept alive (see panelFor).
@@ -505,7 +503,7 @@ function Shell(props: { ctx: Context; visible: boolean }): ReactNode {
     try {
       localStorage.setItem(HIDDEN_KEY, showHidden ? '1' : '0')
     } catch {
-      // Ignore.
+      // Storage unavailable (private mode): this session keeps working without it.
     }
   }, [showHidden])
 

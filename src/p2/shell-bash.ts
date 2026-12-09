@@ -37,7 +37,7 @@ import type {
   ShellProcess,
   ShellRunResult,
 } from '@deepseek-ai/dsh-shell'
-import type { RemoteWorlds } from './worlds.ts'
+import { serviceOf, type RemoteWorlds } from './worlds.ts'
 
 /**
  * Per-process confinement facts, retained until settlement.
@@ -71,11 +71,11 @@ export default class RoutedBashExecutor extends LocalBashExecutor {
   private readonly processFacts = new Map<ShellProcess, ConfinementFacts>()
 
   private get remote(): RemoteWorlds {
-    return (this.ctx as unknown as { remoteWorlds: RemoteWorlds }).remoteWorlds
+    return serviceOf<RemoteWorlds>(this.ctx, 'remoteWorlds')
   }
 
   private get policies(): SandboxPolicyService {
-    return (this.ctx as unknown as { sandboxPolicy: SandboxPolicyService }).sandboxPolicy
+    return serviceOf<SandboxPolicyService>(this.ctx, 'sandboxPolicy')
   }
 
   /**

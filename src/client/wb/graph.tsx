@@ -235,7 +235,7 @@ export function layoutAgents(forest: AgentForest, stageWidth = 0, compact = fals
     // gets one too instead of disappearing from the canvas.
     for (const root of roots) emitBand([root], 0)
     const leftovers = forest.nodes.filter(node => !emitted.has(node.id))
-    if (leftovers.length > 0) emitBand(leftovers, leftovers[0].depth)
+    if (leftovers.length > 0) emitBand(leftovers, leftovers[0]?.depth ?? 0)
     return {
       width,
       height: padY + (row - 1) * levelH + cardH + 24,

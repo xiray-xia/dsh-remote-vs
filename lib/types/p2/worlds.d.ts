@@ -31,6 +31,14 @@ export interface WorldsDeps {
     /** Live kill-switch (volatile config ref). */
     mode: () => RoutingMode;
 }
+/**
+ * Untyped service read, the read half of {@link provideRaw}: the sibling names
+ * the routers read (`localFs`, `localSpillStore`, …) have no Context key in
+ * compositions without the official service, so the cast lives here once
+ * instead of in every router's getter pair. The caller asserts the shape,
+ * exactly as the inline casts did.
+ */
+export declare function serviceOf<T>(ctx: Context, name: string): T;
 /** True for drive-letter and UNC absolutes (never remote-meaningful). */
 export declare function isWindowsAbsolute(path: string): boolean;
 export declare class RemoteWorlds {

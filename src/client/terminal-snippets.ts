@@ -13,6 +13,7 @@
  * (snapshot + subscribe) is what makes the popover and the Ctrl+B shortcut share
  * one list.
  */
+import { createLocalStore } from './vsc/editor-settings.ts'
 
 /** One saved command. */
 export interface TerminalSnippet {
@@ -147,49 +148,21 @@ type SnippetList = readonly TerminalSnippet[]
 
 // ----------------------------------------------------------------- store
 
-const listeners = new Set<() => void>()
-/** Lazy current list; undefined = localStorage not read yet. */
-let current: readonly TerminalSnippet[] | undefined
-
-function readFromStorage(): readonly TerminalSnippet[] {
-  try {
-    return parseSnippets(localStorage.getItem(SNIPPETS_KEY))
-  } catch {
-    // Private mode / storage disabled: the list works for this session only.
-    return []
-  }
-}
-
-function persist(list: readonly TerminalSnippet[]): void {
-  try {
-    localStorage.setItem(SNIPPETS_KEY, serializeSnippets(list))
-  } catch {
-    // Same as above: failing to persist does not affect this session.
-  }
-}
-
-function emit(): void {
-  for (const listener of [...listeners]) {
-    try {
-      listener()
-    } catch {
-      // One broken surface must not starve the others.
-    }
-  }
-}
+const store = createLocalStore<readonly TerminalSnippet[]>(
+  SNIPPETS_KEY,
+  parseSnippets,
+  serializeSnippets,
+  [],
+)
 
 /** Current list (identity-stable while unchanged, safe for useSyncExternalStore). */
 export function snippetsSnapshot(): readonly TerminalSnippet[] {
-  if (current === undefined) current = readFromStorage()
-  return current
+  return store.snapshot()
 }
 
 /** Subscribe to snippet changes; returns the unsubscribe. */
 export function subscribeSnippets(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
-  }
+  return store.subscribe(listener)
 }
 
 /**
@@ -204,13 +177,10 @@ export function updateSnippets(
   const before = snippetsSnapshot()
   const next = updater(before)
   if (next === before) return
-  current = next
-  persist(next)
-  emit()
+  store.set(next)
 }
 
 /** Reset the module store (the gate drives it directly; production never calls it). */
 export function resetSnippetsForTests(list?: readonly TerminalSnippet[]): void {
-  current = list ?? []
-  listeners.clear()
+  store.reset(list ?? [])
 }

@@ -9,7 +9,7 @@
  */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { RemoteHostSummary } from '../protocol.ts'
-import { RemoteApiError, api } from './api.ts'
+import { api } from './api.ts'
 import { XTerm } from './XTerm.tsx'
 import { TerminalSnippets } from './TerminalSnippets.tsx'
 import { pasteIntoTerminal } from './terminal-input.ts'
@@ -285,7 +285,7 @@ export function TerminalView(props: {
     try {
       localStorage.setItem(ALIAS_KEY, effectiveAlias)
     } catch {
-      // Ignore.
+      // Storage unavailable (private mode): this session keeps working without it.
     }
   }, [effectiveAlias, owner])
 

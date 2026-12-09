@@ -27,7 +27,6 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type CSSProperties,
   type ReactNode,
 } from 'react'
 import { isBytePreview, previewKindOf } from './preview-model.ts'

@@ -15,7 +15,6 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { api } from './api.ts'
 import {
   applyConnectionStatuses,
-  AUTO_RETRY_MAX_ATTEMPTS,
   AUTO_RETRY_MS,
   connectionLabelKey,
   consumeAutoRetry,
@@ -111,7 +110,6 @@ export function ConnectionStatusChip(props: { compact?: boolean }): ReactNode {
     }, AUTO_RETRY_MS)
     return () => window.clearInterval(timer)
     // `attempt` is recreated each render; the interval only needs the episode.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [errored, alias])
 
   if (alias === '' || connection === undefined) return null

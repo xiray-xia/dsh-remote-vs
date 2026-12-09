@@ -80,49 +80,100 @@ export function serializeEditorSettings(settings: EditorSettings): string {
 
 // ------------------------------------------------------------------ store
 
-const listeners = new Set<() => void>()
-/** Lazy current value; undefined = localStorage not read yet. */
-let current: EditorSettings | undefined
-
-function readFromStorage(): EditorSettings {
-  try {
-    return parseEditorSettings(localStorage.getItem(EDITOR_SETTINGS_KEY))
-  } catch {
-    // Private mode / storage disabled: the defaults still work this session.
-    return DEFAULT_EDITOR_SETTINGS
-  }
+/** One lazy localStorage-backed module store (snapshot + subscribe + persist). */
+export interface LocalStore<T> {
+  /** Current snapshot (identity-stable while unchanged, safe for useSyncExternalStore). */
+  snapshot(): T
+  /** Subscribe to changes; returns the unsubscribe. */
+  subscribe(listener: () => void): () => void
+  /** Replace the value, persist it, and notify (the "did it change" check is the caller's). */
+  set(value: T): void
+  /** Replace the value and drop every listener, without persisting or notifying (test seam). */
+  reset(value: T): void
 }
 
-function persist(settings: EditorSettings): void {
-  try {
-    localStorage.setItem(EDITOR_SETTINGS_KEY, serializeEditorSettings(settings))
-  } catch {
-    // Same as above: failing to persist does not affect this session.
-  }
-}
+/**
+ * The settings-store scaffold every persisted client preference shares: a lazy
+ * `localStorage` read through `parse`, a guarded write through `serialize`,
+ * and a listener set whose broken member cannot starve the others. Storage
+ * failures (private mode / disabled storage) degrade to `defaults` for the
+ * session instead of throwing at page start.
+ */
+export function createLocalStore<T>(
+  key: string,
+  parse: (raw: string | null | undefined) => T,
+  serialize: (value: T) => string,
+  defaults: T,
+): LocalStore<T> {
+  const listeners = new Set<() => void>()
+  /** Lazy current value; undefined = localStorage not read yet. */
+  let current: T | undefined
 
-function emit(): void {
-  for (const listener of [...listeners]) {
+  const readFromStorage = (): T => {
     try {
-      listener()
+      return parse(localStorage.getItem(key))
     } catch {
-      // One broken surface must not starve the others.
+      // Private mode / storage disabled: the defaults still work this session.
+      return defaults
     }
   }
+
+  const persist = (value: T): void => {
+    try {
+      localStorage.setItem(key, serialize(value))
+    } catch {
+      // Same as above: failing to persist does not affect this session.
+    }
+  }
+
+  const emit = (): void => {
+    for (const listener of [...listeners]) {
+      try {
+        listener()
+      } catch {
+        // One broken surface must not starve the others.
+      }
+    }
+  }
+
+  return {
+    snapshot: () => {
+      if (current === undefined) current = readFromStorage()
+      return current
+    },
+    subscribe: listener => {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    set: value => {
+      current = value
+      persist(value)
+      emit()
+    },
+    reset: value => {
+      current = value
+      listeners.clear()
+    },
+  }
 }
+
+const store = createLocalStore<EditorSettings>(
+  EDITOR_SETTINGS_KEY,
+  parseEditorSettings,
+  serializeEditorSettings,
+  DEFAULT_EDITOR_SETTINGS,
+)
 
 /** Current snapshot (identity-stable while unchanged, safe for useSyncExternalStore). */
 export function editorSettingsSnapshot(): EditorSettings {
-  if (current === undefined) current = readFromStorage()
-  return current
+  return store.snapshot()
 }
 
 /** Subscribe to preference changes; returns the unsubscribe. */
 export function subscribeEditorSettings(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
-  }
+  return store.subscribe(listener)
 }
 
 /**
@@ -139,8 +190,5 @@ export function updateEditorSettings(patch: Partial<EditorSettings>): void {
     : parseFontSize(patch.fontSize) ?? before.fontSize
   const wrap = patch.wrap === undefined ? before.wrap : patch.wrap
   if (fontSize === before.fontSize && wrap === before.wrap) return
-  const next: EditorSettings = { wrap, fontSize }
-  current = next
-  persist(next)
-  emit()
+  store.set({ wrap, fontSize })
 }

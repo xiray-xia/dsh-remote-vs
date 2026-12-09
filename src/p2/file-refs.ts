@@ -137,7 +137,7 @@ export class RemoteFileSearch {
       try {
         this.pendingAbort.abort(new Error('file search index invalidated'))
       } catch {
-        // Ignore.
+        // Teardown is best-effort: the resource is going away either way.
       }
       this.pending = undefined
       this.pendingAbort = undefined
@@ -390,7 +390,7 @@ export class RemoteFileSearch {
       try {
         handle.terminate()
       } catch {
-        // Ignore.
+        // Teardown is best-effort: the resource is going away either way.
       }
       if (signal.aborted) throw error
       this.warn(`remote file index failed: ${messageOf(error)}`)

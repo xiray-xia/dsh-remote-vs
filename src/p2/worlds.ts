@@ -66,6 +66,17 @@ function provideRaw(ctx: Context, name: string, value: unknown): void {
   (ctx as unknown as { provide(name: string, value: unknown): void }).provide(name, value)
 }
 
+/**
+ * Untyped service read, the read half of {@link provideRaw}: the sibling names
+ * the routers read (`localFs`, `localSpillStore`, …) have no Context key in
+ * compositions without the official service, so the cast lives here once
+ * instead of in every router's getter pair. The caller asserts the shape,
+ * exactly as the inline casts did.
+ */
+export function serviceOf<T>(ctx: Context, name: string): T {
+  return (ctx as unknown as { [service: string]: T })[name] as T
+}
+
 /** True for drive-letter and UNC absolutes (never remote-meaningful). */
 export function isWindowsAbsolute(path: string): boolean {
   return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\')
@@ -205,7 +216,7 @@ export class RemoteWorlds {
     // no way back, the caller only ever sees "failed before it finished", and a
     // session that would otherwise run (locally, imperfectly) dies instead.
     // A silent local session beats a clear error nobody receives.
-    return top.length === 1 ? top[0].binding : undefined
+    return top.length === 1 ? top[0]?.binding : undefined
   }
 
   private tombstoneFor(dir: string): string | undefined {
@@ -512,7 +523,7 @@ export class RemoteWorlds {
         try {
           this.ctx.logger.warn(`[remote-vs] alias mkdir failed for ${aliasPath}: ${error instanceof Error ? error.message : String(error)}`)
         } catch {
-          // Ignore.
+          // A throwing logger must not mask the failure it was reporting.
         }
         continue
       }
@@ -539,7 +550,7 @@ export class RemoteWorlds {
         try {
           this.ctx.logger.warn(`[remote-vs] workspace registration failed for ${aliasPath}: ${error instanceof Error ? error.message : String(error)}`)
         } catch {
-          // Ignore.
+          // A throwing logger must not mask the failure it was reporting.
         }
       }
     }
@@ -683,7 +694,7 @@ export class RemoteWorlds {
         try {
           await resolved.child.fiber.dispose()
         } catch {
-          // Ignore.
+          // Teardown is best-effort: the resource is going away either way.
         }
       }
     }
@@ -807,7 +818,7 @@ export class RemoteWorlds {
       try {
         await child.fiber.dispose()
       } catch {
-        // Ignore.
+        // Teardown is best-effort: the resource is going away either way.
       }
       throw error
     }

@@ -296,7 +296,7 @@ export function XTerm(props: {
         try {
           term.focus()
         } catch {
-          // Ignore.
+          // The terminal may already be disposed; focusing it is best-effort.
         }
       },
     }
@@ -414,7 +414,7 @@ export function XTerm(props: {
         try {
           ws.close()
         } catch {
-          // Ignore.
+          // Teardown is best-effort: the resource is going away either way.
         }
       } else if (frame.t === 'error' && typeof frame.message === 'string') {
         writeOut(`\r\n[dsh-remote] ${frame.message}\r\n`)
@@ -594,12 +594,11 @@ export function XTerm(props: {
       try {
         ws.close()
       } catch {
-        // Ignore.
+        // Teardown is best-effort: the resource is going away either way.
       }
       term.dispose()
     }
     // Mount-once: the parent remounts (key) to reconnect or switch sessions.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   return (

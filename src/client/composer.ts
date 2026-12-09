@@ -56,6 +56,7 @@
  * forbids them).
  */
 import type { Context } from '@deepseek-ai/cordis'
+import { softGet } from './ctx-soft-get.ts'
 
 /** One reference chip's footprint in clipboard-projection coordinates. */
 export interface OccurrenceLike {
@@ -130,7 +131,7 @@ interface ConversationLike {
 
 function conversationOf(ctx: Context): ConversationLike | undefined {
   try {
-    const raw = (ctx as unknown as { get(name: string): unknown }).get('conversation')
+    const raw = softGet(ctx, 'conversation')
     if (typeof raw !== 'object' || raw === null) return undefined
     const input = (raw as { input?: unknown }).input as { for?: unknown } | undefined
     if (typeof input?.for !== 'function') return undefined
@@ -150,7 +151,7 @@ function sessionScope(ctx: Context, sessionId: string): SessionScopeLike | undef
   // inject` (our client inject is ['slots', 'uiWorkspace'] by design).
   // `ctx.get` is explicitly "without the inject requirement".
   try {
-    const sessions = (ctx as unknown as { get(name: string): unknown }).get('sessions') as
+    const sessions = softGet(ctx, 'sessions') as
       | { scope?(id: string): unknown }
       | undefined
     return typeof sessions?.scope === 'function' ? (sessions.scope(sessionId) as SessionScopeLike | undefined) : undefined
@@ -437,7 +438,7 @@ export function mentionFor(
   kind: 'file' | 'folder',
 ): { mention: string; label: string } | undefined {
   const path = relativePath.replace(/[\\/]+$/, '')
-  // eslint-disable-next-line no-control-regex -- rejecting control characters is the point of this guard
+  // Rejecting control characters is the point of this guard.
   if (/[\u0000-\u001f\u007f-\u009f"]/u.test(path)) return undefined
   const target = kind === 'folder' ? `${path}/` : path
   const mention = /\s/u.test(target) ? `@"${target}"` : `@${target}`

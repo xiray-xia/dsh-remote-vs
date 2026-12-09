@@ -22,6 +22,7 @@
  * of `openResource`, which callers invoke inside their own try/catch.
  */
 import type { Context } from '@deepseek-ai/cordis'
+import { softGet } from './ctx-soft-get.ts'
 import { api } from './api.ts'
 import { connectionStateOf, isConnectionFailure } from './connection.ts'
 import { probeCandidates } from './file-open-probe.ts'
@@ -98,7 +99,10 @@ function interceptSync(ctx: Context, parsed: ParsedFileAddress, address: string,
   if (parsed.scope === 'absolute') {
     const target = resolveRemoteOpenTarget({ address, table })
     if (target === undefined) return false
-    return openRemoteFileInBinding(target.binding.id, target.candidates[0], line === undefined ? {} : { line })
+    // The resolver never returns an empty candidate list.
+    const candidate = target.candidates[0]
+    if (candidate === undefined) return false
+    return openRemoteFileInBinding(target.binding.id, candidate, line === undefined ? {} : { line })
   }
 
   const sessionWorkspacePath = workspacePathOf(ctx, parsed.sessionId)
@@ -152,7 +156,8 @@ function interceptSync(ctx: Context, parsed: ParsedFileAddress, address: string,
     // Otherwise open the primary spelling so the editor shows the remote read
     // error (named against the remote workspace, not the empty alias) — with a
     // dead link that is the offline read-only banner, not a dead click.
-    open(target.candidates[0])
+    const primary = target.candidates[0]
+    if (primary !== undefined) open(primary)
   })().catch((error: unknown) => {
     // The editor open itself failed: keep the click a no-op rather than
     // surfacing an exception inside another plugin's service call, but say so
@@ -187,7 +192,7 @@ export function installRemoteFileOpen(ctx: Context): () => void {
     if (disposed) return true
     let service: object | undefined
     try {
-      service = (ctx as unknown as { get(name: string): unknown }).get('sidebarRight') as object | undefined
+      service = softGet(ctx, 'sidebarRight') as object | undefined
     } catch {
       return false
     }
@@ -232,7 +237,7 @@ export function installRemoteFileOpen(ctx: Context): () => void {
     stopTimer()
     let service: object | undefined
     try {
-      service = (ctx as unknown as { get(name: string): unknown }).get('sidebarRight') as object | undefined
+      service = softGet(ctx, 'sidebarRight') as object | undefined
     } catch {
       service = undefined
     }

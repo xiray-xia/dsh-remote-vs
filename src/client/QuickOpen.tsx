@@ -158,6 +158,8 @@ export function QuickOpen(props: { onClose: () => void }): ReactNode {
     if (items.length === 0) return
     const first = items[0]
     const last = items[items.length - 1]
+    // A non-empty list always yields both ends.
+    if (first === undefined || last === undefined) return
     const at = document.activeElement
     const inside = at !== null && box.contains(at)
     if (!inside) {

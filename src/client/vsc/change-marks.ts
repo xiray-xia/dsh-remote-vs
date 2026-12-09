@@ -517,7 +517,8 @@ function firstSpanFrom(spans: readonly Span[], line: number): number {
   let high = spans.length
   while (low < high) {
     const mid = (low + high) >>> 1
-    if (spans[mid].last < line) low = mid + 1
+    const midSpan = spans[mid]
+    if (midSpan !== undefined && midSpan.last < line) low = mid + 1
     else high = mid
   }
   return low
@@ -567,8 +568,12 @@ class ChangeMarkHighlighter {
       let cursor = firstSpanFrom(spans, firstLine)
       for (let number = firstLine; number <= lastLine; number += 1) {
         const line = doc.line(number)
-        while (cursor < spans.length && spans[cursor].last < number) cursor += 1
-        const span = cursor < spans.length && spans[cursor].first <= number ? spans[cursor] : undefined
+        let span = cursor < spans.length ? spans[cursor] : undefined
+        while (span !== undefined && span.last < number) {
+          cursor += 1
+          span = cursor < spans.length ? spans[cursor] : undefined
+        }
+        if (span !== undefined && span.first > number) span = undefined
         const detail = inline?.get(number)
         if (span === undefined && detail === undefined) continue
         const pieces: { from: number; to: number; decoration: Decoration }[] = []
@@ -649,6 +654,8 @@ function viewportMarkers(view: EditorView, owner: Record<ChangeKind, GutterMarke
     const builder = new RangeSetBuilder<GutterMarker>()
     for (let index = firstSpanFrom(marks.spans, firstLine); index < marks.spans.length; index += 1) {
       const span = marks.spans[index]
+      // The loop bound keeps the index in range.
+      if (span === undefined) continue
       if (span.first > lastLine) break
       const start = Math.max(span.first, firstLine)
       const end = Math.min(span.last, lastLine)

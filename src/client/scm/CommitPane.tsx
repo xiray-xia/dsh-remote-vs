@@ -297,7 +297,7 @@ function parentsOf(commit: GitCommit): ReactNode {
 }
 
 function ContentTab(props: CommitPaneProps & { hidden: boolean }): ReactNode {
-  const { files, filesError, t } = props
+  const { files, t } = props
   const [filter, setFilter] = useState('')
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set<string>())
   const menu = useContextMenu()

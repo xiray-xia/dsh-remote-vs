@@ -74,6 +74,14 @@ export const DEFAULT_NETWORK_TIMEOUT_MS = 1_200_000
 /** Default for one SFTP file read (editor, diff sides, document preview). */
 export const DEFAULT_READ_TIMEOUT_MS = 120_000
 
+/**
+ * Budget for one short maintenance exec (a manifest read, a rename, a cleanup
+ * sweep on the deploy path): a single remote command over an already-dialed
+ * connection, so anything not done in 15 s is wedged — but a loaded host still
+ * gets room to answer instead of failing the push around it.
+ */
+export const SHORT_OP_TIMEOUT_MS = 15_000
+
 /** The pair every half starts from before any Host answer arrives. */
 export const DEFAULT_TIMEOUTS: RemoteTimeouts = {
   gitMs: DEFAULT_GIT_TIMEOUT_MS,

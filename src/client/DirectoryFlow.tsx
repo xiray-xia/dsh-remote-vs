@@ -195,7 +195,6 @@ function LocalLeg(props: {
       generation.current += 1
     }
     // Probe once per mount (the flow remounts per open).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const disabled = busy || loading

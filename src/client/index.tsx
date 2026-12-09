@@ -7,6 +7,7 @@
  * shadows the native directory-flow holes (Local/Remote dialog).
  */
 import type { Context } from '@deepseek-ai/cordis'
+import { softGet } from './ctx-soft-get.ts'
 import type { ReactNode } from 'react'
 // No `dsh-better-sidebar` type import on purpose: that package is an OPTIONAL
 // runtime integration, and depending on its types pulled its own aging
@@ -85,7 +86,7 @@ export function apply(ctx: Context): void {
         component: () => React.ReactNode
       }) => () => void } | undefined
       try {
-        sidebar = ((ctx as unknown as { get(name: string): unknown }).get('betterSidebar') ?? undefined) as typeof sidebar
+        sidebar = (softGet(ctx, 'betterSidebar') ?? undefined) as typeof sidebar
       } catch {
         return false
       }
@@ -142,7 +143,7 @@ export function apply(ctx: Context): void {
       // instead of burning the full 30s. Soft probe: hosts without a client
       // loader skip this, and the poll below is the whole story.
       try {
-        const loader = (ctx as unknown as { get(name: string): unknown }).get('loader') as
+        const loader = softGet(ctx, 'loader') as
           | { await?: () => Promise<unknown> }
           | undefined
         if (typeof loader?.await === 'function') {
@@ -165,12 +166,12 @@ export function apply(ctx: Context): void {
       try {
         disposeBetter?.()
       } catch {
-        // Ignore.
+        // Teardown is best-effort: the resource is going away either way.
       }
       try {
         disposeNative?.()
       } catch {
-        // Ignore.
+        // Teardown is best-effort: the resource is going away either way.
       }
       if (disposeBetter !== undefined || disposeNative !== undefined) noteEditorSeatGone()
     }
@@ -228,7 +229,7 @@ export function apply(ctx: Context): void {
       try {
         dispose?.()
       } catch {
-        // Ignore.
+        // Teardown is best-effort: the resource is going away either way.
       }
     }
   }, 'dsh-remote-vs: session changes dock')
@@ -315,7 +316,7 @@ export function apply(ctx: Context): void {
       try {
         dispose?.()
       } catch {
-        // Ignore.
+        // Teardown is best-effort: the resource is going away either way.
       }
     }
   }, 'dsh-remote-vs: conversation view (editor + diff)')
@@ -371,7 +372,7 @@ export function apply(ctx: Context): void {
         try {
           teardown?.()
         } catch {
-          // Ignore.
+          // Teardown is best-effort: the resource is going away either way.
         }
       }
     }

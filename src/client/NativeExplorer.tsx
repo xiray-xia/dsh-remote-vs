@@ -102,7 +102,7 @@ export function registerNativeExplorer(ctx: Context, t: (k: string) => string): 
     try {
       disposeType?.()
     } catch {
-      // Ignore.
+      // Teardown is best-effort: the resource is going away either way.
     }
     return undefined
   }
@@ -110,12 +110,12 @@ export function registerNativeExplorer(ctx: Context, t: (k: string) => string): 
     try {
       disposeSeat?.()
     } catch {
-      // Ignore.
+      // Teardown is best-effort: the resource is going away either way.
     }
     try {
       disposeType?.()
     } catch {
-      // Ignore.
+      // Teardown is best-effort: the resource is going away either way.
     }
   }
 }

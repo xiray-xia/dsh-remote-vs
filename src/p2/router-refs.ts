@@ -14,7 +14,7 @@ import type { FileReferenceCandidate } from '@deepseek-ai/dsh-file-reference'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-session'
-import type { RemoteWorlds, WorldRoute } from './worlds.ts'
+import { serviceOf, type RemoteWorlds, type WorldRoute } from './worlds.ts'
 import { RemoteFileSearch } from './file-refs.ts'
 
 /**
@@ -106,11 +106,11 @@ export default class TransparentFileReferences extends FileReferenceService {
   }
 
   private get local(): FileReferenceService {
-    return (this.ctx as unknown as { localFileReferences: FileReferenceService }).localFileReferences
+    return serviceOf<FileReferenceService>(this.ctx, 'localFileReferences')
   }
 
   private get remote(): RemoteWorlds {
-    return (this.ctx as unknown as { remoteWorlds: RemoteWorlds }).remoteWorlds
+    return serviceOf<RemoteWorlds>(this.ctx, 'remoteWorlds')
   }
 
   private effective(route: WorldRoute, what: string): WorldRoute {

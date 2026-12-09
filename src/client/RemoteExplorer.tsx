@@ -50,7 +50,6 @@ import {
   gitStatusClass,
   isPreviewOnlyFile,
   MiniSpinner,
-  promptDialog,
   toast,
   useContextMenu,
   type MenuEntry,
@@ -321,7 +320,6 @@ function dropLog(step: string, data: unknown): void {
   } catch {
     return
   }
-  // eslint-disable-next-line no-console
   console.info('[dsh-remote-vs] drop', step, data)
 }
 
@@ -1411,7 +1409,6 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     for (const dir of new Set(rebind ? [root] : [root, ...expanded])) void loadDir(dir, true)
     // `expanded` is deliberately not a dependency: opening a directory lists it
     // itself, so re-listing the whole tree per expand would put the bug back.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [revision, root, alias, props.visible, loadDir])
 
   /**
@@ -2267,7 +2264,8 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       const slice = plan.files.slice(index, index + 16)
       const flags = await Promise.all(slice.map(file => probe(file.rel)))
       for (let offset = 0; offset < flags.length; offset += 1) {
-        if (flags[offset] === true) conflicts.push(slice[offset].rel)
+        const file = slice[offset]
+        if (flags[offset] === true && file !== undefined) conflicts.push(file.rel)
       }
     }
     dropLog('probe-done', { conflicts: conflicts.length, planned: plan.files.length })
@@ -2480,7 +2478,6 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     // `runUpload` is redefined on every render; routing through the latest one
     // keeps the capture listeners attached once per binding instead of being
     // torn down and rebuilt on every keystroke.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [alias, root, refreshDirs, store, t])
 
   // ------------------------------------------------------------- compress
@@ -3056,7 +3053,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
           setTransferRequest({
             sources: targets.map(item => ({ path: item.path, isDir: item.isDir })),
             label: targets.length === 1
-              ? targets[0].path
+              ? targets[0]?.path ?? ''
               : t('transfer.title') + ` (${targets.length})`,
           })
         },

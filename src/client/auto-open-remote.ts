@@ -33,6 +33,7 @@
  * page's life).
  */
 import type { Context } from '@deepseek-ai/cordis'
+import { softGet } from './ctx-soft-get.ts'
 import { clampViewWidthRatio } from '../protocol.ts'
 import { api } from './api.ts'
 import { NATIVE_TAB_KIND } from './NativeExplorer.tsx'
@@ -69,7 +70,7 @@ interface SidebarRightLike {
 /** This plugin's right-panel face, or `undefined` on a host without the seat. */
 function softSidebarRight(ctx: Context): SidebarRightLike | undefined {
   try {
-    const raw = (ctx as unknown as { get(name: string): unknown }).get('sidebarRight')
+    const raw = softGet(ctx, 'sidebarRight')
     return typeof raw === 'object' && raw !== null ? (raw as SidebarRightLike) : undefined
   } catch {
     return undefined

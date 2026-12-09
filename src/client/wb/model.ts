@@ -70,8 +70,7 @@ export function headOf(snapshot: TasksFleetResult, id: string): Headline {
 }
 
 /** Build one graph node from a snapshot row. */
-function nodeOf(snapshot: TasksFleetResult, index: number): AgentNode {
-  const agent = snapshot.agents[index]
+function nodeOf(snapshot: TasksFleetResult, agent: TasksFleetResult['agents'][number], index: number): AgentNode {
   return {
     id: agent.id,
     label: agent.label,
@@ -97,7 +96,7 @@ function nodeOf(snapshot: TasksFleetResult, index: number): AgentNode {
 
 /** The agent tree the graph lays out. */
 export function forestOf(snapshot: TasksFleetResult): AgentForest {
-  const nodes = snapshot.agents.map((_agent, index) => nodeOf(snapshot, index))
+  const nodes = snapshot.agents.map((agent, index) => nodeOf(snapshot, agent, index))
   const ids = new Set(nodes.map(node => node.id))
   const edges = nodes
     .filter(node => node.parentId !== undefined && ids.has(node.parentId))

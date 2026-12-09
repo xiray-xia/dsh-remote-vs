@@ -171,7 +171,7 @@ export function closeQuietly(
     try {
       resource.end?.()
     } catch {
-      // Ignore.
+      // Teardown is best-effort: the resource is going away either way.
     }
   }
 }
@@ -616,7 +616,7 @@ export class RpcConnection {
     try {
       this.peer?.close(error)
     } catch {
-      // Ignore.
+      // Teardown is best-effort: the resource is going away either way.
     }
     if (this.peer !== undefined || this.channel !== undefined) this.teardownTransport()
     this.stderrTail = tail

@@ -15,7 +15,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { SpillStore, SpillLocator } from '@deepseek-ai/dsh-spill'
 import type { SaveTextSpill, SpillRef } from '@deepseek-ai/dsh-spill'
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
-import type { RemoteWorlds, WorldRoute } from './worlds.ts'
+import { serviceOf, type RemoteWorlds, type WorldRoute } from './worlds.ts'
 import { runBestEffort, sessionSpillDir, spillTtlDays } from './spill-retention.ts'
 
 /** Ceiling on tracked sessions, so a long-lived Host cannot grow this map forever. */
@@ -56,11 +56,11 @@ export default class TransparentSpillStore extends SpillStore {
   }
 
   private get local(): SpillStore {
-    return (this.ctx as unknown as { localSpillStore: SpillStore }).localSpillStore
+    return serviceOf<SpillStore>(this.ctx, 'localSpillStore')
   }
 
   private get remote(): RemoteWorlds {
-    return (this.ctx as unknown as { remoteWorlds: RemoteWorlds }).remoteWorlds
+    return serviceOf<RemoteWorlds>(this.ctx, 'remoteWorlds')
   }
 
   private effective(route: WorldRoute, what: string): WorldRoute {

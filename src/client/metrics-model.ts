@@ -194,7 +194,8 @@ function scaledCapacity(bytes: number): { value: number; unit: string } {
     value /= 1024
     unit += 1
   }
-  return { value, unit: BYTE_UNITS[unit] }
+  // The loop keeps `unit` inside the table; `?? ''` only satisfies the checker.
+  return { value, unit: BYTE_UNITS[unit] ?? '' }
 }
 
 /**

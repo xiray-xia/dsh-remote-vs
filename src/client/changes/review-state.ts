@@ -86,6 +86,8 @@ export function nextUnreviewed<T extends ReviewSubject>(
   const start = current + 1
   for (let offset = 0; offset < files.length; offset += 1) {
     const file = files[(start + offset) % files.length]
+    // The modulo index is always in bounds for a non-empty list.
+    if (file === undefined) continue
     if (!isReviewed(file, reviewed)) return file
   }
   return undefined

@@ -298,7 +298,7 @@ export class RemoteStore {
           try {
             closeSync(dirFd)
           } catch {
-            // Ignore.
+            // Teardown is best-effort: the resource is going away either way.
           }
         }
       }

@@ -135,8 +135,11 @@ export function iconArtOf(path: string, options: IconLookup = {}): IconArt {
 
 /** Artwork for a resolved icon name, with the neutral sheet as the last resort. */
 function artOfName(name: string): IconArt {
-  const art = ICON_ART[name]
-  return art ?? ICON_ART[FILE_FALLBACK]
+  const art = ICON_ART[name] ?? ICON_ART[FILE_FALLBACK]
+  if (art !== undefined) return art
+  // The generated table always carries the fallback entry; this empty art
+  // only keeps the return type total if the table ever drifts.
+  return { viewBox: '0 0 24 24', body: '' }
 }
 
 /** Props for {@link FileTypeIcon} / {@link FolderGlyph}. */

@@ -28,7 +28,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { TasksFleetResult } from '../../protocol.ts'
-import { tOr } from '../i18n.ts'
 import { FleetEvents } from './events.tsx'
 import { FleetGraph } from './graph.tsx'
 import { WorkbenchJobs } from './jobs.tsx'
