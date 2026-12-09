@@ -261,13 +261,16 @@ const GROUP_KILL_GRACE_MS = 3_000
  * way that looks like a broken host. Queueing is the readable alternative, which
  * is why every counted channel kind goes through a budget instead.
  *
- * The counting is now honest — every `conn.exec` channel takes a slot:
- * - `runExec` (every ordinary command) and `execChannel` (the subprocess
- *   runtime's long-lived channels, see `p2/ssh-proc.ts`), both on this budget;
+ * The counting is now honest — every `conn.exec` channel takes a slot on the
+ * connection it really rides:
+ * - `runExec` (every ordinary command) on this budget;
+ * - `execChannel` (the subprocess runtime's long-lived channels, and streaming
+ *   archive downloads) on `procSlots`/its own connection — this budget only when
+ *   that connection is refused and the channel falls back;
  * - network verbs ({@link NET_CHANNEL_LIMIT}) and git commands
  *   ({@link GIT_CHANNEL_LIMIT}), on their own budgets on the same connection.
- * PTY terminals, port forwards and SFTP sessions ride their OWN connections, so
- * they cannot exhaust this allowance at all.
+ * PTY terminals, port forwards, SFTP sessions and agent subprocesses ride their
+ * OWN connections, so they cannot exhaust this allowance at all.
  *
  * **The arithmetic (shared connection, measured `MaxSessions` 10)**:
  * counted channels are exec 4 + network 2 + git 3 = **9**. The tenth session is
@@ -284,14 +287,15 @@ const GROUP_KILL_GRACE_MS = 3_000
  * once" is the common shape, while "an agent running many exec commands at once"
  * is rarer, so one slot moved from exec to the git lane (git 2 → 3) and the
  * network lane stayed at two (push and pull must not serialize). The known cost:
- * exec concurrency drops from five to four, so an agent's background commands plus
- * the process panel plus the listening-port enumeration can fill it and the fifth
+ * exec concurrency drops from five to four, so agent tool commands plus the
+ * process panel plus the listening-port enumeration can fill it and the fifth
  * waits — bounded at 30 s with a readable message, and
  * visible as `Shared 4/4 · N queued` in the monitor. If exec turns out to be the
  * real bottleneck, move the slot back; the total must stay 9.
  *
- * The budget is PER CONNECTION, and the pool holds up to five connections per
- * alias, so the other classes (PTY/forward/SFTP/monitor) keep their own ceilings.
+ * The budget is PER CONNECTION, and the pool holds up to six connections per
+ * alias, so the other classes (PTY/forward/SFTP/monitor/subprocess) keep their
+ * own ceilings.
  */
 const CHANNEL_LIMIT = 4
 
@@ -781,7 +785,7 @@ export class RemotePool {
     // The host entry can change under an alias, so the capability answer goes
     // with the connection; the next exec probes again.
     this.setsidProbes.delete(alias)
-    // All five connections belong to the host: an edit/removal must end all.
+    // All six connections belong to the host: an edit/removal must end all.
     // (A transient error on ONE of them uses `evictFrom` for that map only, so
     // a shared-connection blip does not take live terminals/forwards down with it.)
     this.evictFrom(this.conns, alias)
@@ -1631,8 +1635,16 @@ export class RemotePool {
   async execChannel(alias: string, command: string): Promise<ClientChannel> {
     const lane = await this.acquireProc(alias)
     const slots = lane.dedicated ? this.procSlots : this.slots
-    await this.acquireSlot(alias, slots)
+    // Hold BEFORE waiting for a slot: `acquireSlot` can wait 30 s, and a `drop()`
+    // in that window would let a successor entry adopt this hold while the channel
+    // belongs to the old connection (the release would then park the WRONG entry).
     this.holdIn(lane.connMap, alias)
+    try {
+      await this.acquireSlot(alias, slots)
+    } catch (error) {
+      this.releaseIn(lane.connMap, alias)
+      throw error
+    }
     let released = false
     /** Give the slot and the hold back exactly once (close and error may both fire). */
     const releaseOnce = (): void => {
@@ -1675,9 +1687,13 @@ export class RemotePool {
    * behind a full budget was the original defect: four background shells held
    * every slot and the TERM never reached the remote process.
    *
-   * Deliberately does NOT dial: if the dedicated connection is not pooled (the
+   * It never dials the DEDICATED connection: if that link is not pooled (the
    * channel fell back, or it was idle-evicted) the control command rides the
-   * shared connection's `bare` slot instead of opening a link mid-cancel.
+   * shared connection's `bare` slot. The shared fallback below CAN dial the shared
+   * connection when it is not open yet (a pure-agent host has only the dedicated
+   * link up) — that dial is bounded by the normal connect watchdog, and a cancel
+   * that waits for a dial is still strictly better than a cancel that never
+   * reaches the remote process.
    *
    * FALLBACK: the dedicated link has two spare `MaxSessions` slots for these
    * channels, but "usually fits" is not "always fits" — a stray transient channel
@@ -2372,7 +2388,7 @@ export class RemotePool {
     // it has its own `MaxSessions` and the sampler is single-flight, so the two
     // slots only cover a steady probe plus a forgotten one being replaced.
     if (slots === this.monitorSlots) return { limit: MONITOR_CHANNEL_LIMIT, noun: 'monitor samples' }
-    if (slots === this.procSlots) return { limit: PROC_CHANNEL_LIMIT, noun: 'agent channels' }
+    if (slots === this.procSlots) return { limit: PROC_CHANNEL_LIMIT, noun: 'agent-shell sessions' }
     // The dedicated file connection is not part of the shared-connection ledger,
     // so it keeps the ceiling the transfer measurement landed on.
     if (slots === this.sftpSlots) return { limit: SFTP_CHANNEL_LIMIT, noun: 'operations' }

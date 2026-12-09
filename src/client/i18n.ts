@@ -2245,7 +2245,7 @@ const en: Record<string, string> = {
   'pool.forward': 'Port forwards',
   'pool.sftp': 'File transfer',
   'pool.monitor': 'Monitoring',
-  'pool.proc': 'Agent shell',
+  'pool.proc': 'Agent shells',
   'pool.helper': 'Helper',
   'pool.helperInFlight': '{count} calls in flight',
   'pool.laneOpen': 'open',

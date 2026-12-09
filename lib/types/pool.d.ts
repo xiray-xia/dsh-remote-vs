@@ -477,9 +477,13 @@ export declare class RemotePool {
      * behind a full budget was the original defect: four background shells held
      * every slot and the TERM never reached the remote process.
      *
-     * Deliberately does NOT dial: if the dedicated connection is not pooled (the
+     * It never dials the DEDICATED connection: if that link is not pooled (the
      * channel fell back, or it was idle-evicted) the control command rides the
-     * shared connection's `bare` slot instead of opening a link mid-cancel.
+     * shared connection's `bare` slot. The shared fallback below CAN dial the shared
+     * connection when it is not open yet (a pure-agent host has only the dedicated
+     * link up) — that dial is bounded by the normal connect watchdog, and a cancel
+     * that waits for a dial is still strictly better than a cancel that never
+     * reaches the remote process.
      *
      * FALLBACK: the dedicated link has two spare `MaxSessions` slots for these
      * channels, but "usually fits" is not "always fits" — a stray transient channel
