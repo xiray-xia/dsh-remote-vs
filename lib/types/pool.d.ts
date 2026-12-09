@@ -462,6 +462,18 @@ export declare class RemotePool {
     /** Park the dedicated subprocess connection for one alias and log the downgrade, once. */
     private blockProc;
     /**
+     * Reserve one overflow slot BEFORE any `await`.
+     *
+     * The cap must be checked and taken atomically: three `execChannel` calls racing
+     * into a full dedicated budget all read the same counter, and if the increment
+     * happens after `acquire()`/`tryAcquireSlot()` they all pass the check — the
+     * exact "four borrowed slots fill the shared table" shape the cap exists to
+     * prevent. The caller rolls the reservation back if the channel does not open.
+     */
+    private reserveBorrow;
+    /** Give one overflow reservation back (idempotent by the caller's own guards). */
+    private releaseBorrow;
+    /**
      * Open one exec channel. The caller owns the channel lifecycle.
      *
      * These are the pool's LONG-LIVED channels: the subprocess runtime opens one for

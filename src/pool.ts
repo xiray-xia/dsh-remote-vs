@@ -1646,6 +1646,29 @@ export class RemotePool {
   }
 
   /**
+   * Reserve one overflow slot BEFORE any `await`.
+   *
+   * The cap must be checked and taken atomically: three `execChannel` calls racing
+   * into a full dedicated budget all read the same counter, and if the increment
+   * happens after `acquire()`/`tryAcquireSlot()` they all pass the check — the
+   * exact "four borrowed slots fill the shared table" shape the cap exists to
+   * prevent. The caller rolls the reservation back if the channel does not open.
+   */
+  private reserveBorrow(alias: string): boolean {
+    const current = this.procBorrowed.get(alias) ?? 0
+    if (current >= PROC_OVERFLOW_LIMIT) return false
+    this.procBorrowed.set(alias, current + 1)
+    return true
+  }
+
+  /** Give one overflow reservation back (idempotent by the caller's own guards). */
+  private releaseBorrow(alias: string): void {
+    const left = (this.procBorrowed.get(alias) ?? 1) - 1
+    if (left <= 0) this.procBorrowed.delete(alias)
+    else this.procBorrowed.set(alias, left)
+  }
+
+  /**
    * Open one exec channel. The caller owns the channel lifecycle.
    *
    * These are the pool's LONG-LIVED channels: the subprocess runtime opens one for
@@ -1685,9 +1708,11 @@ export class RemotePool {
       } else {
         // Overflow: borrow one shared exec slot if it is free RIGHT NOW and the
         // per-alias borrow cap still has room (the other shared slots are short
-        // commands' headroom, not overflow capacity).
+        // commands' headroom, not overflow capacity). The reservation is taken
+        // BEFORE the await, so concurrent overflow channels cannot all pass the
+        // cap check.
         let borrowed = false
-        if ((this.procBorrowed.get(alias) ?? 0) < PROC_OVERFLOW_LIMIT) {
+        if (this.reserveBorrow(alias)) {
           try {
             const shared = await this.acquire(alias)
             if (this.tryAcquireSlot(alias, this.slots)) {
@@ -1696,13 +1721,13 @@ export class RemotePool {
               dedicated = false
               slots = this.slots
               hold()
-              this.procBorrowed.set(alias, (this.procBorrowed.get(alias) ?? 0) + 1)
               overflowBorrowed = true
               borrowed = true
             }
           } catch {
             // The shared link itself failed to dial: fall through to the queue below.
           }
+          if (!borrowed) this.releaseBorrow(alias)
         }
         if (!borrowed) {
           hold()
@@ -1729,9 +1754,7 @@ export class RemotePool {
       if (released) return
       released = true
       if (overflowBorrowed) {
-        const left = (this.procBorrowed.get(alias) ?? 1) - 1
-        if (left <= 0) this.procBorrowed.delete(alias)
-        else this.procBorrowed.set(alias, left)
+        this.releaseBorrow(alias)
       }
       this.releaseIn(connMap, alias)
       this.releaseSlot(alias, slots)
