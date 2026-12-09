@@ -193,6 +193,37 @@ export declare class RemotePool {
      */
     private readonly monitorFallback;
     /**
+     * Dedicated connections for the SUBPROCESS runtime (one per alias).
+     *
+     * The fifth instance of the same argument (PTY / forward / SFTP / monitor), and
+     * the one with the clearest victim: `execChannel` is the pool's only LONG-LIVED
+     * exec channel. An agent bash process or a streaming archive download holds its
+     * channel until the command ends, so while it rode the shared connection it also
+     * held one of the four exec slots — four background shells and every short
+     * command queued 30 s behind them. Their own connection gives these channels
+     * their own `MaxSessions` and their own budget, and leaves the shared 9+1
+     * ledger for the short commands it was sized for.
+     *
+     * Cost: one extra handshake per alias the first time the agent runs a shell,
+     * plus one held TCP connection while any subprocess channel is open (the
+     * 30-minute idle eviction applies once the last one closes). A server that
+     * refuses the extra link is not a failure: `acquireProc` falls back to the
+     * shared connection and the channel spends the shared exec budget again.
+     */
+    private readonly procConns;
+    /** Aliases whose dedicated-subprocess downgrade was already logged (once per alias). */
+    private readonly procFallbackNoted;
+    /** alias -> timestamp until which the dedicated subprocess connection is skipped. */
+    private readonly procBlocked;
+    /**
+     * Aliases whose subprocess channels ride the SHARED connection right now.
+     *
+     * Diagnostic, like `sftpFallback`: the shells still work, they just compete with
+     * short commands again. `stats()` reports it so the monitor page can explain a
+     * queue instead of leaving the user to guess.
+     */
+    private readonly procFallback;
+    /**
      * Per-alias "the host entry changed" counter, bumped by `drop()`.
      *
      * A monitor dial that is in flight when the host is edited/removed must not
@@ -244,6 +275,14 @@ export declare class RemotePool {
      * connection has its own allowance; this table only bounds the probe itself.
      */
     private readonly monitorSlots;
+    /**
+     * Channel budget of the SUBPROCESS connection (see {@link PROC_CHANNEL_LIMIT}).
+     *
+     * On its own connection: these are long-lived channels, and the shared
+     * connection's four exec slots are exactly what they must stop occupying.
+     * A channel that fell back spends the shared table instead, never both.
+     */
+    private readonly procSlots;
     /** Per-alias BROWSE SFTP session (see withBrowseSftp). */
     private readonly browsed;
     /** Per-alias connection health for the browser's status chip (see status). */
@@ -287,7 +326,7 @@ export declare class RemotePool {
     /**
      * The egress of the alias' LIVE connection, whichever class owns it.
      *
-     * All five classes open through the same resolved route, so the first one that
+     * All six classes open through the same resolved route, so the first one that
      * is up answers for the alias; the shared connection is preferred because it is
      * the one exec/browse (the surface the chip describes) rides.
      */
@@ -396,18 +435,63 @@ export declare class RemotePool {
     /** Open an interactive PTY shell. The caller owns the channel lifecycle. */
     shell(alias: string, opts?: ShellOptions): Promise<ClientChannel>;
     /**
+     * The connection a SUBPROCESS channel should ride: the dedicated one, else the
+     * shared one (recorded as the fallback).
+     *
+     * Same three-part shape as the monitor/forward/SFTP precedents: `quiet` on the
+     * dial (a refused OPTIMIZATION says nothing about the shared link), its own
+     * short budget ({@link PROC_DEDICATED_BUDGET_MS}) so an agent bash spawn never
+     * waits out the 45 s connect watchdog for the extra link, and a cooldown
+     * ({@link PROC_DEDICATED_BLOCK_MS}) so the next spawn does not pay it again. A
+     * pooled dedicated connection is reused even inside the cooldown (an abandoned
+     * dial may have succeeded after its deadline), and a success / `drop()` clears
+     * the cooldown.
+     */
+    private acquireProc;
+    /** Is this alias's dedicated subprocess connection in its short cooldown? */
+    private procCoolingDown;
+    /** Park the dedicated subprocess connection for one alias and log the downgrade, once. */
+    private blockProc;
+    /**
      * Open one exec channel. The caller owns the channel lifecycle.
      *
-     * This channel spends an EXEC SLOT (same budget as `runExec`): it is a real
-     * `conn.exec` session on the shared connection, so `MaxSessions` counts it
-     * whether the pool does or not. The subprocess runtime opens these for every
-     * command it runs (`p2/ssh-proc.ts`) and can have several in flight, which used
-     * to be the one way to push the shared connection past its ceiling: sshd then
-     * refuses the extra channel HARD — no retry, and the operation fails looking
-     * like a broken host. A slot makes the surplus WAIT instead: bounded queue, then
-     * a readable "busy" message naming the cause.
+     * These are the pool's LONG-LIVED channels: the subprocess runtime opens one for
+     * every agent bash process (`p2/ssh-proc.ts`) and the archive download opens one
+     * for a whole streaming transfer (`routes.ts`). They ride the DEDICATED
+     * subprocess connection and spend its own budget, so four background shells can
+     * no longer occupy the four shared exec slots that short commands poll on. A
+     * channel that fell back spends the SHARED exec table instead — the budget
+     * follows the connection the channel really rides, so the 9+1 ledger stays true
+     * (`MaxSessions` counts channels per connection).
      */
     execChannel(alias: string, command: string): Promise<ClientChannel>;
+    /**
+     * Run a CONTROL command for a long-lived subprocess channel (today: the group
+     * kill on cancel).
+     *
+     * It rides the SAME connection the channel rides — the dedicated subprocess one
+     * when it is open, else the shared one — and stays outside every channel budget.
+     * The dedicated connection deliberately keeps two of its `MaxSessions` slots
+     * free for exactly this (see {@link PROC_CHANNEL_LIMIT}), and on the shared
+     * connection the reserved `bare` slot is the equivalent. A kill that queued
+     * behind a full budget was the original defect: four background shells held
+     * every slot and the TERM never reached the remote process.
+     *
+     * Deliberately does NOT dial: if the dedicated connection is not pooled (the
+     * channel fell back, or it was idle-evicted) the control command rides the
+     * shared connection's `bare` slot instead of opening a link mid-cancel.
+     *
+     * FALLBACK: the dedicated link has two spare `MaxSessions` slots for these
+     * channels, but "usually fits" is not "always fits" — a stray transient channel
+     * or a link blip can make the channel open fail. A cancel that cannot reach the
+     * remote process is worse than a cancel that rides the wrong connection, so a
+     * connection-level failure retries ONCE on the shared connection's reserved
+     * `bare` slot. A plain command failure (kill's own non-zero exit) is returned
+     * as-is: retrying it would just send the same signal twice.
+     */
+    execControl(alias: string, command: string, opts?: {
+        timeoutMs?: number;
+    }): Promise<RemoteExecResult>;
     /**
      * Open one direct-tcpip channel to a TCP target reachable FROM the remote
      * host (`ssh -L` semantics). The caller owns the channel lifecycle.

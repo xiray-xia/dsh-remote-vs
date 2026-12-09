@@ -4,7 +4,8 @@
  *
  * The pool is where "why is this slow" has an actual answer: one shared TCP
  * connection per host carries exec/git traffic, terminals and port forwards dial
- * their own, file operations ride a third, monitoring a fourth, and each lane has a
+ * their own, file operations ride a third, long-lived agent shells a fourth,
+ * monitoring a fifth, and each lane has a
  * channel budget. When a budget is full the work QUEUES — and that is invisible
  * from the file tree, where a slow listing just looks like a slow remote. So
  * the page prints the lanes, their channel counts, the slot occupancy and
@@ -50,6 +51,7 @@ export function queuedOf(host: RemoteHostPoolStats): number {
     + (host.netSlots?.queued ?? 0)
     + (host.gitSlots?.queued ?? 0)
     + (host.monitorSlots?.queued ?? 0)
+    + (host.procSlots?.queued ?? 0)
 }
 
 /**
@@ -64,6 +66,7 @@ export function channelsOf(host: RemoteHostPoolStats): number {
   const lanes = host.connections
   return lanes.shared.channels + lanes.pty.channels + lanes.forward.channels + lanes.sftp.channels
     + (lanes.monitor?.channels ?? 0)
+    + (lanes.proc?.channels ?? 0)
     + (lanes.helper?.channels ?? 0)
 }
 
@@ -151,6 +154,9 @@ function PoolHost(props: { t: (key: string) => string; host: RemoteHostPoolStats
   // The same sentence for the monitor lane: a refused extra connection means the
   // samples ride the shared one, which is exactly when a 5 s poll can arrive late.
   const monitorFallback = host.monitorFallback === true ? t('pool.monitorFallback') : undefined
+  // Same sentence for the agent-subprocess lane: the shells work, they just hold
+  // shared exec slots again (the pre-lane behaviour).
+  const procFallback = host.procFallback === true ? t('pool.procFallback') : undefined
   /**
    * The SSH helper (the p2 transport: the file/Git fast path).
    *
@@ -189,6 +195,16 @@ function PoolHost(props: { t: (key: string) => string; host: RemoteHostPoolStats
           label={t('pool.monitor')}
           lane={host.connections.monitor}
           fallback={monitorFallback}
+        />
+      )}
+      {/* Long-lived agent channels (one per bash process / streaming download).
+          Optional for an older Host, like the monitor lane above. */}
+      {host.connections.proc !== undefined && (
+        <PoolLane
+          t={t}
+          label={t('pool.proc')}
+          lane={host.connections.proc}
+          fallback={procFallback}
         />
       )}
       {/* Last, and after the pool lanes on purpose: the pool owns those,
@@ -246,6 +262,14 @@ function PoolHost(props: { t: (key: string) => string; host: RemoteHostPoolStats
             .replace('{active}', String(host.monitorSlots.active))
             .replace('{limit}', String(host.monitorSlots.limit))
             .replace('{queued}', String(host.monitorSlots.queued))}
+        </div>
+      )}
+      {host.procSlots !== undefined && (
+        <div className="rvs-pool-slots">
+          {t('pool.procSlots')
+            .replace('{active}', String(host.procSlots.active))
+            .replace('{limit}', String(host.procSlots.limit))
+            .replace('{queued}', String(host.procSlots.queued))}
         </div>
       )}
     </div>

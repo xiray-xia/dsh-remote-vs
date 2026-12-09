@@ -4,7 +4,8 @@
  *
  * The pool is where "why is this slow" has an actual answer: one shared TCP
  * connection per host carries exec/git traffic, terminals and port forwards dial
- * their own, file operations ride a third, monitoring a fourth, and each lane has a
+ * their own, file operations ride a third, long-lived agent shells a fourth,
+ * monitoring a fifth, and each lane has a
  * channel budget. When a budget is full the work QUEUES — and that is invisible
  * from the file tree, where a slow listing just looks like a slow remote. So
  * the page prints the lanes, their channel counts, the slot occupancy and

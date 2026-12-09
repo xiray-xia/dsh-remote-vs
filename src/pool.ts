@@ -135,6 +135,46 @@ const MONITOR_DEDICATED_BLOCK_MS = 60_000
 const MONITOR_CHANNEL_LIMIT = 2
 
 /**
+ * Channels the DEDICATED subprocess connection may run at once.
+ *
+ * Eight, chosen against the server's ten-channel ceiling rather than by taste:
+ * every one of these channels is LONG-LIVED (an agent bash process from
+ * `p2/ssh-proc.ts`, or a streaming archive download from `routes.ts`), so eight
+ * concurrent background commands fit on the dedicated connection while the last
+ * two `MaxSessions` slots stay free for the TRANSIENT control channels a cancel
+ * needs (the TERM/KILL commands themselves, which ride this same link and must
+ * never be refused). They used to spend one of the shared connection's four exec
+ * slots for their whole lifetime, so four concurrent background shells filled the
+ * budget and every short command (agent tools, the process panel, listening-port
+ * enumeration) queued 30 s and answered "host is busy" — even though the shells
+ * themselves were healthy.
+ *
+ * A channel that FELL BACK to the shared connection spends the shared exec
+ * table, exactly like the pre-lane behaviour (`execChannel` picks the table from
+ * the connection it actually rides), so the 9+1 ledger stays true.
+ */
+const PROC_CHANNEL_LIMIT = 8
+
+/**
+ * How long one subprocess channel waits for its DEDICATED connection before
+ * falling back to the shared one.
+ *
+ * Same argument as {@link MONITOR_DEDICATED_BUDGET_MS}: a server that silently
+ * drops the extra connection must not make every agent bash spawn pay the 45 s
+ * connect watchdog. Past this budget the channel rides the shared connection,
+ * which is the pre-lane behaviour.
+ *
+ * Override with DSH_REMOTE_VS_PROC_BUDGET_MS (milliseconds, >= 10).
+ */
+const PROC_DEDICATED_BUDGET_MS = (() => {
+  const raw = Number(process.env.DSH_REMOTE_VS_PROC_BUDGET_MS)
+  return Number.isFinite(raw) && raw >= 10 ? raw : 3_000
+})()
+
+/** How long a refused dedicated subprocess connection is skipped per alias. */
+const PROC_DEDICATED_BLOCK_MS = 60_000
+
+/**
  * Connection establishment timeout, including authentication.
  *
  * This was 15s, which is not a handshake budget so much as a CPU budget: on a
@@ -636,6 +676,37 @@ export class RemotePool {
    */
   private readonly monitorFallback = new Set<string>()
   /**
+   * Dedicated connections for the SUBPROCESS runtime (one per alias).
+   *
+   * The fifth instance of the same argument (PTY / forward / SFTP / monitor), and
+   * the one with the clearest victim: `execChannel` is the pool's only LONG-LIVED
+   * exec channel. An agent bash process or a streaming archive download holds its
+   * channel until the command ends, so while it rode the shared connection it also
+   * held one of the four exec slots — four background shells and every short
+   * command queued 30 s behind them. Their own connection gives these channels
+   * their own `MaxSessions` and their own budget, and leaves the shared 9+1
+   * ledger for the short commands it was sized for.
+   *
+   * Cost: one extra handshake per alias the first time the agent runs a shell,
+   * plus one held TCP connection while any subprocess channel is open (the
+   * 30-minute idle eviction applies once the last one closes). A server that
+   * refuses the extra link is not a failure: `acquireProc` falls back to the
+   * shared connection and the channel spends the shared exec budget again.
+   */
+  private readonly procConns = new Map<string, Pooled>()
+  /** Aliases whose dedicated-subprocess downgrade was already logged (once per alias). */
+  private readonly procFallbackNoted = new Set<string>()
+  /** alias -> timestamp until which the dedicated subprocess connection is skipped. */
+  private readonly procBlocked = new Map<string, number>()
+  /**
+   * Aliases whose subprocess channels ride the SHARED connection right now.
+   *
+   * Diagnostic, like `sftpFallback`: the shells still work, they just compete with
+   * short commands again. `stats()` reports it so the monitor page can explain a
+   * queue instead of leaving the user to guess.
+   */
+  private readonly procFallback = new Set<string>()
+  /**
    * Per-alias "the host entry changed" counter, bumped by `drop()`.
    *
    * A monitor dial that is in flight when the host is edited/removed must not
@@ -687,6 +758,14 @@ export class RemotePool {
    * connection has its own allowance; this table only bounds the probe itself.
    */
   private readonly monitorSlots = new Map<string, Slots>()
+  /**
+   * Channel budget of the SUBPROCESS connection (see {@link PROC_CHANNEL_LIMIT}).
+   *
+   * On its own connection: these are long-lived channels, and the shared
+   * connection's four exec slots are exactly what they must stop occupying.
+   * A channel that fell back spends the shared table instead, never both.
+   */
+  private readonly procSlots = new Map<string, Slots>()
   /** Per-alias BROWSE SFTP session (see withBrowseSftp). */
   private readonly browsed = new Map<string, BrowseChannel>()
   /** Per-alias connection health for the browser's status chip (see status). */
@@ -710,6 +789,7 @@ export class RemotePool {
     this.evictFrom(this.forwardConns, alias)
     this.evictFrom(this.sftpConns, alias)
     this.evictFrom(this.monitorConns, alias)
+    this.evictFrom(this.procConns, alias)
     // Verdicts about the OLD connection do not survive the host: an edited host
     // (now allowed, or with a new address) must be retried and may be reported.
     this.forwardBlocked.delete(alias)
@@ -720,6 +800,9 @@ export class RemotePool {
     this.monitorBlocked.delete(alias)
     this.monitorFallbackNoted.delete(alias)
     this.monitorFallback.delete(alias)
+    this.procBlocked.delete(alias)
+    this.procFallbackNoted.delete(alias)
+    this.procFallback.delete(alias)
     this.dropGenerations.set(alias, (this.dropGenerations.get(alias) ?? 0) + 1)
     // The old connection's channel budget goes with it too: this call ends the
     // connections, so their in-flight operations can only fail, and a budget row
@@ -728,6 +811,7 @@ export class RemotePool {
     this.netSlots.delete(alias)
     this.gitSlots.delete(alias)
     this.monitorSlots.delete(alias)
+    this.procSlots.delete(alias)
   }
 
   /** Close every pooled connection. */
@@ -738,6 +822,7 @@ export class RemotePool {
       ...this.forwardConns.keys(),
       ...this.sftpConns.keys(),
       ...this.monitorConns.keys(),
+      ...this.procConns.keys(),
     ])) {
       this.drop(alias)
     }
@@ -785,15 +870,16 @@ export class RemotePool {
       return {
         alias,
         state: entry?.state ?? 'idle',
-        // "open" = any of the FIVE connection classes (shared / PTY / forward /
-        // SFTP / monitor) is fully dialed. `connecting` means a DIAL is in flight (the
+        // "open" = any of the SIX connection classes (shared / PTY / forward /
+        // SFTP / monitor / subprocess) is fully dialed. `connecting` means a DIAL is in flight (the
         // pooled entry exists before the Client does), so that is not an open
         // connection yet.
         open: (pooled !== undefined && pooled.connecting === undefined)
           || (this.shellConns.get(alias)?.connecting === undefined && this.shellConns.has(alias))
           || (this.forwardConns.get(alias)?.connecting === undefined && this.forwardConns.has(alias))
           || (this.sftpConns.get(alias)?.connecting === undefined && this.sftpConns.has(alias))
-          || (this.monitorConns.get(alias)?.connecting === undefined && this.monitorConns.has(alias)),
+          || (this.monitorConns.get(alias)?.connecting === undefined && this.monitorConns.has(alias))
+          || (this.procConns.get(alias)?.connecting === undefined && this.procConns.has(alias)),
         ...(entry?.okAt === undefined ? {} : { okAt: entry.okAt }),
         ...(entry?.errorAt === undefined ? {} : { errorAt: entry.errorAt }),
         ...(entry?.error === undefined ? {} : { error: entry.error }),
@@ -820,6 +906,7 @@ export class RemotePool {
       ...this.forwardConns.keys(),
       ...this.sftpConns.keys(),
       ...this.monitorConns.keys(),
+      ...this.procConns.keys(),
       ...this.health.keys(),
     ])
     try {
@@ -838,6 +925,7 @@ export class RemotePool {
           forward: this.laneOf(this.forwardConns, alias),
           sftp: this.laneOf(this.sftpConns, alias),
           monitor: this.laneOf(this.monitorConns, alias),
+          proc: this.laneOf(this.procConns, alias),
         },
         slots: this.slotsOf(this.slots.get(alias)),
         // Absent while the dedicated SFTP connection has never been used: a zero
@@ -854,11 +942,14 @@ export class RemotePool {
         // "the lane exists and is empty", which is a different statement from
         // "this lane is not in play"; the same rule the two budgets above follow.
         ...(this.monitorSlots.has(alias) ? { monitorSlots: this.slotsOf(this.monitorSlots.get(alias), MONITOR_CHANNEL_LIMIT) } : {}),
+        // …and for the subprocess runtime's long-lived channels.
+        ...(this.procSlots.has(alias) ? { procSlots: this.slotsOf(this.procSlots.get(alias), PROC_CHANNEL_LIMIT) } : {}),
         // Only a DIALED shared connection has a route to report (the same rule as
         // `status()`): a route belongs to the link that took it.
         ...(sharedOpen && shared.egress !== undefined ? { egress: shared.egress } : {}),
         ...(this.sftpFallback.has(alias) ? { sftpFallback: true } : {}),
         ...(this.monitorFallback.has(alias) ? { monitorFallback: true } : {}),
+        ...(this.procFallback.has(alias) ? { procFallback: true } : {}),
       }
     })
   }
@@ -885,12 +976,12 @@ export class RemotePool {
   /**
    * The egress of the alias' LIVE connection, whichever class owns it.
    *
-   * All five classes open through the same resolved route, so the first one that
+   * All six classes open through the same resolved route, so the first one that
    * is up answers for the alias; the shared connection is preferred because it is
    * the one exec/browse (the surface the chip describes) rides.
    */
   private liveEgress(alias: string): EgressInfo | undefined {
-    for (const map of [this.conns, this.forwardConns, this.shellConns, this.sftpConns, this.monitorConns]) {
+    for (const map of [this.conns, this.forwardConns, this.shellConns, this.sftpConns, this.monitorConns, this.procConns]) {
       const pooled = map.get(alias)
       if (pooled === undefined || pooled.connecting !== undefined) continue
       if (pooled.egress !== undefined) return pooled.egress
@@ -1454,53 +1545,155 @@ export class RemotePool {
   }
 
   /**
+   * The connection a SUBPROCESS channel should ride: the dedicated one, else the
+   * shared one (recorded as the fallback).
+   *
+   * Same three-part shape as the monitor/forward/SFTP precedents: `quiet` on the
+   * dial (a refused OPTIMIZATION says nothing about the shared link), its own
+   * short budget ({@link PROC_DEDICATED_BUDGET_MS}) so an agent bash spawn never
+   * waits out the 45 s connect watchdog for the extra link, and a cooldown
+   * ({@link PROC_DEDICATED_BLOCK_MS}) so the next spawn does not pay it again. A
+   * pooled dedicated connection is reused even inside the cooldown (an abandoned
+   * dial may have succeeded after its deadline), and a success / `drop()` clears
+   * the cooldown.
+   */
+  private async acquireProc(alias: string): Promise<{
+    conn: Client
+    connMap: Map<string, Pooled>
+    dedicated: boolean
+  }> {
+    const pooled = this.procConns.get(alias)
+    if (pooled !== undefined && pooled.connecting === undefined) {
+      this.procBlocked.delete(alias)
+      this.procFallback.delete(alias)
+      return { conn: pooled.conn, connMap: this.procConns, dedicated: true }
+    }
+    if (!this.procCoolingDown(alias)) {
+      const generation = this.dropGenerations.get(alias) ?? 0
+      const dialing = this.acquireIn(this.procConns, alias, true)
+      try {
+        const conn = await withDeadline(
+          dialing,
+          PROC_DEDICATED_BUDGET_MS,
+          `dedicated subprocess connection to ${alias} did not settle within ${PROC_DEDICATED_BUDGET_MS / 1000}s`,
+        )
+        this.procBlocked.delete(alias)
+        this.procFallback.delete(alias)
+        return { conn, connMap: this.procConns, dedicated: true }
+      } catch (error) {
+        // The race's loser must never surface as an unhandled rejection: the pool
+        // still owns it (its own success/failure updates the map).
+        void dialing.catch(() => undefined)
+        // A dial that lost its alias (host edited/removed while connecting) is not
+        // a refusal; `drop()` already cleared the verdicts.
+        if ((this.dropGenerations.get(alias) ?? 0) !== generation) throw error
+        this.blockProc(alias, error)
+      }
+    }
+    const conn = await this.acquire(alias)
+    this.procFallback.add(alias)
+    return { conn, connMap: this.conns, dedicated: false }
+  }
+
+  /** Is this alias's dedicated subprocess connection in its short cooldown? */
+  private procCoolingDown(alias: string): boolean {
+    const until = this.procBlocked.get(alias)
+    if (until === undefined) return false
+    if (Date.now() >= until) {
+      this.procBlocked.delete(alias)
+      return false
+    }
+    return true
+  }
+
+  /** Park the dedicated subprocess connection for one alias and log the downgrade, once. */
+  private blockProc(alias: string, error: unknown): void {
+    this.procBlocked.set(alias, Date.now() + PROC_DEDICATED_BLOCK_MS)
+    if (this.procFallbackNoted.has(alias)) return
+    this.procFallbackNoted.add(alias)
+    const detail = error instanceof Error ? error.message : String(error ?? '')
+    // eslint-disable-next-line no-console
+    console.warn(`[dsh-remote-vs] dedicated subprocess connection to ${alias} failed; using the shared one:`, detail)
+  }
+
+  /**
    * Open one exec channel. The caller owns the channel lifecycle.
    *
-   * This channel spends an EXEC SLOT (same budget as `runExec`): it is a real
-   * `conn.exec` session on the shared connection, so `MaxSessions` counts it
-   * whether the pool does or not. The subprocess runtime opens these for every
-   * command it runs (`p2/ssh-proc.ts`) and can have several in flight, which used
-   * to be the one way to push the shared connection past its ceiling: sshd then
-   * refuses the extra channel HARD — no retry, and the operation fails looking
-   * like a broken host. A slot makes the surplus WAIT instead: bounded queue, then
-   * a readable "busy" message naming the cause.
+   * These are the pool's LONG-LIVED channels: the subprocess runtime opens one for
+   * every agent bash process (`p2/ssh-proc.ts`) and the archive download opens one
+   * for a whole streaming transfer (`routes.ts`). They ride the DEDICATED
+   * subprocess connection and spend its own budget, so four background shells can
+   * no longer occupy the four shared exec slots that short commands poll on. A
+   * channel that fell back spends the SHARED exec table instead — the budget
+   * follows the connection the channel really rides, so the 9+1 ledger stays true
+   * (`MaxSessions` counts channels per connection).
    */
   async execChannel(alias: string, command: string): Promise<ClientChannel> {
-    const slots = this.slots
+    const lane = await this.acquireProc(alias)
+    const slots = lane.dedicated ? this.procSlots : this.slots
     await this.acquireSlot(alias, slots)
-    let conn: Client
-    try {
-      conn = await this.acquire(alias)
-    } catch (error) {
-      this.releaseSlot(alias, slots)
-      throw error
-    }
-    this.hold(alias)
+    this.holdIn(lane.connMap, alias)
     let released = false
     /** Give the slot and the hold back exactly once (close and error may both fire). */
     const releaseOnce = (): void => {
       if (released) return
       released = true
-      this.release(alias)
+      this.releaseIn(lane.connMap, alias)
       this.releaseSlot(alias, slots)
     }
     try {
       const channel = await new Promise<ClientChannel>((resolve, reject) => {
-        conn.exec(command, (error, stream) => {
+        lane.conn.exec(command, (error, stream) => {
           if (error !== undefined && error !== null) reject(error)
           else resolve(stream)
         })
       })
       channel.once('close', releaseOnce)
       channel.once('error', releaseOnce)
-      this.countChannel(this.conns, alias, channel)
-      this.markOk(alias)
+      this.countChannel(lane.connMap, alias, channel)
+      // A dedicated channel is an OPTIMIZATION: its success says nothing about the
+      // shared link the chip describes (same quiet rule as forward/monitor). A
+      // fallback channel IS the shared link, so it reports for it.
+      if (!lane.dedicated) this.markOk(alias)
       return channel
     } catch (error) {
       releaseOnce()
-      if (isConnectionFailure(error)) this.markError(alias, error)
+      if (!lane.dedicated && isConnectionFailure(error)) this.markError(alias, error)
       throw error
     }
+  }
+
+  /**
+   * Run a CONTROL command for a long-lived subprocess channel (today: the group
+   * kill on cancel).
+   *
+   * It rides the SAME connection the channel rides — the dedicated subprocess one
+   * when it is open, else the shared one — and stays outside every channel budget.
+   * The dedicated connection deliberately keeps two of its `MaxSessions` slots
+   * free for exactly this (see {@link PROC_CHANNEL_LIMIT}), and on the shared
+   * connection the reserved `bare` slot is the equivalent. A kill that queued
+   * behind a full budget was the original defect: four background shells held
+   * every slot and the TERM never reached the remote process.
+   *
+   * Deliberately does NOT dial: if the dedicated connection is not pooled (the
+   * channel fell back, or it was idle-evicted) the control command rides the
+   * shared connection's `bare` slot instead of opening a link mid-cancel.
+   *
+   * FALLBACK: the dedicated link has two spare `MaxSessions` slots for these
+   * channels, but "usually fits" is not "always fits" — a stray transient channel
+   * or a link blip can make the channel open fail. A cancel that cannot reach the
+   * remote process is worse than a cancel that rides the wrong connection, so a
+   * connection-level failure retries ONCE on the shared connection's reserved
+   * `bare` slot. A plain command failure (kill's own non-zero exit) is returned
+   * as-is: retrying it would just send the same signal twice.
+   */
+  async execControl(alias: string, command: string, opts: { timeoutMs?: number } = {}): Promise<RemoteExecResult> {
+    const proc = this.procConns.get(alias)
+    if (proc !== undefined && proc.connecting === undefined) {
+      const onProc = await this.runExec(alias, command, { timeoutMs: opts.timeoutMs, bare: true }, this.procConns)
+      if (onProc.error === undefined || !isConnectionFailure(onProc.error)) return onProc
+    }
+    return this.runExec(alias, command, { timeoutMs: opts.timeoutMs, bare: true }, this.conns)
   }
 
   /**
@@ -2179,6 +2372,7 @@ export class RemotePool {
     // it has its own `MaxSessions` and the sampler is single-flight, so the two
     // slots only cover a steady probe plus a forgotten one being replaced.
     if (slots === this.monitorSlots) return { limit: MONITOR_CHANNEL_LIMIT, noun: 'monitor samples' }
+    if (slots === this.procSlots) return { limit: PROC_CHANNEL_LIMIT, noun: 'agent channels' }
     // The dedicated file connection is not part of the shared-connection ledger,
     // so it keeps the ceiling the transfer measurement landed on.
     if (slots === this.sftpSlots) return { limit: SFTP_CHANNEL_LIMIT, noun: 'operations' }

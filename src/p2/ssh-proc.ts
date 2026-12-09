@@ -705,7 +705,10 @@ class SshProcHandle implements SubprocessHandle {
     // until the 5 s safety close, and the slot stayed held with it. `bare` keeps
     // the kill out of the table (the 9+1 ledger reserves its one uncounted
     // channel for exactly this).
-    void this.pool.exec(this.alias, `kill -${signal} -- -${pgid}`, { timeoutMs: 15000, bare: true })
+    // `execControl` also picks the connection the shell itself rides: the
+    // dedicated subprocess link keeps two MaxSessions slots free for these
+    // transient cancel channels, so 8 long-lived shells cannot starve the kill.
+    void this.pool.execControl(this.alias, `kill -${signal} -- -${pgid}`, { timeoutMs: 15000 })
       .catch(() => undefined)
   }
 

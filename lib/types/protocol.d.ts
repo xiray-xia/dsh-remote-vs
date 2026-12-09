@@ -355,7 +355,7 @@ export interface RemotePoolSlots {
  */
 export interface RemoteHostPoolStats {
     alias: string;
-    /** The five connection classes the pool can hold for one host. */
+    /** The six connection classes the pool can hold for one host. */
     connections: {
         /** Everything that is not isolated: exec, git, helper, agent tools, short commands. */
         shared: RemotePoolLane;
@@ -374,6 +374,16 @@ export interface RemoteHostPoolStats {
          * the duration of that probe.
          */
         monitor?: RemotePoolLane;
+        /**
+         * Agent subprocess channels: one per agent bash process, plus a streaming
+         * archive download (its own connection).
+         *
+         * Optional like `monitor`: a Host that predates the dedicated subprocess
+         * connection omits the key rather than reporting a closed lane it never had.
+         * This is the lane that used to spend the shared four exec slots for the
+         * whole life of every background shell.
+         */
+        proc?: RemotePoolLane;
         /**
          * The SSH helper (p2 transport: the file/Git fast path).
          *
@@ -421,6 +431,15 @@ export interface RemoteHostPoolStats {
      * Absent while no monitor sample is running on the dedicated link.
      */
     monitorSlots?: RemotePoolSlots;
+    /**
+     * Channel budget of the SUBPROCESS connection.
+     *
+     * Eight long-lived channels on their own connection (an agent bash process or a
+     * streaming archive download each hold one until the command ends). A channel
+     * that FELL BACK to the shared connection spends the shared exec budget instead
+     * and this key is absent — the budget follows the connection that really runs.
+     */
+    procSlots?: RemotePoolSlots;
     /** Route the shared connection was opened through, when it is open. */
     egress?: EgressInfo;
     /**
@@ -442,6 +461,14 @@ export interface RemoteHostPoolStats {
      * connection succeeds or the host is edited.
      */
     monitorFallback?: boolean;
+    /**
+     * Subprocess channels are riding the SHARED connection right now, because the
+     * host refused their dedicated one.
+     *
+     * Diagnostic, not an error: the shells still work, they just hold shared exec
+     * slots again (the pre-lane behaviour), so short commands can queue behind them.
+     */
+    procFallback?: boolean;
 }
 /** Response of {@link REMOTE_API.connections}. */
 export interface RemotePoolStatsResult {
