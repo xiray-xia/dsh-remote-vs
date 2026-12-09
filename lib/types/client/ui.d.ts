@@ -5,6 +5,14 @@
  */
 import type { CSSProperties, ReactNode } from 'react';
 export declare const hairline: CSSProperties;
+/**
+ * No `outline: 'none'` on the text controls below: an inline style cannot
+ * express `:focus-visible`, so suppressing the outline made keyboard focus
+ * invisible on every consumer (audit SHOULD-5). The UA focus ring shows
+ * instead; layout is unaffected because outlines do not participate in it.
+ * The hand-inlined dialog inputs (DirectoryFlow / picker / transfer) have no
+ * shared object to fix, so they brighten their border on focus instead.
+ */
 export declare const inputStyle: CSSProperties;
 /**
  * Native dropdown that follows the DSH theme in BOTH states: the closed box
@@ -14,6 +22,7 @@ export declare const inputStyle: CSSProperties;
  * scheme, which DSH never switches, so the dark theme kept a white list.
  * `color-scheme` is deliberately NOT set here: an inline `light dark` would
  * override the class's per-theme value.
+ * No `outline: 'none'` either — see `inputStyle` above.
  */
 export declare const selectStyle: CSSProperties;
 /** Option rows of the open popup: opaque, theme-following, measured ≥7:1. */

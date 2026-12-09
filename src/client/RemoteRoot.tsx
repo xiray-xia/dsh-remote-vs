@@ -265,16 +265,23 @@ function Shell(props: { ctx: Context; visible: boolean }): ReactNode {
    * the browser's own Ctrl+P, and the better-sidebar mount passes no `visible`
    * prop at all — a gate built on `props.visible` alone would be dead there.
    *
-   * `preventDefault()` is the whole point of the handler: without it the
-   * browser opens its print dialog on top of the modal. The toggle keeps the
-   * "press it again to leave" habit.
+   * `preventDefault()` runs only when this handler actually takes the
+   * keystroke — toggling the modal, or swallowing an auto-repeat of a press
+   * it took — because without it the browser opens its print dialog on top of
+   * the modal. Every yield path below (not live, not booted, IME composing, a
+   * modal layer, the terminal, a foreign field) returns first and leaves the
+   * key alone: Ctrl+P there stays whatever the browser/host always made of it
+   * instead of becoming a dead key. (The outline shortcut in `EditorPane`
+   * draws the same line.) The toggle keeps the "press it again to leave"
+   * habit.
    *
    * In the TERMINAL, ^P belongs to the shell (readline's "previous command", and
    * vim/less have their own meanings). xterm has already sent the keystroke by
    * the time it bubbles to `window`, so opening the modal here would fire two
    * actions for one press — the shell gets ^P AND a modal appears. The terminal
-   * therefore keeps the key; `preventDefault()` still runs so the browser's
-   * print dialog cannot appear behind it.
+   * therefore keeps the key. xterm has already claimed (and prevented) that
+   * keystroke on its own element by the time it bubbles here, so yielding
+   * without `preventDefault()` cannot resurrect the print dialog behind it.
    */
   const [quickOpen, setQuickOpen] = useState(false)
   const storeReady = store.ready
@@ -284,11 +291,11 @@ function Shell(props: { ctx: Context; visible: boolean }): ReactNode {
       if (!(event.ctrlKey || event.metaKey)) return
       if (event.altKey || event.shiftKey) return
       if (event.key !== 'p' && event.key !== 'P') return
-      // Claimed even when the handler steps aside below: the browser's print
-      // dialog must never appear behind a layer that owns the keyboard.
-      event.preventDefault()
-      // Auto-repeat would flash the modal on a held key.
-      if (event.repeat) return
+      // IME composition owns this keystroke (the candidate list); 229 covers
+      // the keydown that lands just after compositionend, when isComposing
+      // already reads false. Toggling QuickOpen mid-composition would steal
+      // the candidate the user is about to commit.
+      if (event.isComposing === true || event.keyCode === 229) return
       // While OUR modal is up, Ctrl+P is its documented "press again to leave",
       // so the guards below (which belong to OPENING it) must not run.
       if (!quickOpen) {
@@ -308,6 +315,10 @@ function Shell(props: { ctx: Context; visible: boolean }): ReactNode {
           && focused.closest(FOREIGN_TARGET) !== null
           && focused.closest('.cm-content') === null) return
       }
+      // Only now is this press ours: claim it (no print dialog behind the
+      // modal), and let auto-repeat die here instead of flashing the toggle.
+      event.preventDefault()
+      if (event.repeat) return
       setQuickOpen(open => !open)
     }
     window.addEventListener('keydown', onQuickOpenKey)
@@ -366,14 +377,21 @@ function Shell(props: { ctx: Context; visible: boolean }): ReactNode {
   useEffect(() => {
     if (connectionAlias === '') return
     let stopped = false
+    // One poll in flight at a time: a request slower than the 5 s interval
+    // (host under load, local call queued behind a dial) must not stack up
+    // overlapping ticks whose replies land out of order.
+    let inFlight = false
     const tick = async (): Promise<void> => {
-      if (document.hidden) return
+      if (document.hidden || inFlight) return
+      inFlight = true
       try {
         const connections = await api.connectionStatus()
         if (!stopped) applyConnectionStatuses(connections)
       } catch {
         // The local Host is unreachable; leave the last view alone — the
         // request-level failure path already marks what it can.
+      } finally {
+        inFlight = false
       }
     }
     void tick()

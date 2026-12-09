@@ -5,6 +5,7 @@
  * same figures: `1.0B` tokens, `11h47m` durations, `HH:MM:SS` clocks, and the
  * two-line CJK avatar labels.
  */
+import { detectLang, type Lang } from '../i18n.ts'
 import type { CommsRole, FleetDelegationRow, SettledVariant } from './types.ts'
 
 /** Compact number (`1.0B`, `20.2M`, `1.2k`, `847`); `—` for nothing. */
@@ -33,30 +34,48 @@ export function cacheHitPercent(reads: number, billed: number): string | null {
   return `${Math.floor(scaled / 100)}.${String(scaled % 100).padStart(2, '0')}`
 }
 
-const TIME_FMT = new Intl.DateTimeFormat('en-GB', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
+/**
+ * Clock formatters follow the UI language (audit NIT-8): zh renders the
+ * `zh-CN` shape, en keeps the `en-GB` 24-hour shape it always had. Cached
+ * per language — `Intl.DateTimeFormat` construction is not free and these
+ * run per row. `hourCycle: 'h23'` pins 00–23 in both locales (plain
+ * `hour12: false` may still take the locale's AM/PM-flavoured cycle).
+ */
+let clockCache: { lang: Lang; time: Intl.DateTimeFormat; dateTime: Intl.DateTimeFormat } | undefined
+
+function clockFormats(): { time: Intl.DateTimeFormat; dateTime: Intl.DateTimeFormat } {
+  const lang = detectLang()
+  if (clockCache === undefined || clockCache.lang !== lang) {
+    const locale = lang === 'zh' ? 'zh-CN' : 'en-GB'
+    clockCache = {
+      lang,
+      time: new Intl.DateTimeFormat(locale, { hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      dateTime: new Intl.DateTimeFormat(locale, {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hourCycle: 'h23',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      }),
+    }
+  }
+  return clockCache
+}
 
 /** `HH:MM:SS` clock of an epoch-ms timestamp. */
 export function fmtTime(t: number): string {
   const d = new Date(t)
   if (Number.isNaN(d.getTime())) return '—'
-  return TIME_FMT.format(d)
+  return clockFormats().time.format(d)
 }
 
-const DATE_TIME_FMT = new Intl.DateTimeFormat('en-GB', {
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour12: false,
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-})
-
-/** `YYYY/MM/DD HH:MM:SS` clock of an epoch-ms timestamp. */
+/** Locale-shaped date-time clock of an epoch-ms timestamp. */
 export function fmtDateTime(t: number): string {
   const d = new Date(t)
   if (Number.isNaN(d.getTime())) return '—'
-  return DATE_TIME_FMT.format(d)
+  return clockFormats().dateTime.format(d)
 }
 
 /** One-decimal share string (`12.3%`). */

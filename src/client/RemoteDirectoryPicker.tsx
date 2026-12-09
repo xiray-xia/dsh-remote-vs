@@ -107,7 +107,7 @@ export function RemoteDirectoryPicker(props: {
       if (e.shiftKey && (active === first || active === null || !box.contains(active))) {
         e.preventDefault()
         last.focus()
-      } else if (!e.shiftKey && active === last) {
+      } else if (!e.shiftKey && (active === last || active === null || !box.contains(active))) {
         e.preventDefault()
         first.focus()
       }
@@ -181,7 +181,9 @@ export function RemoteDirectoryPicker(props: {
             }}
             placeholder="/home/user/project"
             spellCheck={false}
-            style={{ flex: 1, background: 'rgba(127,127,127,.12)', color: 'inherit', border: '1px solid rgba(127,127,127,.35)', borderRadius: 6, padding: '4px 8px', fontSize: 13, fontFamily: 'inherit', outline: 'none' }}
+            onFocus={(e) => { e.currentTarget.style.borderColor = 'rgba(77,107,254,.85)' }}
+            onBlur={(e) => { e.currentTarget.style.borderColor = 'rgba(127,127,127,.35)' }}
+            style={{ flex: 1, background: 'rgba(127,127,127,.12)', color: 'inherit', border: '1px solid rgba(127,127,127,.35)', borderRadius: 6, padding: '4px 8px', fontSize: 13, fontFamily: 'inherit' }}
           />
           <Btn onClick={go} disabled={loading || draft.trim() === ''}>{t('dirPicker.go')}</Btn>
         </div>

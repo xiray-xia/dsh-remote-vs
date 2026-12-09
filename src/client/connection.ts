@@ -14,7 +14,7 @@
  *    idle minutes, and the next operation dials again.
  */
 import { useSyncExternalStore } from 'react'
-import type { EgressInfo, RemoteConnectionStatus } from '../protocol.ts'
+import { CONNECTION_ERROR_RE, type EgressInfo, type RemoteConnectionStatus } from '../protocol.ts'
 
 export type ConnectionState = 'ok' | 'error' | 'idle'
 
@@ -131,14 +131,11 @@ export interface ConnectionView {
 }
 
 /**
- * Transport-level failures, mirroring the Host's classifier (src/pool.ts). Kept
- * in sync deliberately: the client applies the same rule only to turn an
- * operation failure into an immediate indicator update.
- */
-const CONNECTION_ERROR_RE = /not connected|no response from server|connection lost|connection refused|socket hang up|channel open fail(?:ed|ure)|connection closed|stalled|timed out|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EHOSTDOWN|EPIPE|host .* was disconnected/i
-
-/**
  * Whether `error` (or its message) is a transport-level failure.
+ *
+ * The transport texts are the ONE shared pattern from protocol.ts (audit
+ * S-12) — the same classification the Host's pool applies — so the two halves
+ * cannot drift into disagreeing about one message.
  *
  * The flags are honoured first: a repeat failure's message is REWRITTEN to a
  * localized sentence before it is thrown (see `api.call`), and downstream guards

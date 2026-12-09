@@ -1,7 +1,9 @@
 /**
  * Wire contract between the host half (routes.ts) and the browser half
  * (client/api.ts). Pure types + path constants only — imported by both
- * halves, bundled into each, no runtime identity to share.
+ * halves, bundled into each, no runtime identity to share. The one exception
+ * is {@link CONNECTION_ERROR_RE}: a pure regex constant both halves must apply
+ * identically, so it lives here rather than in two drifting copies.
  */
 /** API route table (all loopback-only). */
 export declare const REMOTE_API: {
@@ -322,6 +324,23 @@ export interface RemoteConnectionStatus {
      */
     configured?: EgressInfo;
 }
+/**
+ * Transport-level failure texts, shared by BOTH halves (audit S-12).
+ *
+ * One pattern on purpose: the Host (`pool.ts`) decides whether an operation
+ * failure paints the alias red, and the browser (`client/connection.ts`)
+ * applies the same rule locally to turn a failure into an immediate indicator
+ * update. Two near-identical copies drifted independently; a message the two
+ * halves classify differently either hides a dead link on one side or paints
+ * a business error red on the other. Deliberately about the TRANSPORT, not
+ * about the remote's answer: a missing file, a rejected password prompt or a
+ * non-zero git exit are business outcomes. `timed out` is in here because a
+ * handshake/channel deadline means the link (or the server behind it) is not
+ * answering — note the CLIENT side still honours its `deadline` flag first
+ * (see `isConnectionFailure` there), so an operation budget that merely ran
+ * out is not classified as transport by the text alone.
+ */
+export declare const CONNECTION_ERROR_RE: RegExp;
 /** One pool connection kind: whether it is dialed, and how many channels ride it. */
 export interface RemotePoolLane {
     /**
@@ -616,6 +635,17 @@ export interface RemoteTransferResult {
     skipped: number;
     /** The paths those files would have written; used for the overwrite prompt. */
     skippedPaths: string[];
+    /**
+     * Symlinks copied as their target's CONTENT, each as `link -> target`.
+     *
+     * A cross-host transfer dereferences file symlinks (never descending into a
+     * linked directory), so a link pointing outside the selected tree moves that
+     * outside file's bytes to the destination. This list is the audit trail:
+     * what arrived may not be what the link's own path suggests. Only links
+     * actually COPIED are listed. Optional because an older Host does not send
+     * it (the server's `TransferResult` always carries it).
+     */
+    dereferencedLinks?: string[];
 }
 /**
  * One progress frame of a running cross-host transfer.

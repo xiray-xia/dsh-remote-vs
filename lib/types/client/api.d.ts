@@ -62,6 +62,18 @@ export interface RequestOptions {
      * request that already started is aborted at the fetch.
      */
     signal?: AbortSignal;
+    /**
+     * Client-side deadline for THIS request, in milliseconds (audit S-10).
+   *
+     * Bounds the fetch itself, combined with `signal` (either one cancels).
+     * Call sites whose SERVER budget is known and long (git commands, file
+     * reads, archive runs, a helper push) pass their budget + margin here via
+     * `clientDeadlineFor`, so the default foreground tier below never SHORTENS
+     * them. Absent means: foreground requests get the path-tier default, while
+     * background requests (the long git walks) keep waiting on the caller's
+     * signal alone — their bound is the caller's own settle deadline.
+     */
+    timeoutMs?: number;
 }
 /** Query for one remote terminal socket. */
 export interface TerminalSocketQuery {
@@ -287,6 +299,11 @@ export declare const api: {
      * `git fetch/pull/push/sync` only — those can hold a channel for 20 minutes and
      * must not spend the slots every other command waits on. Omitted means the
      * shared exec budget, i.e. what all existing callers get.
+     *
+     * The same `timeoutMs` also bounds the CLIENT wait at that budget + margin
+     * (audit S-10), unless `opts.timeoutMs` already says otherwise — a caller
+     * that asked the Host for a long budget (a 300 s git walk, a 20-minute
+     * network verb) must not be cut short by the default foreground tier.
      */
     exec: (alias: string, command: string, timeoutMs?: number, opts?: RequestOptions, lane?: ExecLane) => Promise<RemoteExecResult>;
     /**

@@ -17,6 +17,24 @@
  *    surface on screen has nothing of ours to save (a diff tab is `DiffView`'s own
  *    contract, a themed dialog owns its input, a terminal owns its keys).
  *
+ * Contract boundary (audit SHOULD-1): these window listeners deliberately
+ * register NOTHING with the host shortcut registry, and that is a settled
+ * decision, not an oversight. The host's editable-command API
+ * (`ctx.shortcuts.register()` in `@deepseek-ai/dsh-client-shortcuts`) rejects
+ * browser-reserved combinations on the Web runtime — its Web binding whitelist
+ * admits no primary-only `KeyS`/`KeyP` and no `Alt+O` — so registering Ctrl+S /
+ * Ctrl+P there either throws at registration time or forces different keys on
+ * Web than the ones this UI advertises; neither is behaviour-equivalent. The
+ * fixed-command face (`registerFixed` + `observeFixedInput`) keeps the keys but
+ * has no resolver, no modal identity for the non-modal-menu exception below,
+ * and no answer to several mounted panes, so the arbitration here would still
+ * be hand-written — only the transport would change, at the price of a hard
+ * dependency on a service this plugin's manifest does not declare. Until the
+ * host admits these bindings, the contract stays: bubble phase,
+ * `defaultPrevented` yield, modal-layer gate, foreign-target yield, the
+ * terminal keeps its keys, one listener, newest surface wins. The known,
+ * accepted gap is discoverability/rebinding in the host's shortcut settings.
+ *
  * Dependency-free on purpose (no React, no CodeMirror): the gate drives it with
  * real `KeyboardEvent`s in jsdom, so the rule is testable without mounting the
  * whole editor.
@@ -29,6 +47,8 @@ export interface SaveShortcutEvent {
     altKey: boolean;
     shiftKey: boolean;
     isComposing?: boolean | undefined;
+    /** Legacy IME marker (229 while composing; covers engines/timings that lose `isComposing`). */
+    keyCode?: number | undefined;
     defaultPrevented: boolean;
     target: EventTarget | null;
 }

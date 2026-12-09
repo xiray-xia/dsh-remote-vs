@@ -132,6 +132,22 @@ export const DYNAMIC_KEYS = [
   'changes.applyOwnership',
   'changes.applyCorrupt',
   'changes.applyOther',
+  // Workbench graph categories, reached through `catLabelOf` in
+  // `wb/graph.tsx` as `cat.${key}` over the CATS table, and the delegation
+  // modes, reached through the `fleet.pulse.mode.${mode}` template in
+  // `wb/events.tsx` — neither appears as a literal call. One entry per
+  // category key / mode value.
+  'cat.system',
+  'cat.tools',
+  'cat.user',
+  'cat.inject',
+  'cat.skill',
+  'cat.assistant',
+  'cat.tool',
+  'fleet.pulse.mode.continuable',
+  'fleet.pulse.mode.external',
+  'fleet.pulse.mode.one-shot',
+  'fleet.pulse.mode.unknown',
 ] as const
 
 const zh: Record<string, string> = {
@@ -1192,6 +1208,13 @@ const zh: Record<string, string> = {
   'fleet.comms.noMatch': '没有匹配的事件',
   'fleet.comms.search': '搜索事件…',
   'fleet.comms.unknown': '未知 Agent',
+  'cat.system': '系统提示词',
+  'cat.tools': '工具定义',
+  'cat.user': '用户消息',
+  'cat.inject': '注入内容',
+  'cat.skill': '技能注入',
+  'cat.assistant': '助手消息',
+  'cat.tool': '工具结果',
   'fleet.config': '配置',
   'fleet.kind.mailbox': '邮箱',
   'fleet.kind.relay': '私信',
@@ -1209,6 +1232,7 @@ const zh: Record<string, string> = {
   'fleet.pulse.events': '事件检查',
   'fleet.pulse.mode.continuable': '可持续',
   'fleet.pulse.mode.external': '外部执行',
+  'fleet.pulse.mode.one-shot': '一次性',
   'fleet.pulse.mode.unknown': '未知模式',
   'fleet.pulse.selectEvent': '选择时间线节点或事件，查看完整记录。',
   'fleet.pulse.selectedPrefix': '正在筛选',
@@ -2326,6 +2350,13 @@ const en: Record<string, string> = {
   'fleet.comms.noMatch': 'No matching events',
   'fleet.comms.search': 'Search events…',
   'fleet.comms.unknown': 'Unknown agent',
+  'cat.system': 'System prompt',
+  'cat.tools': 'Tool definitions',
+  'cat.user': 'User messages',
+  'cat.inject': 'Injected content',
+  'cat.skill': 'Skill injection',
+  'cat.assistant': 'Assistant messages',
+  'cat.tool': 'Tool results',
   'fleet.config': 'Configuration',
   'fleet.kind.mailbox': 'mailbox',
   'fleet.kind.relay': 'relay',
@@ -2343,6 +2374,7 @@ const en: Record<string, string> = {
   'fleet.pulse.events': 'Event Inspection',
   'fleet.pulse.mode.continuable': 'Continuable',
   'fleet.pulse.mode.external': 'External execution',
+  'fleet.pulse.mode.one-shot': 'One-shot',
   'fleet.pulse.mode.unknown': 'Unknown mode',
   'fleet.pulse.selectEvent': 'Select a timeline node or stream event to inspect its full record.',
   'fleet.pulse.selectedPrefix': 'Filtered to',

@@ -536,6 +536,10 @@ function subscribe(listener: () => void): () => void {
  * dialog made every later dirty switch silently do nothing until a reload. The
  * newest question is the one the user can actually answer; the older one is
  * answered "cancelled" here.
+ *
+ * Callers must therefore SERIALIZE: await one dialog before opening the next.
+ * A second dialog does not queue — it resolves the first as cancelled
+ * without asking, which an inattentive awaiter reads as a user "no".
  */
 function dismissPendingModal(): void {
   const pending = modalRequest
@@ -735,7 +739,7 @@ function ModalCard(props: { request: ModalRequest }): ReactNode {
         if (e.shiftKey && (active === first || active === null || !boxRef.current?.contains(active))) {
           e.preventDefault()
           last.focus()
-        } else if (!e.shiftKey && active === last) {
+        } else if (!e.shiftKey && (active === last || active === null || !boxRef.current?.contains(active))) {
           e.preventDefault()
           first.focus()
         }

@@ -361,6 +361,9 @@ export function ChangesDock(props: ChangesDockProps): React.ReactNode {
       // this tick.
       const skip = visibleRef.current ? (collapsed ? FOLDED_POLL_SKIP : 1) : INVISIBLE_POLL_SKIP
       if (skip > 1 && ticks % skip !== 0) return
+      // 已有 list 请求在飞时跳过这一拍（与 focus 路径的 60s 在飞守卫同一套）：
+      // 慢宿主上无条件的 tick 会让请求逐拍叠加，在宿主侧排成无界队列。
+      if (loadStillInFlight(Date.now(), loadInFlightAt.current)) return
       void load()
     }, POLL_MS)
     /**

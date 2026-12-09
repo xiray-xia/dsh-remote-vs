@@ -231,6 +231,7 @@ export function TerminalSnippets(props: TerminalSnippetsProps): ReactNode {
         ref={panelRef}
         className="rvs-portal rvs-snips-panel"
         role="dialog"
+        aria-modal="true"
         aria-label={t('term.snippets')}
         onKeyDown={onPanelKeyDown}
         style={{ left: `${anchor.left}px`, top: `${anchor.top}px`, width: `${anchor.width}px` }}

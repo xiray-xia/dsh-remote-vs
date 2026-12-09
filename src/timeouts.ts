@@ -29,8 +29,15 @@ import type { RemoteTimeouts } from './protocol.ts'
  * pool or an SFTP fact: both halves need the same type to keep the distinction
  * (the Host decides not to paint the link red, and the client must not downgrade
  * the editor to read-only for it).
+ *
+ * `code` mirrors the wire spelling (`code: 'deadline'`, audit S-12) so a
+ * handler can branch on the field instead of `instanceof` when the error
+ * arrives as a plain object — it is the same finite enum the routes serialize
+ * (`'deadline' | 'conflict' | 'not-found' | 'unavailable' | …`).
  */
-export class DeadlineError extends Error {}
+export class DeadlineError extends Error {
+  readonly code: 'deadline' = 'deadline'
+}
 
 /** Smallest accepted timeout: below this, local work would start failing. */
 export const MIN_TIMEOUT_MS = 1_000

@@ -17,6 +17,7 @@ import { Client, type ClientChannel, type SFTPWrapper } from 'ssh2'
 import type { RemoteStore, ResolvedProxy } from './store.ts'
 import { openProxySocket, ProxyError, type ProxyConfig, type ProxyFailure } from './proxy.ts'
 import { clampTimeout, DeadlineError } from './timeouts.ts'
+import { CONNECTION_ERROR_RE } from './protocol.ts'
 import type {
   EgressInfo,
   RemoteConnectionStatus,
@@ -466,17 +467,13 @@ interface BrowseChannel {
 type SftpLane = 'sftp' | 'shared'
 
 /**
- * Connection-level failures the status indicator must show.
+ * Whether `error` is a transport-level failure worth showing as a link problem.
  *
- * Deliberately about the TRANSPORT, not about the remote's answer: a missing
- * file, a rejected password prompt or a non-zero git exit are all business
- * outcomes and must not paint the host as disconnected. `timed out` is in here
- * because a handshake/channel deadline means the link (or the server behind it)
- * is not answering, which is exactly what the indicator is for.
+ * The texts live in ONE place (`CONNECTION_ERROR_RE` in protocol.ts, audit
+ * S-12): the browser applies the same classification locally, and the two
+ * halves disagreeing about one message is how a healthy host gets painted
+ * red — or a dead link gets missed.
  */
-const CONNECTION_ERROR_RE = /not connected|no response from server|connection lost|connection closed|connection refused|socket hang up|channel open fail(?:ed|ure)|stalled|host .* was disconnected|timed out|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EHOSTDOWN|EPIPE/i
-
-/** Whether `error` is a transport-level failure worth showing as a link problem. */
 export function isConnectionFailure(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '')
   return message !== '' && CONNECTION_ERROR_RE.test(message)

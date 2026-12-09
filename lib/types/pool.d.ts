@@ -8,7 +8,14 @@ import type { RemoteConnectionStatus, RemoteExecResult, RemoteHostPoolStats } fr
  * here because existing callers and the browse gate import it from the pool.
  */
 export { DeadlineError };
-/** Whether `error` is a transport-level failure worth showing as a link problem. */
+/**
+ * Whether `error` is a transport-level failure worth showing as a link problem.
+ *
+ * The texts live in ONE place (`CONNECTION_ERROR_RE` in protocol.ts, audit
+ * S-12): the browser applies the same classification locally, and the two
+ * halves disagreeing about one message is how a healthy host gets painted
+ * red — or a dead link gets missed.
+ */
 export declare function isConnectionFailure(error: unknown): boolean;
 export interface ExecOptions {
     timeoutMs?: number;

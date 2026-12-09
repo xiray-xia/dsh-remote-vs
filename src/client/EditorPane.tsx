@@ -1123,8 +1123,9 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
       const altO = event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
       if (!ctrlShiftO && !altO) return
       if (event.key.toLowerCase() !== 'o') return
-      // 按住不放不该让浮层闪；输入法组字期间这也不是一个命令。
-      if (event.repeat || event.isComposing === true) return
+      // 按住不放不该让浮层闪；输入法组字期间这也不是一个命令（229 覆盖 compositionend
+      // 之后、isComposing 已为 false 的迟到 keydown）。
+      if (event.repeat || event.isComposing === true || event.keyCode === 229) return
       // 自己开着：再按一次关闭（与 Ctrl+P 的「再按一次退出」同一习惯）。
       if (outlineOpenRef.current) {
         event.preventDefault()
@@ -1296,8 +1297,9 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
                 void closeWithGuard(tab)
               }}
               onKeyDown={(event) => {
-                // An IME composition owns Enter/Space (the candidate list).
-                if (event.nativeEvent.isComposing) return
+                // An IME composition owns Enter/Space (the candidate list); 229
+                // covers the late keydown after compositionend.
+                if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
                 if (event.key === 'Enter' || event.key === ' ') {
                   event.preventDefault()
                   store.activateTab(tab.id)

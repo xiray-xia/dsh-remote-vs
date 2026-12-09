@@ -244,7 +244,9 @@ function LocalLeg(props: {
           }}
           disabled={blocked}
           spellCheck={false}
-          style={{ flex: 1, background: 'rgba(127,127,127,.12)', color: 'inherit', border: '1px solid rgba(127,127,127,.35)', borderRadius: 6, padding: '4px 8px', fontSize: 13, fontFamily: 'inherit', outline: 'none' }}
+          onFocus={(e) => { e.currentTarget.style.borderColor = 'rgba(77,107,254,.85)' }}
+          onBlur={(e) => { e.currentTarget.style.borderColor = 'rgba(127,127,127,.35)' }}
+          style={{ flex: 1, background: 'rgba(127,127,127,.12)', color: 'inherit', border: '1px solid rgba(127,127,127,.35)', borderRadius: 6, padding: '4px 8px', fontSize: 13, fontFamily: 'inherit' }}
         />
         <Btn onClick={go} disabled={blocked || draft.trim() === ''}>{t('dirPicker.go')}</Btn>
       </div>
@@ -306,7 +308,9 @@ function LocalLeg(props: {
               placeholder={t('flow.mkdirName')}
               disabled={disabled}
               spellCheck={false}
-              style={{ flex: 1, background: 'rgba(127,127,127,.12)', color: 'inherit', border: '1px solid rgba(127,127,127,.35)', borderRadius: 6, padding: '4px 8px', fontSize: 13, fontFamily: 'inherit', outline: 'none' }}
+              onFocus={(e) => { e.currentTarget.style.borderColor = 'rgba(77,107,254,.85)' }}
+              onBlur={(e) => { e.currentTarget.style.borderColor = 'rgba(127,127,127,.35)' }}
+              style={{ flex: 1, background: 'rgba(127,127,127,.12)', color: 'inherit', border: '1px solid rgba(127,127,127,.35)', borderRadius: 6, padding: '4px 8px', fontSize: 13, fontFamily: 'inherit' }}
             />
             <Btn kind="primary" onClick={mkdir} disabled={disabled || mkdirName.trim() === ''}>{t('flow.create')}</Btn>
             <Btn onClick={() => { setMkdirOpen(false); setMkdirName('') }} disabled={disabled}>{t('hosts.cancel')}</Btn>

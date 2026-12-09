@@ -40,7 +40,7 @@ import {
   type RemoteWriteConflict,
   type RemoteWriteResult,
 } from '../protocol.ts'
-import { DEFAULT_TIMEOUTS, normalizeTimeouts, timeoutSeconds } from '../timeouts.ts'
+import { DEFAULT_TIMEOUTS, clientDeadlineFor, normalizeTimeouts, timeoutSeconds } from '../timeouts.ts'
 import { activeConnectionAlias, currentConnection, isConnectionFailure, noteConnectionFailure } from './connection.ts'
 import { detectLang, makeT } from './i18n.ts'
 import { dispatchHostNotices } from './notices.ts'
@@ -166,21 +166,159 @@ export interface RequestOptions {
    * request that already started is aborted at the fetch.
    */
   signal?: AbortSignal
+  /**
+   * Client-side deadline for THIS request, in milliseconds (audit S-10).
+ *
+   * Bounds the fetch itself, combined with `signal` (either one cancels).
+   * Call sites whose SERVER budget is known and long (git commands, file
+   * reads, archive runs, a helper push) pass their budget + margin here via
+   * `clientDeadlineFor`, so the default foreground tier below never SHORTENS
+   * them. Absent means: foreground requests get the path-tier default, while
+   * background requests (the long git walks) keep waiting on the caller's
+   * signal alone — their bound is the caller's own settle deadline.
+   */
+  timeoutMs?: number
+}
+
+/**
+ * Default client-side wait for one FOREGROUND request with no explicit budget
+ * (audit S-10).
+ *
+ * Before this, a foreground fetch carried only the caller's signal, so one
+ * wedged request could sit in `request-gate`'s foreground count for the whole
+ * SERVER budget (minutes) and starve every background git walk behind it —
+ * background work only pumps while `foregroundCount === 0`. The tiers follow
+ * the server budgets on each route, each with the client margin where the
+ * server budget is a fixed number, so the server's own (better-classified)
+ * error still normally wins and the client deadline is the backstop:
+ *
+ * - exec without a caller budget: the pool's exec default is 60 s → 75 s here;
+ * - files: SFTP operations are server-budgeted at 60 s, but a write is only
+ *   idle-bounded server-side and a large save on a thin link can legitimately
+ *   run past a minute — 120 s backstop (the editor READ path passes its own
+ *   longer `clientDeadlineFor(readMs)` explicitly and is unaffected);
+ * - changes: `list` is a ledger-local read, `diff` is one remote git round
+ *   trip — 120 s;
+ * - everything else (status/hosts polls, local reads, bounded probes whose
+ *   server budgets are 8–50 s): 60 s.
+ *
+ * Long user-initiated operations that are not on these paths (archive
+ * compress/extract at a 600 s server budget, a helper push) pass an explicit
+ * `timeoutMs` at their call sites below instead of inheriting a tier.
+ */
+function foregroundDeadlineMs(path: string): number {
+  const route = path.split('?')[0]
+  if (route === REMOTE_API.exec) return clientDeadlineFor(60_000)
+  if (route === REMOTE_API.files) return 120_000
+  if (route === REMOTE_API.changes) return 120_000
+  return 60_000
+}
+
+/**
+ * Client wait for an archive compress/extract: the Host wraps `tar` in a
+ * 600 s remote-side deadline (`ARCHIVE_TIMEOUT_SECONDS` in routes.ts) and
+ * gives the exec the same budget, so the client waits that plus the usual
+ * 15 s margin rather than cutting a legitimate large-tree archive at a tier.
+ */
+const ARCHIVE_CLIENT_DEADLINE_MS = 615_000
+
+/**
+ * Client wait for one helper push (`deployPush`): the pipeline's own step
+ * budgets (probe 30 s, manifest 15 s, helper install 180 s, rename/cleanup
+ * 15 s each — see deploy.ts) sum to ~255 s in the worst case, so a 60–120 s
+ * tier would abort pushes the Host is still legitimately working on.
+ */
+const DEPLOY_PUSH_CLIENT_DEADLINE_MS = 300_000
+
+/**
+ * Combine a caller signal with a self-imposed deadline.
+ *
+ * Uses `AbortSignal.timeout` + `AbortSignal.any` where the runtime has them
+ * (all current browsers / Node ≥ 20.3 have both); otherwise composes manually
+ * with an `AbortController`, forwarding the caller's own abort REASON so a
+ * caller cancellation still surfaces as its original `AbortError`.
+ *
+ * `timedOut()` is how `call()` tells OUR deadline apart from a caller abort:
+ * a caller cancel must propagate untouched (workspace switches rely on the
+ * bare `AbortError`), while our own expiry becomes a readable deadline error.
+ *
+ * @param caller - the caller's signal, if any.
+ * @param ms - the deadline in milliseconds.
+ */
+function withDeadlineSignal(
+  caller: AbortSignal | undefined,
+  ms: number,
+): { signal: AbortSignal; timedOut: () => boolean; cleanup: () => void } {
+  const timeoutOf = (AbortSignal as unknown as { timeout?: (ms: number) => AbortSignal }).timeout
+  const anyOf = (AbortSignal as unknown as { any?: (signals: AbortSignal[]) => AbortSignal }).any
+  if (timeoutOf !== undefined && (caller === undefined || anyOf !== undefined)) {
+    const timeoutSignal = timeoutOf(ms)
+    return {
+      signal: caller === undefined ? timeoutSignal : (anyOf as (signals: AbortSignal[]) => AbortSignal)([caller, timeoutSignal]),
+      // A caller abort that lands in the same tick still wins: only a timeout
+      // the caller did not also cause counts as OUR deadline.
+      timedOut: () => timeoutSignal.aborted && caller?.aborted !== true,
+      cleanup: () => {},
+    }
+  }
+  const controller = new AbortController()
+  let fired = false
+  const timer = setTimeout(() => {
+    fired = true
+    controller.abort()
+  }, ms)
+  const onCallerAbort = (): void => controller.abort(caller?.reason)
+  if (caller !== undefined) {
+    if (caller.aborted) controller.abort(caller.reason)
+    else caller.addEventListener('abort', onCallerAbort, { once: true })
+  }
+  return {
+    signal: controller.signal,
+    timedOut: () => fired,
+    cleanup: () => {
+      clearTimeout(timer)
+      caller?.removeEventListener('abort', onCallerAbort)
+    },
+  }
 }
 
 async function call<T>(path: string, init?: RequestInit, opts?: RequestOptions): Promise<T> {
   // The signal both takes a queued background request out and cancels the fetch
   // itself; an `init.signal` from the caller counts the same way when no
-  // explicit one is given.
-  const signal = opts?.signal ?? init?.signal ?? undefined
+  // explicit one is given. A client-side deadline (explicit `timeoutMs`, else
+  // the foreground tier) is combined with it so no single foreground request
+  // can hold the gate for a whole server budget (see `foregroundDeadlineMs`).
+  const callerSignal = opts?.signal ?? init?.signal ?? undefined
+  const explicitMs = opts?.timeoutMs
+  const deadlineMs = explicitMs !== undefined && Number.isFinite(explicitMs) && explicitMs > 0
+    ? explicitMs
+    : opts?.background === true ? undefined : foregroundDeadlineMs(path)
+  const deadline = deadlineMs === undefined ? undefined : withDeadlineSignal(callerSignal, deadlineMs)
+  const signal = deadline?.signal ?? callerSignal
   const send = (): Promise<Response> => fetch(path, {
     ...init,
     ...(signal === undefined ? {} : { signal }),
     headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
   })
-  const res = opts?.background === true
-    ? await requestGate.runBackground(send, signal)
-    : await requestGate.runForeground(send)
+  let res: Response
+  try {
+    res = opts?.background === true
+      ? await requestGate.runBackground(send, signal)
+      : await requestGate.runForeground(send)
+  } catch (error) {
+    // OUR deadline fired (not a caller cancel): say so readably instead of
+    // leaking a bare `AbortError`/`TimeoutError`, and flag it `deadline` so
+    // classification keeps the chip green — the link was never proven bad,
+    // one request merely outwaited its client budget.
+    if (deadline !== undefined && deadlineMs !== undefined && deadline.timedOut()) {
+      const failure = new RemoteApiError(504, `request timed out after ${timeoutSeconds(deadlineMs)} (${path.split('?')[0]})`)
+      failure.deadline = true
+      throw failure
+    }
+    throw error
+  } finally {
+    deadline?.cleanup()
+  }
   let data: unknown = null
   try {
     data = await res.json()
@@ -540,7 +678,14 @@ export const api = {
       post<{ entries: RemoteFileEntry[] }>(REMOTE_API.files, { op: 'list', alias, path }).then(r => r.entries),
     stat: (alias: string, path: string) =>
       post<{ entry: RemoteFileEntry }>(REMOTE_API.files, { op: 'stat', alias, path }).then(r => r.entry),
-    read: (alias: string, path: string) => post<RemoteRead>(REMOTE_API.files, { op: 'read', alias, path }),
+    // The editor read path's client budget (S-10): the SAME `clientDeadlineFor`
+    // the store/EditorPane wrappers use, passed explicitly so the default
+    // foreground tier can never shorten it below the server's read budget.
+    read: (alias: string, path: string) => post<RemoteRead>(
+      REMOTE_API.files,
+      { op: 'read', alias, path },
+      { timeoutMs: clientDeadlineFor(fileReadTimeoutMs()) },
+    ),
     /**
      * Write one file, optionally guarded by the version it was based on.
      *
@@ -574,7 +719,7 @@ export const api = {
    */
   compress: (alias: string, paths: string[] | string) => {
     const body = typeof paths === 'string' ? { path: paths } : { paths }
-    return post<{ ok: true; archive: string }>(REMOTE_API.archive, { op: 'compress', alias, ...body })
+    return post<{ ok: true; archive: string }>(REMOTE_API.archive, { op: 'compress', alias, ...body }, { timeoutMs: ARCHIVE_CLIENT_DEADLINE_MS })
       .then(afterRemoteWrite)
   },
   /**
@@ -588,6 +733,7 @@ export const api = {
     post<{ ok: true; into: string }>(
       REMOTE_API.archive,
       { op: 'extract', alias, path, ...(into === undefined ? {} : { into }) },
+      { timeoutMs: ARCHIVE_CLIENT_DEADLINE_MS },
     ).then(afterRemoteWrite),
   /**
    * Where `extract` WOULD put this archive, without extracting it.
@@ -696,6 +842,11 @@ export const api = {
    * `git fetch/pull/push/sync` only — those can hold a channel for 20 minutes and
    * must not spend the slots every other command waits on. Omitted means the
    * shared exec budget, i.e. what all existing callers get.
+   *
+   * The same `timeoutMs` also bounds the CLIENT wait at that budget + margin
+   * (audit S-10), unless `opts.timeoutMs` already says otherwise — a caller
+   * that asked the Host for a long budget (a 300 s git walk, a 20-minute
+   * network verb) must not be cut short by the default foreground tier.
    */
   exec: (alias: string, command: string, timeoutMs?: number, opts?: RequestOptions, lane?: ExecLane) =>
     post<RemoteExecResult>(
@@ -708,7 +859,9 @@ export const api = {
         // knows no `lane` field keeps its pre-existing behaviour either way.
         ...(lane === undefined || lane === 'exec' ? {} : { lane }),
       },
-      opts,
+      opts?.timeoutMs !== undefined || timeoutMs === undefined
+        ? opts
+        : { ...opts, timeoutMs: clientDeadlineFor(timeoutMs) },
     )
       .then((result) => {
         // A worktree-changing git verb (discard / checkout / stash apply …) runs
@@ -902,7 +1055,7 @@ export const api = {
     ),
   deployProbe: (alias: string) =>
     call<RemoteProbe>(`${REMOTE_API.deploy}?alias=${encodeURIComponent(alias)}&view=probe`),
-  deployPush: (alias: string) => post<PushReportView>(REMOTE_API.deploy, { alias }),
+  deployPush: (alias: string) => post<PushReportView>(REMOTE_API.deploy, { alias }, { timeoutMs: DEPLOY_PUSH_CLIENT_DEADLINE_MS }),
   // -- importers
   importSshConfig: () => post<ImportReport>(REMOTE_API.importSshConfig, {}),
   importDshSsh: () => post<ImportReport>(REMOTE_API.importDshSsh, {}),
@@ -988,27 +1141,27 @@ export const api = {
   git: {
     async status(alias: string, path: string): Promise<GitStatus> {
       const timeoutMs = gitTimeoutMs()
-      const r = await post<RemoteExecResult>(REMOTE_API.exec, { alias, command: statusCommand(path), timeoutMs })
+      const r = await post<RemoteExecResult>(REMOTE_API.exec, { alias, command: statusCommand(path), timeoutMs }, { timeoutMs: clientDeadlineFor(timeoutMs) })
       throwIfGitFailed(r, timeoutMs)
       return parseStatus(r.stdout)
     },
     async log(alias: string, path: string, max: number, branch?: string, skip?: number): Promise<GitCommit[]> {
       const timeoutMs = gitTimeoutMs()
-      const r = await post<RemoteExecResult>(REMOTE_API.exec, { alias, command: logCommand(path, max, branch, skip), timeoutMs })
+      const r = await post<RemoteExecResult>(REMOTE_API.exec, { alias, command: logCommand(path, max, branch, skip), timeoutMs }, { timeoutMs: clientDeadlineFor(timeoutMs) })
       throwIfGitFailed(r, timeoutMs)
       return parseLog(r.stdout)
     },
     async branches(alias: string, path: string, current: string): Promise<GitBranch[]> {
       const timeoutMs = gitTimeoutMs()
-      const r = await post<RemoteExecResult>(REMOTE_API.exec, { alias, command: branchesCommand(path), timeoutMs })
+      const r = await post<RemoteExecResult>(REMOTE_API.exec, { alias, command: branchesCommand(path), timeoutMs }, { timeoutMs: clientDeadlineFor(timeoutMs) })
       throwIfGitFailed(r, timeoutMs)
       return parseBranches(r.stdout, current)
     },
     async show(alias: string, path: string, ref: string): Promise<GitShow> {
       const timeoutMs = gitTimeoutMs()
       const [message, stat] = await Promise.all([
-        post<RemoteExecResult>(REMOTE_API.exec, { alias, command: messageCommand(path, ref), timeoutMs }),
-        post<RemoteExecResult>(REMOTE_API.exec, { alias, command: statCommand(path, ref), timeoutMs }),
+        post<RemoteExecResult>(REMOTE_API.exec, { alias, command: messageCommand(path, ref), timeoutMs }, { timeoutMs: clientDeadlineFor(timeoutMs) }),
+        post<RemoteExecResult>(REMOTE_API.exec, { alias, command: statCommand(path, ref), timeoutMs }, { timeoutMs: clientDeadlineFor(timeoutMs) }),
       ])
       throwIfGitFailed(message, timeoutMs)
       throwIfGitFailed(stat, timeoutMs)

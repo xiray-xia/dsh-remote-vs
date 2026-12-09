@@ -1,10 +1,3 @@
-/**
- * Formatting helpers of the fleet view (numbers, clocks, durations, avatars).
- *
- * Ported from this author's MIT formation view so the panels keep the exact
- * same figures: `1.0B` tokens, `11h47m` durations, `HH:MM:SS` clocks, and the
- * two-line CJK avatar labels.
- */
 import type { CommsRole, FleetDelegationRow, SettledVariant } from './types.ts';
 /** Compact number (`1.0B`, `20.2M`, `1.2k`, `847`); `—` for nothing. */
 export declare function fmt(n: number | null | undefined): string;
@@ -14,7 +7,7 @@ export declare function fmtBytes(n: number | null | undefined): string;
 export declare function cacheHitPercent(reads: number, billed: number): string | null;
 /** `HH:MM:SS` clock of an epoch-ms timestamp. */
 export declare function fmtTime(t: number): string;
-/** `YYYY/MM/DD HH:MM:SS` clock of an epoch-ms timestamp. */
+/** Locale-shaped date-time clock of an epoch-ms timestamp. */
 export declare function fmtDateTime(t: number): string;
 /** One-decimal share string (`12.3%`). */
 export declare function fmtShare(part: number, total: number): string;

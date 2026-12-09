@@ -1,4 +1,4 @@
-import type { EgressInfo, RemoteConnectionStatus } from '../protocol.ts';
+import { type EgressInfo, type RemoteConnectionStatus } from '../protocol.ts';
 export type ConnectionState = 'ok' | 'error' | 'idle';
 /** Automatic-retry cadence for an errored link (one dial per tick). */
 export declare const AUTO_RETRY_MS = 30000;
@@ -76,6 +76,10 @@ export interface ConnectionView {
 }
 /**
  * Whether `error` (or its message) is a transport-level failure.
+ *
+ * The transport texts are the ONE shared pattern from protocol.ts (audit
+ * S-12) — the same classification the Host's pool applies — so the two halves
+ * cannot drift into disagreeing about one message.
  *
  * The flags are honoured first: a repeat failure's message is REWRITTEN to a
  * localized sentence before it is thrown (see `api.call`), and downstream guards

@@ -7,6 +7,14 @@ import type { CSSProperties, ReactNode } from 'react'
 
 export const hairline: CSSProperties = { borderTop: '1px solid rgba(127,127,127,.25)' }
 
+/**
+ * No `outline: 'none'` on the text controls below: an inline style cannot
+ * express `:focus-visible`, so suppressing the outline made keyboard focus
+ * invisible on every consumer (audit SHOULD-5). The UA focus ring shows
+ * instead; layout is unaffected because outlines do not participate in it.
+ * The hand-inlined dialog inputs (DirectoryFlow / picker / transfer) have no
+ * shared object to fix, so they brighten their border on focus instead.
+ */
 export const inputStyle: CSSProperties = {
   background: 'rgba(127,127,127,.12)',
   color: 'inherit',
@@ -15,7 +23,6 @@ export const inputStyle: CSSProperties = {
   padding: '4px 8px',
   fontSize: 13,
   fontFamily: 'inherit',
-  outline: 'none',
   width: '100%',
   boxSizing: 'border-box',
 }
@@ -28,6 +35,7 @@ export const inputStyle: CSSProperties = {
  * scheme, which DSH never switches, so the dark theme kept a white list.
  * `color-scheme` is deliberately NOT set here: an inline `light dark` would
  * override the class's per-theme value.
+ * No `outline: 'none'` either — see `inputStyle` above.
  */
 export const selectStyle: CSSProperties = {
   background: 'rgba(127,127,127,.12)',
@@ -37,7 +45,6 @@ export const selectStyle: CSSProperties = {
   padding: '3px 8px',
   fontSize: 12,
   fontFamily: 'inherit',
-  outline: 'none',
 }
 
 /** Option rows of the open popup: opaque, theme-following, measured ≥7:1. */

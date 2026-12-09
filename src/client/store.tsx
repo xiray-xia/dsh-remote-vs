@@ -1629,7 +1629,7 @@ function confirmDiscardOnWorkspaceSwitch(dirty: readonly EditorTab[]): Promise<b
     timer.unref?.()
     void confirmDialog({
       title: t('editor.switchDirty'),
-      text: dirty.map(tab => tab.rel).join('、'),
+      text: dirty.map(tab => tab.rel).join(lang === 'en' ? ', ' : '、'),
       danger: true,
       okText: t('editor.discardSwitch'),
     }).then(answer => finish(answer), () => finish(false))

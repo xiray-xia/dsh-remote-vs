@@ -152,8 +152,9 @@ export function Breadcrumb(props: BreadcrumbProps): ReactNode {
       setMenu(undefined)
     }
     const onKeyDown = (event: KeyboardEvent): void => {
-      // During IME composition Esc cancels the candidate, not the menu.
-      if (event.isComposing) return
+      // During IME composition Esc cancels the candidate, not the menu (229
+      // covers the late keydown after compositionend).
+      if (event.isComposing || event.keyCode === 229) return
       if (event.key === 'Escape') {
         restoreFocus.current = true
         setMenu(undefined)

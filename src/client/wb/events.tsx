@@ -849,7 +849,7 @@ function SearchBox(props: { value: string; placeholder: string; clearLabel: stri
         aria-label={props.placeholder}
         onChange={(ev) => { props.onChange(ev.target.value) }}
         onKeyDown={(ev) => {
-          if (ev.key !== 'Escape' || ev.nativeEvent.isComposing || props.value === '') return
+          if (ev.key !== 'Escape' || ev.nativeEvent.isComposing || ev.nativeEvent.keyCode === 229 || props.value === '') return
           ev.preventDefault()
           ev.stopPropagation()
           props.onChange('')

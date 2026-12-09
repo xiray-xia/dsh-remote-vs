@@ -477,7 +477,10 @@ function HostProxySection(props: {
 function DeployBadge(props: { deploy: RemoteDeployState | undefined; t: TFn }): ReactNode {
   const d = props.deploy
   if (d === undefined || d.status === 'not-deployed') return <span style={{ opacity: 0.6 }}>{props.t('deploy.notDeployed')}</span>
-  const color = d.status === 'failed' ? '#e06060' : d.status === 'ok' ? '#7ee2a8' : '#e8b84b'
+  // Theme tokens, not raw hex: the light scheme needs darker steps of the
+  // same hues to stay readable (audit NIT-9). Fallbacks keep the original
+  // colours where no `.rvs-root` token scope surrounds this badge.
+  const color = d.status === 'failed' ? 'var(--rvs-danger, #e06060)' : d.status === 'ok' ? 'var(--rvs-ok, #7ee2a8)' : 'var(--rvs-git-m, #e8b84b)'
   const label = d.status === 'ok'
     ? props.t('deploy.ok')
     : d.status === 'skipped-same'
