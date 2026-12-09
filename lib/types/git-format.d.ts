@@ -14,8 +14,16 @@ export declare function assertRemoteDir(path: string): string;
 export declare function assertRef(ref: string): string;
 /** Branch + porcelain status in one call. */
 export declare function statusCommand(workdir: string): string;
-/** Structured log for the graph renderer. */
-export declare function logCommand(workdir: string, max: number, branch?: string): string;
+/**
+ * Structured log for the graph renderer.
+ *
+ * `skip` is the raw offset of the page being read (`--skip=`): the history
+ * panel reads the newest page first, then pages in older commits as the user
+ * scrolls to the end, instead of stopping at the first page forever. A
+ * non-positive or non-finite offset emits no `--skip` at all, so the plain
+ * first-page command stays byte-identical to what it was before paging.
+ */
+export declare function logCommand(workdir: string, max: number, branch?: string, skip?: number): string;
 /** Local branch list. */
 export declare function branchesCommand(workdir: string): string;
 /** Full message of one commit. */
@@ -43,6 +51,28 @@ export declare function unquoteGitPath(path: string): string;
 export declare function parseStatus(stdout: string): GitStatus;
 /** Parse the \x1f/\x1e log format into commits. */
 export declare function parseLog(stdout: string): GitCommit[];
+/**
+ * Append one older log page to the commits already on screen, dropping any
+ * hash that is already there.
+ *
+ * Pages are read by raw offset (`--skip=`), so a commit landing between two
+ * page reads shifts the window and the boundary commit arrives twice; the
+ * dedupe keeps the row order (and the React key) stable. The caller tracks
+ * the raw offset separately — this list's length is NOT that offset once a
+ * duplicate was dropped.
+ */
+export declare function appendLogPage(existing: readonly GitCommit[], page: readonly GitCommit[]): GitCommit[];
+/**
+ * Merge a refreshed first page into a list that was already paged deeper.
+ *
+ * When the fresh page is hash-for-hash the prefix of the list on screen, HEAD
+ * has not moved since those rows were read, so the older tail is still the
+ * continuation of the same log and stays (a plain replace would throw away
+ * every page the user scrolled in). Any head movement breaks the prefix and
+ * the fresh page wins outright — splicing a moved head onto an old tail
+ * could interleave branch commits in the wrong topo order.
+ */
+export declare function mergeLogRefresh(fresh: readonly GitCommit[], existing: readonly GitCommit[]): GitCommit[];
 /** Parse for-each-ref branch lines. */
 export declare function parseBranches(stdout: string, current: string): GitBranch[];
 /** Split a raw `%B` message into its subject line and the body below it. */

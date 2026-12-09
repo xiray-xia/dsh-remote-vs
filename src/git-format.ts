@@ -76,11 +76,21 @@ export function statusCommand(workdir: string): string {
   return capped(`${gitBase(workdir)} status --porcelain=v1 -b --untracked-files=normal`)
 }
 
-/** Structured log for the graph renderer. */
-export function logCommand(workdir: string, max: number, branch?: string): string {
+/**
+ * Structured log for the graph renderer.
+ *
+ * `skip` is the raw offset of the page being read (`--skip=`): the history
+ * panel reads the newest page first, then pages in older commits as the user
+ * scrolls to the end, instead of stopping at the first page forever. A
+ * non-positive or non-finite offset emits no `--skip` at all, so the plain
+ * first-page command stays byte-identical to what it was before paging.
+ */
+export function logCommand(workdir: string, max: number, branch?: string, skip?: number): string {
   const count = Math.min(Math.max(Math.floor(max), 20), 500)
+  const offset = skip !== undefined && Number.isFinite(skip) ? Math.max(0, Math.floor(skip)) : 0
   const ref = branch !== undefined && branch !== '' ? ` ${assertRef(branch)}` : ''
-  return `${gitBase(workdir)} log --topo-order --pretty=format:'%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%s%x1e' -n ${count}${ref} --`
+  const skipArg = offset > 0 ? ` --skip=${offset}` : ''
+  return `${gitBase(workdir)} log --topo-order --pretty=format:'%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%s%x1e'${skipArg} -n ${count}${ref} --`
 }
 
 /** Local branch list. */
@@ -294,6 +304,44 @@ export function parseLog(stdout: string): GitCommit[] {
     })
   }
   return commits
+}
+
+/**
+ * Append one older log page to the commits already on screen, dropping any
+ * hash that is already there.
+ *
+ * Pages are read by raw offset (`--skip=`), so a commit landing between two
+ * page reads shifts the window and the boundary commit arrives twice; the
+ * dedupe keeps the row order (and the React key) stable. The caller tracks
+ * the raw offset separately — this list's length is NOT that offset once a
+ * duplicate was dropped.
+ */
+export function appendLogPage(existing: readonly GitCommit[], page: readonly GitCommit[]): GitCommit[] {
+  const seen = new Set(existing.map(commit => commit.hash))
+  const merged = [...existing]
+  for (const commit of page) {
+    if (!seen.has(commit.hash)) {
+      seen.add(commit.hash)
+      merged.push(commit)
+    }
+  }
+  return merged
+}
+
+/**
+ * Merge a refreshed first page into a list that was already paged deeper.
+ *
+ * When the fresh page is hash-for-hash the prefix of the list on screen, HEAD
+ * has not moved since those rows were read, so the older tail is still the
+ * continuation of the same log and stays (a plain replace would throw away
+ * every page the user scrolled in). Any head movement breaks the prefix and
+ * the fresh page wins outright — splicing a moved head onto an old tail
+ * could interleave branch commits in the wrong topo order.
+ */
+export function mergeLogRefresh(fresh: readonly GitCommit[], existing: readonly GitCommit[]): GitCommit[] {
+  if (existing.length <= fresh.length) return [...fresh]
+  if (!fresh.every((commit, index) => existing[index]?.hash === commit.hash)) return [...fresh]
+  return [...fresh, ...existing.slice(fresh.length)]
 }
 
 /** Parse for-each-ref branch lines. */

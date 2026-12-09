@@ -6,10 +6,12 @@
  * Same reasoning as `git-cache.ts`, one level down: the git status snapshot
  * already makes the change list paint instantly when a workspace is selected
  * again, and these caches stop the second wave of blanks. The extras are three
- * more git commands per repository switch; the log is up to 200 commits (`git
- * log` on a deep monorepo is not free). Both are read-only views of state the
+ * more git commands per repository switch; the log starts at 200 commits
+ * (`git log` on a deep monorepo is not free) and only grows as the user
+ * pages older commits in. Both are read-only views of state the
  * host already answered — keeping the last answer costs nothing and is what the
- * panels show while their background re-read runs.
+ * panels show while their background re-read runs. The history snapshot is
+ * the whole paged-in list, so pages the user scrolled in repaint too.
  *
  * MEMORY ONLY, same contract as the git snapshots, and every entry is replaced
  * by a real read; nothing is ever synthesised here.

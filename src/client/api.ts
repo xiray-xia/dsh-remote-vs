@@ -992,9 +992,9 @@ export const api = {
       throwIfGitFailed(r, timeoutMs)
       return parseStatus(r.stdout)
     },
-    async log(alias: string, path: string, max: number, branch?: string): Promise<GitCommit[]> {
+    async log(alias: string, path: string, max: number, branch?: string, skip?: number): Promise<GitCommit[]> {
       const timeoutMs = gitTimeoutMs()
-      const r = await post<RemoteExecResult>(REMOTE_API.exec, { alias, command: logCommand(path, max, branch), timeoutMs })
+      const r = await post<RemoteExecResult>(REMOTE_API.exec, { alias, command: logCommand(path, max, branch, skip), timeoutMs })
       throwIfGitFailed(r, timeoutMs)
       return parseLog(r.stdout)
     },

@@ -445,7 +445,7 @@ export declare const api: {
     getPoolStats: () => Promise<RemotePoolStatsResult | undefined>;
     git: {
         status(alias: string, path: string): Promise<GitStatus>;
-        log(alias: string, path: string, max: number, branch?: string): Promise<GitCommit[]>;
+        log(alias: string, path: string, max: number, branch?: string, skip?: number): Promise<GitCommit[]>;
         branches(alias: string, path: string, current: string): Promise<GitBranch[]>;
         show(alias: string, path: string, ref: string): Promise<GitShow>;
     };

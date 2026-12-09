@@ -9,8 +9,9 @@
  * 提交详情), clicking a changed file shows its patch in 差异, and a commit's
  * per-file two-sided diff still opens in the editor through `openCommitFile`.
  *
- * Loading is a SINGLE capped call (`api.git.log(..., GIT_LOG_MAX)`); a deep
- * repository shows the newest GIT_LOG_MAX commits and is filtered client-side.
+ * Loading starts with the newest GIT_LOG_MAX commits; scrolling to the end
+ * pages in older commits (`--skip=`) until the log is exhausted, and the
+ * loaded commits are filtered client-side.
  *
  * Each repository's last answer is kept in memory (`./panel-cache.ts`), so a
  * switch back to a workspace repaints its commit list at once and the log is

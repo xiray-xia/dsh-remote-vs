@@ -9,8 +9,9 @@
  * 提交详情), clicking a changed file shows its patch in 差异, and a commit's
  * per-file two-sided diff still opens in the editor through `openCommitFile`.
  *
- * Loading is a SINGLE capped call (`api.git.log(..., GIT_LOG_MAX)`); a deep
- * repository shows the newest GIT_LOG_MAX commits and is filtered client-side.
+ * Loading starts with the newest GIT_LOG_MAX commits; scrolling to the end
+ * pages in older commits (`--skip=`) until the log is exhausted, and the
+ * loaded commits are filtered client-side.
  *
  * Each repository's last answer is kept in memory (`./panel-cache.ts`), so a
  * switch back to a workspace repaints its commit list at once and the log is
@@ -23,7 +24,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { GitCommit, GitCommitFile } from '../../protocol.ts'
-import { GIT_LOG_MAX } from '../../git-format.ts'
+import { GIT_LOG_MAX, appendLogPage, mergeLogRefresh } from '../../git-format.ts'
 import { api } from '../api.ts'
 import { gitReadSettleMs, shallowEqual, useExplorerSelector, type ExplorerValue } from '../store.tsx'
 import { checkoutCommit, joinRemote, loadCommit, loadCommitFiles, loadCommitMessage, loadCommitPatch } from './actions.ts'
@@ -220,9 +221,10 @@ interface CommitPatchState {
 /**
  * The store fields this panel reads — and only those.
  *
- * Same reasoning as `ScmPanel`'s slice: the commit graph (up to `GIT_LOG_MAX`
- * rows) and the pane below it used to be rebuilt on EVERY store publish, which
- * includes saves, git refreshes and rail switches that this view cannot show.
+ * Same reasoning as `ScmPanel`'s slice: the commit graph (paged in
+ * `GIT_LOG_MAX`-commit pages) and the pane below it used to be rebuilt on
+ * EVERY store publish, which includes saves, git refreshes and rail switches
+ * that this view cannot show.
  * The slice below is what a graph/pane actually depends on: the repository
  * identity the log is read for, the branch pill, and the actions.
  */
@@ -254,6 +256,11 @@ export function HistoryPanel(): ReactNode {
   const [commitsKey, setCommitsKey] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
+  /** An older page is being read (scrolling to the end asked for one). */
+  const [loadingMore, setLoadingMore] = useState(false)
+  /** True once a page came back short (or empty): the oldest commit is on screen. */
+  const [logEnded, setLogEnded] = useState(false)
+  const [moreError, setMoreError] = useState<string | undefined>(undefined)
   const [filter, setFilter] = useState('')
   const [selectedHash, setSelectedHash] = useState<string | undefined>(undefined)
   const [focusPath, setFocusPath] = useState<string | undefined>(undefined)
@@ -283,6 +290,16 @@ export function HistoryPanel(): ReactNode {
    * buttons that act on the currently bound repository.
    */
   const loadSeq = useRef(0)
+  /**
+   * Raw `git log` offset of the NEXT older page. Kept apart from the row
+   * count: a commit landing between page reads overlaps the boundary, the
+   * duplicate is deduped away, and the offset still advances by the raw page
+   * size (see `appendLogPage`). `load()` bumps `moreSeq` to invalidate a
+   * page read it superseded, and clears `moreFlight` with it.
+   */
+  const logOffset = useRef(0)
+  const moreSeq = useRef(0)
+  const moreFlight = useRef(false)
   /** Per-commit caches: message+files (bounded 20) and patch text+cap flag (bounded 4). */
   const detailCache = useRef(new Map<string, { body: string; files: GitCommitFile[] }>())
   const patchCache = useRef(new Map<string, { text: string; truncated: boolean }>())
@@ -304,13 +321,27 @@ export function HistoryPanel(): ReactNode {
   const load = useCallback(async (mode: 'join' | 'fresh' = 'join'): Promise<void> => {
     if (alias === '' || repoRoot === undefined) {
       loadSeq.current += 1
+      moreSeq.current += 1
+      moreFlight.current = false
+      logOffset.current = 0
       setCommitsKey('')
       setCommits(EMPTY_COMMITS)
       setLoading(false)
+      setLoadingMore(false)
+      setLogEnded(false)
+      setMoreError(undefined)
       return
     }
     const key = repoCacheKey(alias, repoRoot)
     const ticket = ++loadSeq.current
+    // A (re)load supersedes any older-page read still in flight: its ticket
+    // no longer matches, so it can neither append nor clear the flags below.
+    moreSeq.current += 1
+    moreFlight.current = false
+    logOffset.current = 0
+    setLoadingMore(false)
+    setLogEnded(false)
+    setMoreError(undefined)
     // The cached log of THIS repository (when it was read before) replaces the
     // rows at once, so a switch back is instant instead of a blank tab; a
     // repository never read gets an empty list, never the previous one's.
@@ -321,10 +352,21 @@ export function HistoryPanel(): ReactNode {
     setError(undefined)
     try {
       const list = await logReads.run(key, () => api.git.log(alias, repoRoot, GIT_LOG_MAX), mode, gitReadSettleMs())
-      writeHistorySnapshot(key, { commits: list, at: Date.now() })
+      // Keep pages the user already scrolled in when HEAD has not moved (the
+      // fresh page is still the prefix of what is on screen — including a
+      // page appended by `loadMore` while this read was in flight, which the
+      // cache snapshot re-read picks up); a moved HEAD replaces outright.
+      const onScreen = readHistorySnapshot(key)?.commits ?? cached?.commits ?? EMPTY_COMMITS
+      const merged = mergeLogRefresh(list, onScreen)
+      writeHistorySnapshot(key, { commits: merged, at: Date.now() })
       if (loadSeq.current !== ticket) return
       setCommitsKey(key)
-      setCommits(list)
+      setCommits(merged)
+      logOffset.current = merged.length
+      // A preserved tail's exhaustion cannot be derived from the rows (the
+      // snapshot does not record it), so it reads as "more may exist": the
+      // next page fetch then comes back empty/short and settles it.
+      setLogEnded(merged.length > list.length ? false : list.length < GIT_LOG_MAX)
     } catch (caught) {
       if (loadSeq.current !== ticket) return
       // A failed re-read keeps what is on screen (it was a real read) and says
@@ -334,6 +376,50 @@ export function HistoryPanel(): ReactNode {
       if (loadSeq.current === ticket) setLoading(false)
     }
   }, [alias, repoRoot])
+
+  /**
+   * Read the next older page and append it. Triggered by scrolling near the
+   * end of the list, by ↓ on the last row, and by the footer button (the
+   * fallback for a list too short to scroll). `logOffset` starts from the
+   * raw offset, so a page that overlaps the boundary by a deduped commit
+   * still advances — and a repository with exactly a multiple of the page
+   * size settles `logEnded` on one empty fetch.
+   */
+  const loadMore = useCallback(async (): Promise<void> => {
+    if (alias === '' || repoRoot === undefined || repoKey === '' || loading || logEnded || rows.length === 0) return
+    if (moreFlight.current) return
+    const ticket = ++moreSeq.current
+    moreFlight.current = true
+    setLoadingMore(true)
+    setMoreError(undefined)
+    const key = repoCacheKey(alias, repoRoot)
+    const skip = logOffset.current
+    try {
+      const page = await logReads.run(
+        `${key}\u0000more:${skip}`,
+        () => api.git.log(alias, repoRoot, GIT_LOG_MAX, undefined, skip),
+        'join',
+        gitReadSettleMs(),
+      )
+      if (moreSeq.current !== ticket) return
+      logOffset.current = skip + page.length
+      if (page.length < GIT_LOG_MAX) setLogEnded(true)
+      if (page.length > 0) {
+        const merged = appendLogPage(rows, page)
+        setCommitsKey(key)
+        setCommits(merged)
+        writeHistorySnapshot(key, { commits: merged, at: Date.now() })
+      }
+    } catch (caught) {
+      if (moreSeq.current !== ticket) return
+      setMoreError(caught instanceof Error ? caught.message : String(caught))
+    } finally {
+      if (moreSeq.current === ticket) {
+        moreFlight.current = false
+        setLoadingMore(false)
+      }
+    }
+  }, [alias, repoRoot, repoKey, loading, logEnded, rows])
 
   useEffect(() => {
     void load()
@@ -525,6 +611,17 @@ export function HistoryPanel(): ReactNode {
     setPaneExpanded(false)
   }
 
+  /**
+   * Scrolling near the end pages in older commits. The threshold pre-reads
+   * roughly a screenful early, so the append lands before the user hits the
+   * bottom; `loadMore` itself decides whether a page is actually asked for.
+   */
+  const onListScroll = (event: React.UIEvent<HTMLDivElement>): void => {
+    const el = event.currentTarget
+    if (el.scrollHeight - el.scrollTop - el.clientHeight > 240) return
+    void loadMore()
+  }
+
   /** Up/Down move the graph selection (the list handles its own keys). */
   const onListKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
@@ -537,6 +634,8 @@ export function HistoryPanel(): ReactNode {
     else next = Math.min(visible.length - 1, Math.max(0, current + direction))
     const commit = visible[next]
     if (commit === undefined) return
+    // ↓ on the last row is the keyboard form of scrolling to the end.
+    if (direction === 1 && current === visible.length - 1) void loadMore()
     selectCommit(commit.hash)
     event.currentTarget.querySelector<HTMLButtonElement>(`[data-hash="${commit.hash}"]`)?.focus()
   }
@@ -691,7 +790,7 @@ export function HistoryPanel(): ReactNode {
       </div>
       {error !== undefined && <div className="rvs-banner error">{error}</div>}
       <div className="rvs-history-body" ref={containerRef}>
-        <div className="rvs-scroll" hidden={paneExpanded} onKeyDown={onListKeyDown}>
+        <div className="rvs-scroll" hidden={paneExpanded} onKeyDown={onListKeyDown} onScroll={onListScroll}>
           {loading && rows.length === 0 && <div className="rvs-empty"><MiniSpinner /> {t('common.loading')}</div>}
           {!loading && rows.length === 0 && error === undefined && <div className="rvs-empty">{t('scm.logEmpty')}</div>}
           {graph.rows.map((row, index) => {
@@ -770,8 +869,20 @@ export function HistoryPanel(): ReactNode {
               </button>
             )
           })}
-          {visible.length >= GIT_LOG_MAX && (
-            <div className="rvs-empty">{t('scm.logCapped').replace('{n}', String(GIT_LOG_MAX))}</div>
+          {loadingMore && (
+            <div className="rvs-empty"><MiniSpinner /> {t('history.loadingOlder')}</div>
+          )}
+          {!loadingMore && !loading && !logEnded && rows.length > 0 && (
+            moreError !== undefined ? (
+              <div className="rvs-empty">
+                {moreError}{' '}
+                <button type="button" className="rvs-chip" onClick={() => { void loadMore() }}>{t('common.retry')}</button>
+              </div>
+            ) : (
+              <div className="rvs-empty">
+                <button type="button" className="rvs-chip" onClick={() => { void loadMore() }}>{t('history.loadOlder')}</button>
+              </div>
+            )
           )}
         </div>
         {selectedCommit !== undefined && (
