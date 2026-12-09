@@ -156,6 +156,20 @@ const MONITOR_CHANNEL_LIMIT = 2
 const PROC_CHANNEL_LIMIT = 8
 
 /**
+ * How many agent channels may OVERFLOW onto the shared connection at once.
+ *
+ * The dedicated budget is 8; a full one lets a new channel borrow a shared exec
+ * slot instead of queueing (see `execChannel`). The borrow is deliberately
+ * CAPPED at two: the shared table holds four exec slots, and the other two must
+ * stay free for the short commands the whole lane split exists to protect (agent
+ * tools, the process panel, port enumeration). Eight dedicated + two borrowed is
+ * the worst case; the third overflow channel waits on the dedicated table rather
+ * than turning the original "background jobs starve short commands" defect into a
+ * 12-channel version of itself.
+ */
+const PROC_OVERFLOW_LIMIT = 2
+
+/**
  * How long one subprocess channel waits for its DEDICATED connection before
  * falling back to the shared one.
  *
@@ -266,7 +280,8 @@ const GROUP_KILL_GRACE_MS = 3_000
  * - `runExec` (every ordinary command) on this budget;
  * - `execChannel` (the subprocess runtime's long-lived channels, and streaming
  *   archive downloads) on `procSlots`/its own connection — this budget only when
- *   that connection is refused and the channel falls back;
+ *   that connection is refused (fallback) or its budget is full and the channel
+ *   borrows one of the two overflow slots;
  * - network verbs ({@link NET_CHANNEL_LIMIT}) and git commands
  *   ({@link GIT_CHANNEL_LIMIT}), on their own budgets on the same connection.
  * PTY terminals, port forwards, SFTP sessions and agent subprocesses ride their
@@ -711,6 +726,15 @@ export class RemotePool {
    */
   private readonly procFallback = new Set<string>()
   /**
+   * How many channels of one alias are CURRENTLY borrowing a shared exec slot
+   * because the dedicated budget was full (capped at {@link PROC_OVERFLOW_LIMIT}).
+   *
+   * A counter, not a set: two overflow channels can be open at once, and the
+   * third must queue on the dedicated table instead of eating the last shared
+   * slots the short commands need.
+   */
+  private readonly procBorrowed = new Map<string, number>()
+  /**
    * Per-alias "the host entry changed" counter, bumped by `drop()`.
    *
    * A monitor dial that is in flight when the host is edited/removed must not
@@ -816,6 +840,7 @@ export class RemotePool {
     this.gitSlots.delete(alias)
     this.monitorSlots.delete(alias)
     this.procSlots.delete(alias)
+    this.procBorrowed.delete(alias)
   }
 
   /** Close every pooled connection. */
@@ -1636,11 +1661,12 @@ export class RemotePool {
    * both through the same `ctx.shell.execute` — so the pool cannot reserve the
    * ninth channel for a foreground command. Instead, when the eight dedicated
    * slots are all held, a new channel borrows ONE shared exec slot WITHOUT
-   * queueing (same accounting as a fallback channel). That is what keeps a
-   * foreground command runnable while eight background jobs are busy; a ninth
-   * background job benefits too, and is bounded by the shared table (4 slots) it
-   * then competes for. Only when BOTH tables are full does the channel wait on the
-   * dedicated table, whose busy message names the long-lived channels.
+   * queueing (same accounting as a fallback channel), up to
+   * {@link PROC_OVERFLOW_LIMIT} channels at once. That is what keeps a foreground
+   * command runnable while eight background jobs are busy; the remaining shared
+   * slots stay free for the short commands the lane split exists for. A channel
+   * past the borrow cap (or with the shared table full too) waits on the dedicated
+   * table, whose busy message names the long-lived channels.
    */
   async execChannel(alias: string, command: string): Promise<ClientChannel> {
     const lane = await this.acquireProc(alias)
@@ -1652,24 +1678,31 @@ export class RemotePool {
     // window would let a successor entry adopt this hold while the channel belongs
     // to the old connection (the release would then park the WRONG entry).
     const hold = (): void => { this.holdIn(connMap, alias) }
+    let overflowBorrowed = false
     if (dedicated) {
       if (this.tryAcquireSlot(alias, this.procSlots)) {
         hold()
       } else {
-        // Overflow: borrow one shared exec slot if it is free RIGHT NOW.
+        // Overflow: borrow one shared exec slot if it is free RIGHT NOW and the
+        // per-alias borrow cap still has room (the other shared slots are short
+        // commands' headroom, not overflow capacity).
         let borrowed = false
-        try {
-          const shared = await this.acquire(alias)
-          if (this.tryAcquireSlot(alias, this.slots)) {
-            conn = shared
-            connMap = this.conns
-            dedicated = false
-            slots = this.slots
-            hold()
-            borrowed = true
+        if ((this.procBorrowed.get(alias) ?? 0) < PROC_OVERFLOW_LIMIT) {
+          try {
+            const shared = await this.acquire(alias)
+            if (this.tryAcquireSlot(alias, this.slots)) {
+              conn = shared
+              connMap = this.conns
+              dedicated = false
+              slots = this.slots
+              hold()
+              this.procBorrowed.set(alias, (this.procBorrowed.get(alias) ?? 0) + 1)
+              overflowBorrowed = true
+              borrowed = true
+            }
+          } catch {
+            // The shared link itself failed to dial: fall through to the queue below.
           }
-        } catch {
-          // The shared link itself failed to dial: fall through to the queue below.
         }
         if (!borrowed) {
           hold()
@@ -1695,6 +1728,11 @@ export class RemotePool {
     const releaseOnce = (): void => {
       if (released) return
       released = true
+      if (overflowBorrowed) {
+        const left = (this.procBorrowed.get(alias) ?? 1) - 1
+        if (left <= 0) this.procBorrowed.delete(alias)
+        else this.procBorrowed.set(alias, left)
+      }
       this.releaseIn(connMap, alias)
       this.releaseSlot(alias, slots)
     }

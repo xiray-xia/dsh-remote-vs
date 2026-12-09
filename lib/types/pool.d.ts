@@ -224,6 +224,15 @@ export declare class RemotePool {
      */
     private readonly procFallback;
     /**
+     * How many channels of one alias are CURRENTLY borrowing a shared exec slot
+     * because the dedicated budget was full (capped at {@link PROC_OVERFLOW_LIMIT}).
+     *
+     * A counter, not a set: two overflow channels can be open at once, and the
+     * third must queue on the dedicated table instead of eating the last shared
+     * slots the short commands need.
+     */
+    private readonly procBorrowed;
+    /**
      * Per-alias "the host entry changed" counter, bumped by `drop()`.
      *
      * A monitor dial that is in flight when the host is edited/removed must not
@@ -468,11 +477,12 @@ export declare class RemotePool {
      * both through the same `ctx.shell.execute` — so the pool cannot reserve the
      * ninth channel for a foreground command. Instead, when the eight dedicated
      * slots are all held, a new channel borrows ONE shared exec slot WITHOUT
-     * queueing (same accounting as a fallback channel). That is what keeps a
-     * foreground command runnable while eight background jobs are busy; a ninth
-     * background job benefits too, and is bounded by the shared table (4 slots) it
-     * then competes for. Only when BOTH tables are full does the channel wait on the
-     * dedicated table, whose busy message names the long-lived channels.
+     * queueing (same accounting as a fallback channel), up to
+     * {@link PROC_OVERFLOW_LIMIT} channels at once. That is what keeps a foreground
+     * command runnable while eight background jobs are busy; the remaining shared
+     * slots stay free for the short commands the lane split exists for. A channel
+     * past the borrow cap (or with the shared table full too) waits on the dedicated
+     * table, whose busy message names the long-lived channels.
      */
     execChannel(alias: string, command: string): Promise<ClientChannel>;
     /**
