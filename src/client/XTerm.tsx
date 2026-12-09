@@ -409,7 +409,7 @@ export function XTerm(props: {
         }
       } else if (frame.t === 'out' && typeof frame.d === 'string') {
         writeOut(frame.d)
-      } else if (frame.t === 'exit' && (typeof frame.code === 'number' || frame.code === null)) {
+      } else if (frame.t === 'exit' && ((typeof frame.code === 'number' && Number.isFinite(frame.code)) || frame.code === null)) {
         reportExit(frame.code)
         try {
           ws.close()

@@ -304,6 +304,10 @@ export declare const api: {
      * (audit S-10), unless `opts.timeoutMs` already says otherwise — a caller
      * that asked the Host for a long budget (a 300 s git walk, a 20-minute
      * network verb) must not be cut short by the default foreground tier.
+     * Background execs are exempt from the conversion: their client deadline
+     * would start counting at ENQUEUE time, before the gate sends them, so a
+     * busy foreground could get a queued walk killed by a budget it never
+     * started spending.
      */
     exec: (alias: string, command: string, timeoutMs?: number, opts?: RequestOptions, lane?: ExecLane) => Promise<RemoteExecResult>;
     /**

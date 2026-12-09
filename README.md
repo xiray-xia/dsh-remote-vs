@@ -563,7 +563,7 @@ helper RPC（fs）/ ssh2（进程），本地一切不变；两者同 Host、共
 - 密码 / 私钥口令以明文保存在 `dsh-remote.json`（0600），与现有 SSH 插件同一信任模型。
 - 推送物逐包验 sha256（tarball 进、binary 出，双重校验）；helper 安装目录与工作区分开；sidecar 的 `version`、平台与 tarball 路径都走白名单校验（不内插未校验字符串到远端 shell 行），安装失败会保留上一版。
 - 主机配置写入走 fsync + 变更戳复核（读-改-写窗口内被别的进程改过会重放，而不是静默覆盖）。
-- **SSH 主机指纹记录（TOFU）**：每台主机的主机密钥指纹（SHA-256）按 alias 落盘在 `dsh-remote.json` 的 `hostFingerprints`；首次连接自动记录、之后每次连接校验，指纹变化默认拒绝连接并在宿主日志给出 was/now 两个指纹。编辑主机（改地址/认证等）或删除主机会清除该记录，重新添加后于下次连接重新记录。
+- **SSH 主机指纹记录（TOFU）**：每台主机的主机密钥指纹（SHA-256）按 alias 落盘在 `dsh-remote.json` 的 `hostFingerprints`；首次连接自动记录、之后每次连接校验，指纹变化默认拒绝连接并在宿主日志给出 was/now 两个指纹。删除主机、或变更端点（地址/端口/代理/跳板）会清除该记录并于下次连接重新记录；仅改描述、标签或凭据不清除。
 - 远端会话可读显式本机绝对路径（工具 spill 文件契约要求）；同模型信任下可接受，属已知取舍，本地维护文档有记录。
 - **端口转发只绑 `127.0.0.1`**：本机其他进程能连它是 `ssh -L` 的既定语义（信任边界是本机用户账户）。目标地址由**远端主机**拨号，因此可访问远端内网；「在浏览器中打开」固定按 `http://` 生成，转发 HTTPS 服务需手工改成 `https://`。
 
@@ -579,7 +579,7 @@ dsh plugin --profile web add link:<本目录绝对路径>
 **改完怎么生效：`pnpm run build` 之后重启 `dsh web` —— host 半与客户端半都是。**
 **`lib/` 是入库的**：本包没有 `prepare`（pnpm 12 会拦），别人 `dsh plugin add github:…` 拿到的是仓库内容，
 所以**改完源码必须 `pnpm run build` 并把 `lib/` 一起提交**（`node scripts/verify-lib.mjs` 会核对入口齐全、
-已入库、能加载；自检脚本只在本机，见下）。`scripts/check-*.mjs` 共 104 个门禁与 `.spike/` 探针都是维护者机器上的本地私有资产（`.gitignore` 排除 `scripts/` 与 `.spike/`），不随仓库分发，发布时在维护者机器上执行；公开克隆可运行的只有 `typecheck` 与 `build`。
+已入库、能加载；自检脚本只在本机，见下）。`scripts/check-*.mjs` 共 106 个门禁与 `.spike/` 探针都是维护者机器上的本地私有资产（`.gitignore` 排除 `scripts/` 与 `.spike/`），不随仓库分发，发布时在维护者机器上执行；公开克隆可运行的只有 `typecheck`、`build`、`bundle` 与 `watch`。
 Host 在启动时把插件包读进内存（`initialBundleSnapshot`：先记录 mtime/ctime/size 作为 rev，再读字节；
 响应头 `Cache-Control: public, max-age=31536000, immutable`），所以**只改 `src/client/**` 也一样**：
 浏览器刷新——包括 `Ctrl+Shift+R`——只会取回启动时抓下的那批字节，rev 不变。判定方法：
@@ -624,7 +624,7 @@ node .spike/letter-check.mjs     # 状态字母：未跟踪 ? 与冲突 U 不再
 > 失败时才触发，所以「调用点 57」与「跑出来 55」本来就该差 2）。
 
 真机回归仍是 `npx tsc -p tsconfig.scratch.json && node .spike/build/.spike/p2-router.js`。
-DSH 发新版时先读本地维护文档 `docs/MAINTENANCE.md`（§2 逐项耦合点 + §3 升级清单）再动手；该文件被 .gitignore，克隆仓库的人看不到。改动后（无论 host 半还是 client 半）的必做动作是：`pnpm run build` → `node scripts/verify-lib.mjs`（核对 `lib/` 齐全、已入库、能加载）→ 重启 `dsh web`，提交前把 `scripts/` 下的本地门禁逐个跑一遍（`node scripts/check-*.mjs`，当前 104 个；另有 `verify-lib.mjs` 与共享 TS 加载器 `_ts-hook.mjs`）。
+DSH 发新版时先读本地维护文档 `docs/MAINTENANCE.md`（§2 逐项耦合点 + §3 升级清单）再动手；该文件被 .gitignore，克隆仓库的人看不到。改动后（无论 host 半还是 client 半）的必做动作是：`pnpm run build` → `node scripts/verify-lib.mjs`（核对 `lib/` 齐全、已入库、能加载）→ 重启 `dsh web`，提交前把 `scripts/` 下的本地门禁逐个跑一遍（`node scripts/check-*.mjs`，当前 106 个；另有 `verify-lib.mjs` 与共享 TS 加载器 `_ts-hook.mjs`）。
 
 ## 开源许可
 

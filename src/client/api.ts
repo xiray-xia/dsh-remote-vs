@@ -193,10 +193,9 @@ export interface RequestOptions {
  * error still normally wins and the client deadline is the backstop:
  *
  * - exec without a caller budget: the pool's exec default is 60 s → 75 s here;
- * - files: SFTP operations are server-budgeted at 60 s, but a write is only
- *   idle-bounded server-side and a large save on a thin link can legitimately
- *   run past a minute — 120 s backstop (the editor READ path passes its own
- *   longer `clientDeadlineFor(readMs)` explicitly and is unaffected);
+ * - files: SFTP operations are server-budgeted at 60 s — 120 s backstop
+ *   (the editor READ path and file WRITE pass their own longer explicit
+ *   budgets at their call sites and are unaffected);
  * - changes: `list` is a ledger-local read, `diff` is one remote git round
  *   trip — 120 s;
  * - everything else (status/hosts polls, local reads, bounded probes whose
@@ -226,9 +225,22 @@ const ARCHIVE_CLIENT_DEADLINE_MS = 615_000
  * Client wait for one helper push (`deployPush`): the pipeline's own step
  * budgets (probe 30 s, manifest 15 s, helper install 180 s, rename/cleanup
  * 15 s each — see deploy.ts) sum to ~255 s in the worst case, so a 60–120 s
- * tier would abort pushes the Host is still legitimately working on.
+ * tier would abort pushes the Host is still legitimately working on. The
+ * tarball upload itself carries no wall-clock budget server-side (idle
+ * watchdog only), so a pathological slow link with every step near its cap
+ * can still outwait this bound; the retry's skip-if-same makes that cheap.
  */
 const DEPLOY_PUSH_CLIENT_DEADLINE_MS = 300_000
+
+/**
+ * Client wait for one file WRITE (editor save): server-side the write is
+ * only idle-bounded — steady progress keeps it alive indefinitely — so the
+ * 120 s `files` tier would cut a legitimate save on a thin link mid-flight.
+ * Writes instead get the outer Host bound (+ margin); the side-file +
+ * rename protocol means any failure still leaves the original file intact.
+ * Metadata ops (mkdir/rm/rename) stay on the tier.
+ */
+const FILE_WRITE_CLIENT_DEADLINE_MS = clientDeadlineFor(1_800_000)
 
 /**
  * Combine a caller signal with a self-imposed deadline.
@@ -300,30 +312,42 @@ async function call<T>(path: string, init?: RequestInit, opts?: RequestOptions):
     ...(signal === undefined ? {} : { signal }),
     headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
   })
+  const deadlineError = (): RemoteApiError => {
+    const failure = new RemoteApiError(504, `request timed out after ${timeoutSeconds(deadlineMs ?? 0)} (${path.split('?')[0]})`)
+    failure.deadline = true
+    return failure
+  }
   let res: Response
   try {
     res = opts?.background === true
       ? await requestGate.runBackground(send, signal)
       : await requestGate.runForeground(send)
   } catch (error) {
+    deadline?.cleanup()
     // OUR deadline fired (not a caller cancel): say so readably instead of
     // leaking a bare `AbortError`/`TimeoutError`, and flag it `deadline` so
     // classification keeps the chip green — the link was never proven bad,
     // one request merely outwaited its client budget.
     if (deadline !== undefined && deadlineMs !== undefined && deadline.timedOut()) {
-      const failure = new RemoteApiError(504, `request timed out after ${timeoutSeconds(deadlineMs)} (${path.split('?')[0]})`)
-      failure.deadline = true
-      throw failure
+      throw deadlineError()
     }
     throw error
-  } finally {
-    deadline?.cleanup()
   }
   let data: unknown = null
   try {
+    // The deadline stays armed until the BODY has arrived: headers can beat
+    // the budget while the payload stalls, and the manual composition's
+    // timer must not be disarmed at header time (nor may a body abort fall
+    // through to a silent `null` success below).
     data = await res.json()
-  } catch {
+  } catch (error) {
+    if (deadline !== undefined && deadline.timedOut()) {
+      throw deadlineError()
+    }
+    if (callerSignal?.aborted === true) throw error
     // Fall through to the status check with a generic message.
+  } finally {
+    deadline?.cleanup()
   }
   if (!res.ok) {
     const body = typeof data === 'object' && data !== null
@@ -702,7 +726,7 @@ export const api = {
         content,
         encoding: 'utf8',
         ...(guard ?? {}),
-      }).then(afterRemoteWrite),
+      }, { timeoutMs: FILE_WRITE_CLIENT_DEADLINE_MS }).then(afterRemoteWrite),
     mkdir: (alias: string, path: string) =>
       post<{ ok: boolean }>(REMOTE_API.files, { op: 'mkdir', alias, path }).then(afterRemoteWrite),
     rm: (alias: string, path: string, recursive: boolean) =>
@@ -847,6 +871,10 @@ export const api = {
    * (audit S-10), unless `opts.timeoutMs` already says otherwise — a caller
    * that asked the Host for a long budget (a 300 s git walk, a 20-minute
    * network verb) must not be cut short by the default foreground tier.
+   * Background execs are exempt from the conversion: their client deadline
+   * would start counting at ENQUEUE time, before the gate sends them, so a
+   * busy foreground could get a queued walk killed by a budget it never
+   * started spending.
    */
   exec: (alias: string, command: string, timeoutMs?: number, opts?: RequestOptions, lane?: ExecLane) =>
     post<RemoteExecResult>(
@@ -859,7 +887,7 @@ export const api = {
         // knows no `lane` field keeps its pre-existing behaviour either way.
         ...(lane === undefined || lane === 'exec' ? {} : { lane }),
       },
-      opts?.timeoutMs !== undefined || timeoutMs === undefined
+      opts?.timeoutMs !== undefined || timeoutMs === undefined || opts?.background === true
         ? opts
         : { ...opts, timeoutMs: clientDeadlineFor(timeoutMs) },
     )

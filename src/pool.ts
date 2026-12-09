@@ -850,6 +850,13 @@ export class RemotePool {
     this.procFallbackNoted.delete(alias)
     this.procFallback.delete(alias)
     this.dropGenerations.set(alias, (this.dropGenerations.get(alias) ?? 0) + 1)
+    // Queued slot waiters belong to the old host identity: reject them now
+    // instead of leaving them to sit out the full channel-wait window on an
+    // orphaned budget row (the generation check in acquireSlot only covers
+    // waiters a release happens to grant after the drop).
+    for (const table of [this.slots, this.sftpSlots, this.netSlots, this.gitSlots, this.monitorSlots, this.procSlots]) {
+      this.rejectSlotWaiters(alias, table)
+    }
     // The old connection's channel budget goes with it too: this call ends the
     // connections, so their in-flight operations can only fail, and a budget row
     // left behind would make the NEXT connection start out looking busy.
@@ -887,13 +894,12 @@ export class RemotePool {
   forget(alias: string): void {
     this.drop(alias)
     this.health.delete(alias)
-    // The host's identity claim is gone with the host: clear the pinned
-    // fingerprint (memory AND store), so re-adding the alias re-seeds instead
-    // of being judged against the old host's key. The store write is
-    // best-effort here — `update`/`remove` clear it in their own write too,
-    // and a failure must never turn a landed host edit into a route error.
+    // The in-memory fingerprint copy goes too, so the next dial re-reads the
+    // persisted pin. The PERSISTED pin's lifecycle is the store's alone:
+    // `update` clears it only on an endpoint change and `remove` always —
+    // clearing it here as well would reopen the first-use window on every
+    // cosmetic host edit (and on the keygen auth flip against the same host).
     this.hostKeys.delete(alias)
-    this.clearStoredFingerprint(alias)
   }
 
   /**
@@ -943,15 +949,6 @@ export class RemotePool {
       if (typeof this.store.setHostFingerprint === 'function') this.store.setHostFingerprint(alias, fingerprint)
     } catch (error) {
       console.warn(`[dsh-remote-vs] cannot persist host key for ${alias}: ${error instanceof Error ? error.message : String(error)}`)
-    }
-  }
-
-  /** Clear the persisted fingerprint for one alias (best effort; see `forget`). */
-  private clearStoredFingerprint(alias: string): void {
-    try {
-      if (typeof this.store.clearHostFingerprint === 'function') this.store.clearHostFingerprint(alias)
-    } catch (error) {
-      console.warn(`[dsh-remote-vs] cannot clear stored host key for ${alias}: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 
@@ -2606,6 +2603,18 @@ export class RemotePool {
     if (state.active >= limit || state.queue.length > 0) return false
     state.active += 1
     return true
+  }
+
+  /** Reject every queued slot waiter of one alias (called by `drop`). */
+  private rejectSlotWaiters(alias: string, slots: Map<string, Slots>): void {
+    const state = slots.get(alias)
+    if (state === undefined) return
+    for (const waiter of state.queue.splice(0)) {
+      if (waiter.granted) continue
+      waiter.granted = true
+      if (waiter.timer !== undefined) clearTimeout(waiter.timer)
+      waiter.reject(new Error(`remote host ${alias} changed while waiting for a channel slot (retry the operation)`))
+    }
   }
 
   /** Give a slot back to its budget, handing it straight to the longest waiter. */

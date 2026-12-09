@@ -336,8 +336,6 @@ export declare class RemotePool {
     private storedFingerprint;
     /** Persist a first-seen fingerprint; a failed write degrades to in-memory TOFU. */
     private persistFingerprint;
-    /** Clear the persisted fingerprint for one alias (best effort; see `forget`). */
-    private clearStoredFingerprint;
     /**
      * Per-alias connection health for the browser's status indicator.
      *
@@ -721,6 +719,8 @@ export declare class RemotePool {
      * would just move the wait.
      */
     private tryAcquireSlot;
+    /** Reject every queued slot waiter of one alias (called by `drop`). */
+    private rejectSlotWaiters;
     /** Give a slot back to its budget, handing it straight to the longest waiter. */
     private releaseSlot;
     private slotState;

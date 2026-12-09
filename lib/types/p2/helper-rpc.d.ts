@@ -31,11 +31,12 @@ export interface RpcDialOpts {
     /**
      * ssh2 host-key verifier for this alias, owned by the pool
      * (`RemotePool.hostVerifierFor`): first-seen keys are recorded (and
-     * persisted), a changed key is REFUSED. Without it ssh2 accepts any host
-     * key, so the helper dial — which carries the stored password/key — must
-     * never run unverified when a pool exists to own the record.
+     * persisted), a changed key is REFUSED. REQUIRED, not optional: without it
+     * ssh2 accepts any host key, and this dial carries the stored
+     * password/key — a caller that cannot supply the pool's verifier must say
+     * so explicitly (its own verifier), never silently go unverified.
      */
-    hostVerifier?: (key: Buffer) => boolean;
+    hostVerifier: (key: Buffer) => boolean;
     /**
      * The ssh2 client factory.
      *

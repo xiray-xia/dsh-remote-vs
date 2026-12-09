@@ -667,7 +667,7 @@ Upstream never published helper binaries (all Release assets are empty), so this
 - Passwords / key passphrases are stored in plaintext in `dsh-remote.json` (0600) — same trust model as the existing SSH plugin.
 - Pushed artifacts are sha256-verified both ways (tarball in, binary out); the helper install dir is separate from workspaces; the sidecar's `version`, platform and tarball path are whitelist-validated (no unvalidated string is interpolated into a remote shell line), and a failed install keeps the previous version.
 - Host config writes are fsync'd and re-checked against a stamp (a concurrent Desktop/Web edit inside the read-modify-write window is replayed instead of silently overwritten).
-- **SSH host-key pinning (TOFU)**: each host's key fingerprint (SHA-256) is persisted per alias in `dsh-remote.json` under `hostFingerprints`; the first connection records it and every later connection checks it — a changed key refuses the connection by default and logs both the was/now fingerprints. Editing a host (address/auth/…) or deleting it clears the record; a re-added host is recorded again on its next connection.
+- **SSH host-key pinning (TOFU)**: each host's key fingerprint (SHA-256) is persisted per alias in `dsh-remote.json` under `hostFingerprints`; the first connection records it and every later connection checks it — a changed key refuses the connection by default and logs both the was/now fingerprints. Deleting the host, or changing its endpoint (address/port/proxy/jump), clears the record for re-recording on the next connection; description/tag/credential-only edits keep the pin.
 - Remote sessions may read explicit local absolute paths (the tool spill-file contract requires it); acceptable under the same model trust — a known trade-off recorded in the local maintenance notes.
 - **Port forwards bind `127.0.0.1` only**: another local process can reach one, which is exactly the `ssh -L` trust boundary (the local user account). The target is dialed **from the remote host**, so it can reach that host's private network; "open in browser" always builds an `http://` URL — a forwarded HTTPS service needs the scheme edited by hand.
 
@@ -685,7 +685,7 @@ dsh plugin --profile web add link:<absolute path of this directory>
 dependency), so a `dsh plugin add github:…` user receives the repository as it is: **after editing
 source you must `pnpm run build` and commit `lib/` with it** (`node scripts/verify-lib.mjs` checks that the
 entries are present, committed and loadable; the self-check scripts live on the maintainer's machine only,
-see below). The 104 `scripts/check-*.mjs` gates and the `.spike/` probes are maintainer-machine local assets (`.gitignore` excludes `scripts/` and `.spike/`), not distributed with the repository and run on the maintainer's machine at release time; a public clone can run only `typecheck` and `build` out of the box.
+see below). The 106 `scripts/check-*.mjs` gates and the `.spike/` probes are maintainer-machine local assets (`.gitignore` excludes `scripts/` and `.spike/`), not distributed with the repository and run on the maintainer's machine at release time; a public clone can run only `typecheck`, `build`, `bundle` and `watch` out of the box.
 The Host reads plugin bundles into memory at startup (`initialBundleSnapshot`: it stats mtime/ctime/size into a
 revision, then reads the bytes; the response carries `Cache-Control: public, max-age=31536000, immutable`), so a
 **client-only** change (`src/client/**`) behaves exactly the same way: a browser refresh — `Ctrl+Shift+R`
@@ -736,7 +736,7 @@ tsc, to the bundler and to jsdom — this fixture is the only place they reprodu
 > exactly why "57 call sites" and "55 checks run" differ by 2).
 
 The live-host regression is still `npx tsc -p tsconfig.scratch.json && node .spike/build/.spike/p2-router.js`.
-Before touching anything for a new DSH release, read the local-only `docs/MAINTENANCE.md` (§2 coupling points, §3 checklist) — it is gitignored, so a clone will not have it. After any change (host half or client half) the mandatory steps are: `pnpm run build` → `node scripts/verify-lib.mjs` (entries present, committed and loadable) → restart `dsh web`; and before committing, run every local gate under `scripts/` (`node scripts/check-*.mjs`, 104 of them at the time of writing, plus `verify-lib.mjs` and the shared TS loader `_ts-hook.mjs`).
+Before touching anything for a new DSH release, read the local-only `docs/MAINTENANCE.md` (§2 coupling points, §3 checklist) — it is gitignored, so a clone will not have it. After any change (host half or client half) the mandatory steps are: `pnpm run build` → `node scripts/verify-lib.mjs` (entries present, committed and loadable) → restart `dsh web`; and before committing, run every local gate under `scripts/` (`node scripts/check-*.mjs`, 106 of them at the time of writing, plus `verify-lib.mjs` and the shared TS loader `_ts-hook.mjs`).
 
 ## License
 

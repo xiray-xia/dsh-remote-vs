@@ -2645,15 +2645,19 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
           result = await send(true)
         }
       }
+      const dereferenced = result.dereferencedLinks ?? []
+      const dereferencedNote = dereferenced.length > 0
+        ? `\n${t('transfer.dereferencedLinks').replace('{count}', String(dereferenced.length))}\n${dereferenced.slice(0, 8).join('\n')}`
+        : ''
       if (result.failed.length > 0) {
         toast(`${t('transfer.done')
           .replace('{files}', String(result.files))
-          .replace('{dirs}', String(result.dirs))}\n${result.failed.slice(0, 8).join('\n')}`, true)
+          .replace('{dirs}', String(result.dirs))}\n${result.failed.slice(0, 8).join('\n')}${dereferencedNote}`, true)
         return
       }
-      toast(t('transfer.done')
+      toast(`${t('transfer.done')
         .replace('{files}', String(result.files))
-        .replace('{dirs}', String(result.dirs)))
+        .replace('{dirs}', String(result.dirs))}${dereferencedNote}`, dereferencedNote !== '')
     } catch (error) {
       // Either the ✕ was pressed (our own abort) or the HOST decided the batch
       // was cancelled (its `cancelled` frame, which arrives as an AbortError).
