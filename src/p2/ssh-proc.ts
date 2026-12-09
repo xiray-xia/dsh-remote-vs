@@ -697,7 +697,16 @@ class SshProcHandle implements SubprocessHandle {
   private groupKill(signal: 'TERM' | 'KILL'): void {
     const pgid = this.pgid
     if (pgid === undefined || this.settled) return
-    void this.pool.exec(this.alias, `kill -${signal} -- -${pgid}`, { timeoutMs: 15000 }).catch(() => undefined)
+    // `bare`: a kill is the pool's own control path, exactly like its setsid
+    // probe and the exec lane's own group kill. It must never queue behind the
+    // channel budget it is trying to free: four long-lived agent shells hold all
+    // four exec slots, so a budgeted kill waited the whole CHANNEL_WAIT_MS and
+    // then failed — the remote process never got TERM, the channel stayed open
+    // until the 5 s safety close, and the slot stayed held with it. `bare` keeps
+    // the kill out of the table (the 9+1 ledger reserves its one uncounted
+    // channel for exactly this).
+    void this.pool.exec(this.alias, `kill -${signal} -- -${pgid}`, { timeoutMs: 15000, bare: true })
+      .catch(() => undefined)
   }
 
   private signalLeader(signal: 'TERM' | 'KILL'): void {
