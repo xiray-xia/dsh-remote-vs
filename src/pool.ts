@@ -1631,46 +1631,91 @@ export class RemotePool {
    * channel that fell back spends the SHARED exec table instead — the budget
    * follows the connection the channel really rides, so the 9+1 ledger stays true
    * (`MaxSessions` counts channels per connection).
+   *
+   * OVERFLOW: the shell seam carries no foreground/background label — DSH starts
+   * both through the same `ctx.shell.execute` — so the pool cannot reserve the
+   * ninth channel for a foreground command. Instead, when the eight dedicated
+   * slots are all held, a new channel borrows ONE shared exec slot WITHOUT
+   * queueing (same accounting as a fallback channel). That is what keeps a
+   * foreground command runnable while eight background jobs are busy; a ninth
+   * background job benefits too, and is bounded by the shared table (4 slots) it
+   * then competes for. Only when BOTH tables are full does the channel wait on the
+   * dedicated table, whose busy message names the long-lived channels.
    */
   async execChannel(alias: string, command: string): Promise<ClientChannel> {
     const lane = await this.acquireProc(alias)
-    const slots = lane.dedicated ? this.procSlots : this.slots
-    // Hold BEFORE waiting for a slot: `acquireSlot` can wait 30 s, and a `drop()`
-    // in that window would let a successor entry adopt this hold while the channel
-    // belongs to the old connection (the release would then park the WRONG entry).
-    this.holdIn(lane.connMap, alias)
-    try {
-      await this.acquireSlot(alias, slots)
-    } catch (error) {
-      this.releaseIn(lane.connMap, alias)
-      throw error
+    let conn = lane.conn
+    let connMap = lane.connMap
+    let dedicated = lane.dedicated
+    let slots = dedicated ? this.procSlots : this.slots
+    // Hold BEFORE any wait: `acquireSlot` can wait 30 s, and a `drop()` in that
+    // window would let a successor entry adopt this hold while the channel belongs
+    // to the old connection (the release would then park the WRONG entry).
+    const hold = (): void => { this.holdIn(connMap, alias) }
+    if (dedicated) {
+      if (this.tryAcquireSlot(alias, this.procSlots)) {
+        hold()
+      } else {
+        // Overflow: borrow one shared exec slot if it is free RIGHT NOW.
+        let borrowed = false
+        try {
+          const shared = await this.acquire(alias)
+          if (this.tryAcquireSlot(alias, this.slots)) {
+            conn = shared
+            connMap = this.conns
+            dedicated = false
+            slots = this.slots
+            hold()
+            borrowed = true
+          }
+        } catch {
+          // The shared link itself failed to dial: fall through to the queue below.
+        }
+        if (!borrowed) {
+          hold()
+          try {
+            await this.acquireSlot(alias, this.procSlots)
+          } catch (error) {
+            this.releaseIn(connMap, alias)
+            throw error
+          }
+        }
+      }
+    } else {
+      hold()
+      try {
+        await this.acquireSlot(alias, this.slots)
+      } catch (error) {
+        this.releaseIn(connMap, alias)
+        throw error
+      }
     }
     let released = false
     /** Give the slot and the hold back exactly once (close and error may both fire). */
     const releaseOnce = (): void => {
       if (released) return
       released = true
-      this.releaseIn(lane.connMap, alias)
+      this.releaseIn(connMap, alias)
       this.releaseSlot(alias, slots)
     }
     try {
       const channel = await new Promise<ClientChannel>((resolve, reject) => {
-        lane.conn.exec(command, (error, stream) => {
+        conn.exec(command, (error, stream) => {
           if (error !== undefined && error !== null) reject(error)
           else resolve(stream)
         })
       })
       channel.once('close', releaseOnce)
       channel.once('error', releaseOnce)
-      this.countChannel(lane.connMap, alias, channel)
+      this.countChannel(connMap, alias, channel)
       // A dedicated channel is an OPTIMIZATION: its success says nothing about the
       // shared link the chip describes (same quiet rule as forward/monitor). A
-      // fallback channel IS the shared link, so it reports for it.
-      if (!lane.dedicated) this.markOk(alias)
+      // fallback/overflow channel IS the shared link, so it reports for it.
+      if (!dedicated) this.markOk(alias)
       return channel
     } catch (error) {
       releaseOnce()
-      if (!lane.dedicated && isConnectionFailure(error)) this.markError(alias, error)
+      if (!dedicated && isConnectionFailure(error)) this.markError(alias, error)
       throw error
     }
   }

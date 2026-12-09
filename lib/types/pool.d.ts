@@ -463,6 +463,16 @@ export declare class RemotePool {
      * channel that fell back spends the SHARED exec table instead — the budget
      * follows the connection the channel really rides, so the 9+1 ledger stays true
      * (`MaxSessions` counts channels per connection).
+     *
+     * OVERFLOW: the shell seam carries no foreground/background label — DSH starts
+     * both through the same `ctx.shell.execute` — so the pool cannot reserve the
+     * ninth channel for a foreground command. Instead, when the eight dedicated
+     * slots are all held, a new channel borrows ONE shared exec slot WITHOUT
+     * queueing (same accounting as a fallback channel). That is what keeps a
+     * foreground command runnable while eight background jobs are busy; a ninth
+     * background job benefits too, and is bounded by the shared table (4 slots) it
+     * then competes for. Only when BOTH tables are full does the channel wait on the
+     * dedicated table, whose busy message names the long-lived channels.
      */
     execChannel(alias: string, command: string): Promise<ClientChannel>;
     /**
