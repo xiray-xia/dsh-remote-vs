@@ -139,6 +139,13 @@ interface GraphRow {
 function layoutLanes(commits: GitCommit[]): { rows: GraphRow[]; laneCount: number } {
   const lanes: (string | null)[] = []
   const rows: GraphRow[] = []
+  // Only parents INSIDE the visible set may hold a lane. In a filtered view
+  // most parents are filtered out: reserving a lane for each of them anyway
+  // (the old behaviour) never frees again — the phantom hash never matches a
+  // later row — so laneCount grows with the match count, the graph SVG
+  // balloons to hundreds of px, and the flex row squeezes the subject column
+  // out behind a horizontal scrollbar.
+  const visibleHashes = new Set(commits.map(commit => commit.hash))
   for (const commit of commits) {
     let i = lanes.indexOf(commit.hash)
     if (i === -1) {
@@ -154,7 +161,7 @@ function layoutLanes(commits: GitCommit[]): { rows: GraphRow[]; laneCount: numbe
     const before = [...lanes]
     const merges: GraphRow['merges'] = []
     const cleared: number[] = []
-    const parents = commit.parents
+    const parents = commit.parents.filter(hash => visibleHashes.has(hash))
     if (parents.length === 0) {
       lanes[i] = null
     } else {
