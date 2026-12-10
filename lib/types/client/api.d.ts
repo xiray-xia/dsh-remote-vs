@@ -373,15 +373,18 @@ export declare const api: {
         list: (sessionId: string, force?: boolean, repoSubdir?: string, trackedOnly?: boolean) => Promise<RemoteChangesSummary | null>;
         diff: (sessionId: string, path: string, repoSubdir?: string) => Promise<RemoteChangesDiff | null>;
         /**
-         * The same comparison, but against the previous completed turn's close
-         * instead of the session baseline (the panel's 「本轮」 scope).
+         * The same comparison, but against one completed turn's close instead of
+         * the session baseline (the panel's 「本轮」 scope).
          *
          * Answers `unavailable` / `stale` (with a reason) instead of hunks when the
-         * host has no cached per-turn contents or the file moved on after the turn —
-         * the client must fall back to `diff` (session view) rather than paint lines
-         * that no longer exist.
+         * host has no cached per-turn contents (or no longer retains the named
+         * turn), or the file moved on after the turn — the client must fall back
+         * to `diff` (session view) rather than paint lines that no longer exist.
+         *
+         * @param turn - absolute turn number to serve; omitted = the latest
+         *   completed turn (an older host simply never sees the field).
          */
-        turnDiff: (sessionId: string, path: string, repoSubdir?: string) => Promise<RemoteChangesDiff | null>;
+        turnDiff: (sessionId: string, path: string, repoSubdir?: string, turn?: number) => Promise<RemoteChangesDiff | null>;
     };
     setRoutingMode: (mode: "off" | "shadow" | "enforce") => Promise<"off" | "shadow" | "enforce">;
     getViewSettings: () => Promise<RemoteViewSettings>;

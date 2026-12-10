@@ -468,8 +468,11 @@ with zero change events).
 - **Scope switch: session total / this turn** (the default is still the session total; nothing changes unless
   you switch). The two small buttons in the header appear only when the host really published a completed
   turn (not before the first turn ends, and not against an older host). In "This turn" the title becomes
-  **"Turn #N · HH:MM"** and both the rows and `+a −b` describe the **most recent completed turn** only — a file
-  some earlier turn changed but this turn did not is absent. The choice is remembered per browser
+  **"Turn #N · HH:MM"** and both the rows and `+a −b` describe the **selected turn** only (by default the
+  most recent completed turn) — a file some earlier turn changed but the selected turn did not is absent.
+  The host also retains the most recent few completed turns, and when `‹ ›` appear in the header you can
+  step to an older/newer one (the retention bound is under the limits below); a turn switch is kept only
+  for this panel session and a remounted panel returns to the newest turn. The scope choice is remembered per browser
   (`rvs.changes.scope`). N is a **completed** turn number: the turn the session is running right now is never
   folded in early.
 - **Opening a row in turn mode** uses the same marks/undo machinery as the cumulative view, but the baseline
@@ -533,6 +536,11 @@ with zero change events).
   simply vanish because something was undone); in **this turn** they do — a turn mark's freshness requires
   the disk to match the turn-close bytes exactly, so a save or a successful block revert expires the whole
   batch and says so, and you switch back to the session-total view or click the row again to recompute.
+  **The block you just reverted can be redone**: after a successful block revert, the editor info bar gains a
+  "Redo" button that forward-applies that one patch on the remote (still `git apply`, and still refused
+  outright when the context no longer matches, which also dismisses the button). It tracks only the most
+  recent block revert — editing the file, switching/closing the tab, switching session, or reverting
+  something else invalidates it, and a whole-file "Revert all changes" has no redo.
   **Failures are classified**: surroundings moved / the file is gone from the repository / permission denied / the
   repository has a `dubious ownership` problem (set `safe.directory` or fix ownership) / the patch is corrupt
   — each with the sentence that tells you what to do, plus git's raw wording.
@@ -596,9 +604,15 @@ with zero change events).
 - **Submodules and nested repositories stay out of the ledger**: a submodule (gitlink) change never appears
   in the panel, and a nested independent repository is the same — its inner changes are not presented as
   this session's work; look in that repository's own Source Control panel.
-- **The turn view covers the most recent completed turn only** (no per-turn history): at each turn close the
-  host records every listed file's text and diffs the next close against it, so the turn the session is
-  running right now is never mixed in.
+- **The turn view is a BOUNDED per-turn history**: at each turn close the host records every listed file's
+  text and diffs the next close against it, so the turn the session is running right now is never mixed in.
+  The most recent **5** completed turns are retained (the current newest included), with a roughly **24 MiB**
+  total cap on retained patch text that evicts from the OLDEST turn first (rotation happens only when a new
+  turn closes, and never evicts the current turn); an evicted turn is invisible in the panel and its
+  comparison can no longer be fetched. Viewing an older turn only paints marks while the file still matches
+  that turn's close byte for byte — otherwise it falls back to the session-total comparison as stale — so
+  block/whole-file undo against an older turn sits behind the same freshness guard and is refused whenever
+  a later turn touched the file; do not treat it as a usable undo path.
 - **The turn's patches and hunk text have a budget (4 MiB by default)**: it counts whole-file reverse
   patches plus hunk lines only; both full texts and the previous-close snapshot are bounded separately by
   the scan caps (resident cost is roughly 4 MiB + those texts, worst case ≈ 20 MiB per active session).

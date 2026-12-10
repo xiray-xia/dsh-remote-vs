@@ -33,6 +33,7 @@ import {
   openRemoteFileInBinding,
   refreshAll,
   reloadOpenedTab,
+  rememberTurnSummaries,
   remoteOpenBindings,
   revertFileChanges,
   sessionRepoSubdir,
@@ -53,6 +54,7 @@ import {
   parseChangeScope,
   scopeAfterOutcome,
   serializeChangeScope,
+  turnViewForSelection,
   turnOutcomeOf,
   turnScopeAvailable,
   turnFullyReverted,
@@ -201,6 +203,9 @@ function saveScope(scope: ChangeScope): void {
  * 带上 `#N` 是刻意的：`turnView` 描述的是**最近一个已完成轮次**，而面板的
  * `summary.turn` 可能已经翻到下一轮（那一轮还没结束）。数字不一致时用户看到的是
  * "本轮还在跑"，而不是一份被悄悄标错的列表。
+ *
+ * 选了更早的轮次时同理：标题里的 `#N` 是**选中**的那一轮，`summary.turn`
+ * 仍是会话跑到的最新轮次，两者不一致只是"在看历史轮"，不是错标。
  */
 function turnTitle(t: (key: string) => string, view: RemoteChangesTurnView): string {
   const at = new Date(view.at)
@@ -241,12 +246,21 @@ export function ChangesDock(props: ChangesDockProps): React.ReactNode {
    */
   const [diffNotice, setDiffNotice] = useState<{ path: string; notice: DiffNotice } | undefined>(undefined)
   /**
-   * 面板按哪条轴列改动：会话累计（默认）还是最近一个已完成轮次。
+   * 面板按哪条轴列改动：会话累计（默认），还是某一已完成轮次（默认最新一轮，
+   * 可在 Host 保留的历史里切换，见下面的 `selectedTurn`）。
    *
    * 选择存在浏览器本地（`CHANGE_SCOPE_STORAGE_KEY`）：它描述的是"我想怎么看"，
    * 不是远端事实。默认必须是 `session` —— 那是这个面板一直以来的语义。
    */
   const [scope, setScope] = useState<ChangeScope>(loadScope)
+  /**
+   * 本轮轴选中的轮次号：只活在这个面板实例里（不落 localStorage）。
+   *
+   * `undefined` = 最新一轮；面板重挂载、换会话时回到 `undefined`，即由
+   * `resolveSelectedTurn` 给出最新轮。选中的轮次被 Host 淘汰后同样回最新轮
+   * —— 那一轮已不存在，继续"选着它"只会让列表指向一份空视图。
+   */
+  const [selectedTurn, setSelectedTurn] = useState<number | undefined>(undefined)
   /** 本轮模式下这次点击"为什么没画标记 / 为什么回退"的那句话（不静默）。 */
   const [scopeNote, setScopeNote] = useState<{ key: string; detail?: string } | undefined>(undefined)
   /** This session's local review marks (see `review-state.ts`). */
@@ -331,6 +345,8 @@ export function ChangesDock(props: ChangesDockProps): React.ReactNode {
       // 从列表消失，就给对应标签页打既有那张「位置已过期」。不发起远端读。
       if (next !== null) {
         syncChangeSetStaleness(asked, next.files, next.truncated === true, next.at, next.turnView)
+        // 保留轮次表同时喂给 store 的按轮过期判定（标记属于哪轮就比哪轮的行）。
+        rememberTurnSummaries(asked, next.turns)
       }
     } catch (problem) {
       if (!alive.current || currentSession.current !== asked) return
@@ -415,6 +431,8 @@ export function ChangesDock(props: ChangesDockProps): React.ReactNode {
   useEffect(() => {
     setReviewed(loadReviewed(sessionId))
     setCursorKey(undefined)
+    // 轮次选中的是本面板会话的姿势：换会话回到该会话的最新轮，不带走上一会话选的那轮。
+    setSelectedTurn(undefined)
   }, [sessionId])
 
   /**
@@ -501,14 +519,21 @@ export function ChangesDock(props: ChangesDockProps): React.ReactNode {
   }, [sessionId, summary, chatTarget.sessionId])
 
   /**
-   * 会话累计的行永远是这份 summary 的 `files`；本轮是 `turnView.files`。
+   * 会话累计的行永远是这份 summary 的 `files`；本轮是**选中轮次**的冻结行。
    *
    * `turnMode` 还要求 Host 真的给了可用的一轮（`turn > 0`）：没关闭过轮次、或者
    * 客户端连的是更老的 Host 时，作用域选择自动退回会话累计 —— 面板不能因为一个
    * 存下来的偏好就空着。
+   *
+   * 下面的 `turnView` 是**解析后的当前轮视图**（最新轮用 Host 那份活视图），不是
+   * `summary.turnView` 本身：选中历史轮次时它的行/时间/缓存标志都来自那一轮的
+   * 条目。这条轴上的一切消费（标题、点行、整文件撤销、已撤销隐藏）都必须读这
+   * 一份，读到最新轮头上就是把历史轮的动作落到错误的轮次上。
    */
   const sessionFiles = useMemo(() => summary?.files ?? [], [summary])
-  const turnView = summary?.turnView
+  const latestTurnView = summary?.turnView
+  const turns = summary?.turns
+  const turnView = turnViewForSelection(turns, latestTurnView, selectedTurn)
   const turnFiles = useMemo(() => turnView?.files ?? [], [turnView])
   const turnMode = scope === 'turn' && turnScopeAvailable(turnView)
   /**
@@ -721,7 +746,7 @@ export function ChangesDock(props: ChangesDockProps): React.ReactNode {
           await attachMarks(file, null, turnStamp, turnOrigin, 'oversized')
           return
         }
-        const answer = await api.changes.turnDiff(sessionId, file.path, repoSubdirOf())
+        const answer = await api.changes.turnDiff(sessionId, file.path, repoSubdirOf(), turnView.turn)
         if (!alive.current) return
         /**
          * 四种结局都在这里定：画本轮 hunk / 文件在本轮之后又变了（回退会话累计）/
@@ -1002,6 +1027,21 @@ export function ChangesDock(props: ChangesDockProps): React.ReactNode {
   const showTotals = turnMode
     ? files.length > 0 && (shownAdded > 0 || shownDeleted > 0)
     : files.length > 0
+  /**
+   * 轮次切换的位置（`turns` 新到旧）：‹ = 更早一轮，› = 更新一轮；到头置灰。
+   * 选中轮次被淘汰时 `turnView` 已回最新轮，这里按解析后的结果算位置。
+   */
+  const turnEntries = turns ?? []
+  const turnIndex = turnView === undefined ? -1 : turnEntries.findIndex(entry => entry.turn === turnView.turn)
+  const stepSelectedTurn = (offset: 1 | -1): void => {
+    const next = turnEntries[turnIndex + offset]
+    if (next === undefined) return
+    setSelectedTurn(next.turn)
+    // 换轮次等于换了一份冻结列表：上一轮次点击的说明与游标不再适用，清掉重来。
+    setScopeNote(undefined)
+    setDiffNotice(undefined)
+    setCursorKey(undefined)
+  }
 
   return (
     <div className="rvs-changes" data-collapsed={collapsed ? '1' : '0'}>
@@ -1042,6 +1082,31 @@ export function ChangesDock(props: ChangesDockProps): React.ReactNode {
               title={t('changes.scopeTurnHint')}
               onClick={() => { switchScope('turn') }}
             >{t('changes.scopeTurn')}</button>
+          </span>
+        )}
+        {/*
+          轮次选择：只在真有不止一轮可切换时出现（Host 保留了历史轮次）。
+          选中的轮次只活在本面板会话里；切轴/切轮次都清掉"为什么没标记"那句
+          说明，因为它描述的是上一次点击、属于另一份列表。
+        */}
+        {turnMode && turnEntries.length > 1 && turnIndex >= 0 && (
+          <span className="rvs-changes-scope">
+            <button
+              type="button"
+              className="rvs-changes-scope-btn"
+              title={t('changes.prevTurn')}
+              aria-label={t('changes.prevTurn')}
+              disabled={turnIndex >= turnEntries.length - 1}
+              onClick={() => { stepSelectedTurn(1) }}
+            >‹</button>
+            <button
+              type="button"
+              className="rvs-changes-scope-btn"
+              title={t('changes.nextTurn')}
+              aria-label={t('changes.nextTurn')}
+              disabled={turnIndex <= 0}
+              onClick={() => { stepSelectedTurn(-1) }}
+            >›</button>
           </span>
         )}
         {done > 0 && (

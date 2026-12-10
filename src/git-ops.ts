@@ -540,14 +540,21 @@ export function initCommand(workdir: string): string {
  * The caller writes the patch through SFTP first — no stdin channel exists on
  * the exec route, and a temp file also keeps the patch out of shell quoting.
  */
-/** `git apply` argument set per hunk action (a map, not a nested ternary). */
-const APPLY_ARGS: Record<'stage' | 'unstage' | 'revert', string> = {
+/**
+ * `git apply` argument set per hunk action (a map, not a nested ternary).
+ *
+ * `forward` is the plain worktree apply (block-redo replays a reverted hunk
+ * patch forwards); `stage`/`unstage` touch only the index, `revert` is the
+ * worktree reverse.
+ */
+const APPLY_ARGS: Record<'stage' | 'unstage' | 'revert' | 'forward', string> = {
   stage: '--cached --whitespace=nowarn',
   unstage: '--cached --reverse --whitespace=nowarn',
   revert: '--reverse --whitespace=nowarn',
+  forward: '--whitespace=nowarn',
 }
 
-export function applyPatchCommand(workdir: string, patchPath: string, mode: 'stage' | 'unstage' | 'revert'): string {
+export function applyPatchCommand(workdir: string, patchPath: string, mode: 'stage' | 'unstage' | 'revert' | 'forward'): string {
   const file = shQuote(assertRemoteDir(patchPath))
   const args = APPLY_ARGS[mode]
   // `git apply` is the whole point of this call, so its exit status is the

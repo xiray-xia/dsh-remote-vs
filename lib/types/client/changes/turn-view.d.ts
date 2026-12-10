@@ -3,7 +3,9 @@
  *
  * 面板默认还是**会话累计**——那是它一直以来的语义，也是会话改动账本的基线。
  * 「本轮」是同一份账本的另一条轴：Host 在每个轮次关闭时记下当时的内容，下一次
- * 关闭时求差，所以本轮的行数与撤销补丁都只描述**最近一个已完成轮次**。
+ * 关闭时求差，所以每一轮的行数与撤销补丁都只描述**那一轮**的改动。Host 保留
+ * 最近若干个已完成轮次（有界，见 `SessionTurnSummary`），面板在它们之间切换；
+ * 默认永远是最新一轮，被淘汰的轮次不再可选。
  *
  * 这里只放三件不需要 React 的事，好让门禁脚本直接驱动真实判定：
  * 1. 作用域怎么解析（存档里那串文本 → `session` / `turn`）；
@@ -12,7 +14,7 @@
  *    Host 缓存的比较可能已经过期（本轮之后文件又变了），也可能因为内存预算只剩
  *    统计（`cached: false`）。每种结局都对应一句必须显示给用户的话，不能静默。
  */
-import type { RemoteChangedFile, RemoteChangesDiff, RemoteChangesTurnView } from '../../protocol.ts';
+import type { RemoteChangedFile, RemoteChangesDiff, RemoteChangesTurnView, SessionTurnSummary } from '../../protocol.ts';
 /** 面板当前按哪条轴列出改动。 */
 export type ChangeScope = 'session' | 'turn';
 /**
@@ -33,6 +35,30 @@ export declare function serializeChangeScope(scope: ChangeScope): string;
  * 出现了也没有「上一轮」可比，一律按不可用处理（面板停在会话累计）。
  */
 export declare function turnScopeAvailable(view: RemoteChangesTurnView | undefined): boolean;
+/**
+ * 面板当前选中了哪一轮（纯函数；选择本身只是组件状态，见 `ChangesDock`）。
+ *
+ * 规则就两条：选中的轮次还在保留列表里就用它；不在（从未选过、刚挂载、或已被
+ * Host 淘汰）就回到**最新一轮**（列表第一项，协议约定新到旧）。没有任何已完成
+ * 轮次时返回 `undefined`。这样"面板重挂载回到最新轮"不需要额外状态同步——
+ * 选中态丢失时这个函数自然给出最新轮。
+ *
+ * @param turns - `summary.turns`（新到旧）；老 Host 没有这个字段时为 `undefined`。
+ * @param selected - 面板记住的选中轮次号；`undefined` = 从未选过（或刚重置）。
+ */
+export declare function resolveSelectedTurn(turns: readonly SessionTurnSummary[] | undefined, selected: number | undefined): number | undefined;
+/**
+ * 把「选中的轮次」解析成一份统一的本轮视图（行渲染、标题、点行用同一份）。
+ *
+ * 选中最新轮时直接用 Host 的 `turnView`（它独有 `pending` 等活字段）；选中更早
+ * 的轮次时用它在 `turns` 里的冻结条目拼一份同形视图（`at` 取条目的 `endedAt`）。
+ * 没有任何轮次时回退到 `latest` 原样（`turnScopeAvailable` 会判不可用）。
+ *
+ * @param turns - `summary.turns`（新到旧）。
+ * @param latest - `summary.turnView`（最新轮的活视图）。
+ * @param selected - 面板选中的轮次号（`undefined` = 最新）。
+ */
+export declare function turnViewForSelection(turns: readonly SessionTurnSummary[] | undefined, latest: RemoteChangesTurnView | undefined, selected: number | undefined): RemoteChangesTurnView | undefined;
 /**
  * 本轮模式下点开一行的结局。
  *

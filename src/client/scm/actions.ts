@@ -571,16 +571,17 @@ export async function discardPaths(
 }
 
 /**
- * Apply one hunk: into the index (`stage`), out of the index (`unstage`), or
- * out of the worktree (`revert`). The patch travels as a temp file because
- * the exec route has no stdin channel — which also keeps the patch text away
- * from shell quoting entirely.
+ * Apply one hunk: into the index (`stage`), out of the index (`unstage`), out
+ * of the worktree (`revert`), or back into the worktree (`forward`, the
+ * block-redo replay of a just-reverted patch). The patch travels as a temp
+ * file because the exec route has no stdin channel — which also keeps the
+ * patch text away from shell quoting entirely.
  */
 export async function applyHunk(
   alias: string,
   root: string,
   patch: string,
-  mode: 'stage' | 'unstage' | 'revert',
+  mode: 'stage' | 'unstage' | 'revert' | 'forward',
 ): Promise<void> {
   if (patch.trim() === '') throw new GitOpError('empty patch')
   const remotePath = `/tmp/dsh-rvs-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.patch`

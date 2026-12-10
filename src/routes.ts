@@ -1876,10 +1876,13 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
         }
         try {
           // `turnDiff` answers the same shape from the ledger's last completed
-          // turn (cached hunks, plus a `stale` verdict when the file moved on).
+          // turn (cached hunks, plus a `stale` verdict when the file moved on);
+          // a numeric `turn` in the body names one specific retained turn and
+          // is simply omitted by clients that only know the latest.
+          const turn = typeof body?.turn === 'number' && Number.isFinite(body.turn) ? body.turn : undefined
           writeJson(res, 200, {
             diff: op === 'turnDiff'
-              ? await ledger.turnDiff(sessionId, path)
+              ? await ledger.turnDiff(sessionId, path, turn)
               : await ledger.diff(sessionId, path),
           })
         } catch (error) {

@@ -1,7 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis';
-import type { DiffModel, GitStatusDetail, RemoteChangedFile, RemoteChangesTurnView, RemoteHostSummary, RemoteRoutingStatus, RemoteWorkspaceBinding } from '../protocol.ts';
+import type { DiffModel, GitStatusDetail, RemoteChangedFile, RemoteChangesTurnView, SessionTurnSummary, RemoteHostSummary, RemoteRoutingStatus, RemoteWorkspaceBinding } from '../protocol.ts';
 import type { ChangeMark, ChangeSet } from './vsc/change-marks.ts';
 import { type DiffNotice } from './changes/diff-outcome.ts';
+import { type UndoContext } from './changes/undo-context.ts';
 import { type StatusBuckets, type TreeMarks } from './scm/status-map.ts';
 import { type DiffPayload } from './scm/actions.ts';
 import { type DirExpansions } from './scm/untracked-dirs.ts';
@@ -139,6 +140,19 @@ export interface HeadInfo {
     ahead: number;
     behind: number;
 }
+/** 一次成功块撤销的待重做记录（store 单槽，见 `State.lastBlockUndo`）。 */
+export interface BlockUndoRecord {
+    /** 撤销时所在的标签页；重做只对同一标签页可用（与 `undoContext` 的按页发布对齐）。 */
+    tabId: string;
+    /** 该标签页的文件远端绝对路径（与 `tabId` 一起核对，防标签页身份漂移）。 */
+    path: string;
+    /** 被反向应用回去的那块正向补丁原文；重做时以正向 apply 重放它。 */
+    patch: string;
+    /** 撤销时的行锚点；重做成功后把光标送回同一处。 */
+    line: number;
+    /** 撤销坐标快照（与 `undoContext()` 同源字段：会话/绑定/主机/仓库根/轴/轮次）。 */
+    origin: UndoContext;
+}
 /** The sidebar rail destinations. */
 export type RailView = 'explorer' | 'search' | 'scm' | 'history' | 'editor' | 'terminal' | 'ports' | 'monitor' | 'workspaces' | 'workbench';
 /** One "search this folder" request coming from the tree. */
@@ -229,6 +243,8 @@ export interface ExplorerValue {
     tabs: EditorTab[];
     activeTab: EditorTab | undefined;
     activeTabId: string | undefined;
+    /** 最近一次块级撤销的待重做记录（信息栏「重做」按钮的判据；见 `State.lastBlockUndo`）。 */
+    lastBlockUndo: BlockUndoRecord | undefined;
     revision: number;
     /** Effective editor mount: the floating window wins over the base surface. */
     editorSurface: EditorSurface;
@@ -349,6 +365,11 @@ export interface ExplorerValue {
      * `changeSet.marks`，`hunk` 是 `patches` 的下标）。
      */
     undoChange: (tabId: string, mark: ChangeMark) => Promise<void>;
+    /**
+     * 重做最近一次块级撤销（信息栏「重做」；正向重放被撤销的那块补丁）。
+     * 只认 `lastBlockUndo` 里绑在该标签页上的那一份，过门禁后才发远端写。
+     */
+    redoChange: (tabId: string) => Promise<void>;
     /**
      * 撤销本会话对某个文件的**全部**改动（改动面板那一行的动作）。
      *
@@ -1019,7 +1040,24 @@ export interface ChangeDiffResult {
 }
 /** 打开（或聚焦）一行的会话只读 diff。 */
 export declare function openChangeDiff(target: ChangeDiffTarget): Promise<ChangeDiffResult>;
+/** Record one session's retained turns (or forget them when the host sends none). */
+export declare function rememberTurnSummaries(sessionId: string, turns: readonly SessionTurnSummary[] | undefined): void;
 export declare function undoChange(tabId: string, mark: ChangeMark): Promise<void>;
+/**
+ * 重做最近一次块级撤销：把刚被 `git apply -R` 撤掉的那块补丁**正向**应用回去。
+ *
+ * 与撤销共用同一执行面（`applyHunk` 的临时文件 + `git apply`，见
+ * `scm/actions.ts`），只是方向为正向、且为工作区 apply（`forward`，不是进
+ * 索引的 `stage`）。门禁顺序与 `undoChange` 对齐：槽必须绑在当前标签页、
+ * 缓冲区必须干净、标记不能过期、坐标复验（绑定/会话/仓库根）必须过、链路
+ * 不能已断。任一门拒绝都**不发远端写**；上下文类的失败（文件在槽外被改过）
+ * 由 `git apply` 自己拒绝，失败后清槽、不自动重试。
+ *
+ * 成功后走撤销的同一条收尾：清槽 → 重读文件 → 按原轴刷新标记（quietTurnStale
+ * 与撤销成功路径同理）→ 光标回撤销时的行 → 提示，并强制面板重扫一次让计数
+ * 与磁盘一致。整文件撤销不在此列（它不进待重做槽，见 `State.lastBlockUndo`）。
+ */
+export declare function redoChange(tabId: string): Promise<void>;
 /**
  * Coordinates for "undo everything this session did to this file".
  *
@@ -1048,11 +1086,14 @@ export interface RevertFileTarget {
     /**
      * For `scope: 'turn'`: which turn the row came from.
      *
-     * Used after a successful revert to hide that row from the turn list (the host's
-     * frozen delta keeps listing it, by design). **Fail-closed**: when it is omitted
-     * the row is NOT hidden — hiding is a claim about one specific turn, and guessing
-     * it (e.g. from "the latest turn seen") could hide a row in a turn the user never
-     * reverted. The only caller (the dock) always knows it.
+     * Names the turn whose comparison the patch is fetched from (by number, so a
+     * historical turn reverts against ITS frozen delta, subject to the host's
+     * freshness proof) and, after a successful revert, hides that row from that
+     * turn's list (the host's frozen delta keeps listing it, by design).
+     * **Fail-closed**: when it is omitted the row is NOT hidden — hiding is a
+     * claim about one specific turn, and guessing it (e.g. from "the latest turn
+     * seen") could hide a row in a turn the user never reverted. The only caller
+     * (the dock) always knows it.
      */
     turn?: number;
 }

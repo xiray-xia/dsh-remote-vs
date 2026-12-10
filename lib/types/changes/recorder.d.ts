@@ -90,6 +90,44 @@ export interface SessionChangesDeps {
     turnPatchBytes?: number;
 }
 /**
+ * How many COMPLETED turns the ledger retains for the panel's turn switcher:
+ * the current delta plus {@link Ledger.turnHistory}, newest first.
+ *
+ * Five turns of "what did that round change" is a review window, not an audit
+ * trail — each retained turn also holds both texts per record, so the count
+ * stays small whatever a session does. A turn pushed past this limit is gone
+ * for the rest of the session (`turnDiff` answers `unavailable` for it).
+ */
+export declare const MAX_TURN_HISTORY_TURNS = 5;
+/**
+ * Patch-byte budget across ALL retained turns (current delta included).
+ *
+ * Counted in the same unit the per-turn budget uses — each delta's patch plus
+ * hunk-line bytes ({@link TurnDelta.bytes}) — so the resident patch text of
+ * the whole history stays near 24 MiB worst case. Eviction runs only at
+ * rotation (a new turn closing) and always drops the OLDEST turn first; the
+ * current (latest) turn is never evicted by this budget, however large it is.
+ */
+export declare const MAX_TURN_HISTORY_BYTES: number;
+/**
+ * Trim a newest-first turn history to the retention budgets.
+ *
+ * Pure so the gates can pin the eviction rule without a host: the history is
+ * cut from its OLDEST end (the tail) until both the turn count (current turn
+ * included) and the byte total (current turn's bytes included) fit. The
+ * current turn itself is never in the list being trimmed, so it cannot be
+ * evicted here — even when it alone exceeds the byte budget.
+ *
+ * @param history - previous turns' deltas, newest first.
+ * @param currentBytes - patch bytes of the current (latest) delta.
+ * @param maxTurns - retained turns in total, current included.
+ * @param maxBytes - patch-byte budget across all retained turns.
+ * @returns the surviving history, still newest first (a fresh array).
+ */
+export declare function trimTurnHistory<T extends {
+    bytes: number;
+}>(history: readonly T[], currentBytes: number, maxTurns?: number, maxBytes?: number): T[];
+/**
  * How stale the ledger may get before a *poll* re-scans it.
  *
  * Self-tuning: the host has no idea whether this session sits in a 50-file
@@ -138,7 +176,8 @@ export declare class SessionChanges {
      */
     diff(sessionId: string, path: string): Promise<RemoteChangesDiff | null>;
     /**
-     * One file's comparison for the most recent COMPLETED turn.
+     * One file's comparison for one COMPLETED turn — the most recent one by
+     * default, or the retained turn a `turn` argument names.
      *
      * Same shape as {@link diff} (the editor paints both the same way), but the
      * "before" side is the previous turn's close instead of the session baseline.
@@ -152,10 +191,13 @@ export declare class SessionChanges {
      *
      * @param sessionId - live session owning the ledger.
      * @param path - the file's remote absolute path (as listed in `turnView.files`).
+     * @param turn - absolute turn number to serve; omitted = the latest completed
+     *   turn (the only behaviour an older client knows). A turn that is no longer
+     *   retained answers `unavailable`, never a neighbouring turn's comparison.
      * @returns hunks for decorations, `unavailable`/`stale` with a reason, or null
      *   when the session itself is unknown.
      */
-    turnDiff(sessionId: string, path: string): Promise<RemoteChangesDiff | null>;
+    turnDiff(sessionId: string, path: string, turn?: number): Promise<RemoteChangesDiff | null>;
     /** Resolve once every queued refresh has settled, including coalesced work. */
     settled(): Promise<void>;
     /** Drop one session's ledger. */

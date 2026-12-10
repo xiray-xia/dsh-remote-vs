@@ -148,6 +148,17 @@
 
 .rvs-changes-scope-btn[aria-pressed='true']:hover { color: var(--rvs-chg-fg); }
 
+/* 轮次切换（‹/›）到头置灰：与选中态同色系，不另起一套禁用色。 */
+.rvs-changes-scope-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.rvs-changes-scope-btn:disabled:hover {
+  background-color: transparent;
+  color: var(--rvs-chg-fg3);
+}
+
 .rvs-changes-spacer { flex: 1 1 auto; }
 
 .rvs-changes-nav {

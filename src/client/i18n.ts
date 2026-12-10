@@ -1007,6 +1007,10 @@ const zh: Record<string, string> = {
   'changes.actions': '改动操作',
   'changes.confirmBlock': '确认保留',
   'changes.confirmedBlock': '已确认保留',
+  'changes.redoBlock': '重做这处改动',
+  'changes.redone': '已重做这处改动',
+  'changes.prevTurn': '上一轮',
+  'changes.nextTurn': '下一轮',
   // -- 点开一行时 diff 的五种可见结论
   'changes.diffTruncated': '改动内容被远端字节上限扣下，这次比较不完整（可能整篇都算改动），因此不标改动、也不能撤销。',
   'changes.diffOversized': '文件太大，Host 扣下了内容，不做行级比较（没有改动标记、也不能撤销）；可以打开文件自行查看。',
@@ -2186,6 +2190,10 @@ const en: Record<string, string> = {
   'changes.actions': 'Change actions',
   'changes.confirmBlock': 'Keep this change',
   'changes.confirmedBlock': 'Kept',
+  'changes.redoBlock': 'Redo this change',
+  'changes.redone': 'Change re-applied',
+  'changes.prevTurn': 'Previous turn',
+  'changes.nextTurn': 'Next turn',
   // -- the five visible outcomes when one row's diff is fetched
   'changes.diffTruncated': 'The remote withheld this change at its byte cap, so the comparison is incomplete (it may count the whole file as changed): nothing is marked and nothing can be reverted.',
   'changes.diffOversized': 'The file is too large and its content was withheld, so there is no line-level comparison (no change marks, no undo); open the file to read it.',

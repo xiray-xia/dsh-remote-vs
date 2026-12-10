@@ -19,6 +19,7 @@ import type {
   GitStatusDetail,
   RemoteChangedFile,
   RemoteChangesTurnView,
+  SessionTurnSummary,
   RemoteHostSummary,
   RemoteRoutingStatus,
   RemoteWorkspaceBinding,
@@ -32,7 +33,7 @@ import type { ChangeMark, ChangeSet } from './vsc/change-marks.ts'
 import { changeSetFromDiff, diffNoticeKey, noticeOfDiff, type DiffNotice } from './changes/diff-outcome.ts'
 import { applyFailureText } from './changes/apply-failure.ts'
 import { sessionDiffOutcome } from './changes/session-diff.ts'
-import { tabsToMarkStale, turnMarksStale, type MarksTab } from './changes/staleness.ts'
+import { tabsToMarkStale, turnMarksStale, type MarksTab, type TurnStalenessView } from './changes/staleness.ts'
 import { hunkRevertClearsTurn, markTurnReverted } from './changes/turn-reverted.ts'
 import { undoContext, type UndoContext } from './changes/undo-context.ts'
 import { changeOriginForTab, forgetChangeOrigin, rememberChangeOrigin, resolveUndoTarget } from './changes/undo-target.ts'
@@ -258,6 +259,32 @@ interface State {
    * outlive every status the panel adopts, and only the store sees those.
    */
   untrackedDirs: DirExpansions
+  /**
+   * 最近一次成功的**块级**撤销，待「重做」正向重放（见 `redoChange`）。
+   *
+   * 单槽：新一次块撤销覆盖旧的；整文件撤销（`revertFileChanges`）**不进此槽**——
+   * 它没有单一 hunk 补丁可正向重放，且累计轴补丁含会话期间的手工编辑，本次不做。
+   * 失效规则（任一命中即清空；另有点击时的全部门禁复验兜底）：
+   * 文档被编辑（dirty / 标记过期）、标签页关闭、活动标签页切换到别的页、
+   * 同文件发生整文件撤销、重做成功、重做时上下文被拒。文件在槽外被改过而
+   * 上述都没发生时，正向补丁会在远端因上下文对不上被拒——那次失败同样清槽，
+   * 不自动重试、也不猜别的落点。
+   */
+  lastBlockUndo: BlockUndoRecord | undefined
+}
+
+/** 一次成功块撤销的待重做记录（store 单槽，见 `State.lastBlockUndo`）。 */
+export interface BlockUndoRecord {
+  /** 撤销时所在的标签页；重做只对同一标签页可用（与 `undoContext` 的按页发布对齐）。 */
+  tabId: string
+  /** 该标签页的文件远端绝对路径（与 `tabId` 一起核对，防标签页身份漂移）。 */
+  path: string
+  /** 被反向应用回去的那块正向补丁原文；重做时以正向 apply 重放它。 */
+  patch: string
+  /** 撤销时的行锚点；重做成功后把光标送回同一处。 */
+  line: number
+  /** 撤销坐标快照（与 `undoContext()` 同源字段：会话/绑定/主机/仓库根/轴/轮次）。 */
+  origin: UndoContext
 }
 
 /** The sidebar rail destinations. */
@@ -577,6 +604,7 @@ const state: State = {
   terminalRequest: undefined,
   commitFocus: undefined,
   untrackedDirs: new Map(),
+  lastBlockUndo: undefined,
 }
 
 /** Everything a view can read, plus the actions. */
@@ -616,6 +644,8 @@ export interface ExplorerValue {
   tabs: EditorTab[]
   activeTab: EditorTab | undefined
   activeTabId: string | undefined
+  /** 最近一次块级撤销的待重做记录（信息栏「重做」按钮的判据；见 `State.lastBlockUndo`）。 */
+  lastBlockUndo: BlockUndoRecord | undefined
   revision: number
   /** Effective editor mount: the floating window wins over the base surface. */
   editorSurface: EditorSurface
@@ -729,6 +759,11 @@ export interface ExplorerValue {
    */
   undoChange: (tabId: string, mark: ChangeMark) => Promise<void>
   /**
+   * 重做最近一次块级撤销（信息栏「重做」；正向重放被撤销的那块补丁）。
+   * 只认 `lastBlockUndo` 里绑在该标签页上的那一份，过门禁后才发远端写。
+   */
+  redoChange: (tabId: string) => Promise<void>
+  /**
    * 撤销本会话对某个文件的**全部**改动（改动面板那一行的动作）。
    *
    * @returns 远端是否真的写了（`false` = 被某道门拒了，文件未变）。
@@ -822,6 +857,7 @@ function build(): ExplorerValue {
     tabs: state.tabs,
     activeTab: state.tabs.find(item => item.id === state.activeTabId),
     activeTabId: state.activeTabId,
+    lastBlockUndo: state.lastBlockUndo,
     revision: state.revision,
     editorSurface: effectiveEditorSurface(state.editorSurface, state.floatOpen),
     floatOpen: state.floatOpen,
@@ -862,6 +898,7 @@ function build(): ExplorerValue {
     gotoChange,
     markChangeStale,
     undoChange,
+    redoChange,
     revertFileChanges,
     saveTab,
     dismissConflict,
@@ -881,6 +918,17 @@ function publish(): void {
 }
 
 function patch(next: Partial<State>): void {
+  /*
+   * 活动标签页一旦切到别的页，块重做的待重做记录随之失效：它绑的是撤销时
+   * 那个标签页的 provenance，人已经在看别的文件时再留着一个看不见的可用槽，
+   * 只会让"回来点重做"落到一份过期的上下文上。只在活动页真的变了时触发；
+   * 同页内的 patch（刷新标记、保存状态…）不误伤。
+   */
+  if (state.lastBlockUndo !== undefined && next.lastBlockUndo === undefined
+    && next.activeTabId !== undefined && next.activeTabId !== state.activeTabId
+    && next.activeTabId !== state.lastBlockUndo.tabId) {
+    next = { ...next, lastBlockUndo: undefined }
+  }
   Object.assign(state, next)
   publish()
 }
@@ -3015,7 +3063,12 @@ export function closeTab(id: string): void {
   const activeTabId = state.activeTabId === id
     ? (next[Math.min(index, next.length - 1)]?.id ?? next[next.length - 1]?.id)
     : state.activeTabId
-  patch({ tabs: next, activeTabId })
+  patch({
+    tabs: next,
+    activeTabId,
+    // 关掉待重做所在的标签页，槽随页而去（重开同文件是新上下文，不复活旧槽）。
+    ...(state.lastBlockUndo?.tabId === id ? { lastBlockUndo: undefined } : {}),
+  })
   // Closing the LAST file returns to the directory: an empty editor page (or a
   // full-width tab with nothing in it) is where a reader has no next action.
   // Dirty tabs still go through the pane's confirmation before they get here.
@@ -3029,6 +3082,9 @@ export function closeTab(id: string): void {
 }
 
 export function updateTab(id: string, next: Partial<EditorTab>): void {
+  // 文档被编辑（dirty）即失效待重做：缓冲区已与撤销后的磁盘脱钩，正向补丁
+  // 的上下文不再描述这份内容，先保存也救不回来（保存后的内容同样对不上）。
+  if (next.dirty === true) clearLastBlockUndo(id)
   patchTab(id, next)
 }
 
@@ -3607,6 +3663,8 @@ export function gotoChange(tabId: string, dir: 1 | -1): number | undefined {
  * 重新拉数据是上层的事，仓库在这一层不发起任何请求。
  */
 export function markChangeStale(tabId: string): void {
+  // 文档已与磁盘脱钩（本地编辑或面板轮询判定）：待重做的正向补丁上下文同样不再成立。
+  clearLastBlockUndo(tabId)
   const tab = state.tabs.find(item => item.id === tabId)
   if (tab === undefined || tab.changeStale === true) return
   patchTab(tabId, { changeStale: true })
@@ -3667,10 +3725,25 @@ export function syncChangeSetStaleness(
    * - 不传 `listedAt`（`turnView.at` 是关闭时刻、`changeSetAt` 是点击时刻，传了会
    *   让判据恒假 —— 审核 S1 的第一半）；
    * - 轮次翻篇直接判过期（`origin.turn !== turnView.turn`），否则旧轮标记永久脱离
-   *   校验（S1 的第二半）。
+   *   校验（S1 的第二半）——但"翻篇"现在按轮次号判断：标记属于哪个轮次，就拿
+   *   哪一轮的冻结行来比（保留列表里找得到时）；找不到（已被 Host 淘汰、或
+   *   Host 还没给过历史）才按最新轮判，必然过期（`turnMarksStale` 的轮次门）。
    */
+  const latestTurn = turnView?.turn
+  const latestTurnView: TurnStalenessView | undefined = turnView
   for (const row of turnRows) {
     if (row.stale === true) continue
+    const marksTurn = changeOriginForTab(row.id)?.turn
+    const ownTurn = marksTurn === undefined || marksTurn === latestTurn
+      ? undefined
+      : rememberedTurnSummaries(sessionId)?.find(entry => entry.turn === marksTurn)
+    const turnView: TurnStalenessView | undefined = ownTurn === undefined
+      ? latestTurnView
+      : {
+          turn: ownTurn.turn,
+          files: ownTurn.files,
+          ...(ownTurn.truncated === true ? { truncated: true as const } : {}),
+        }
     if (turnMarksStale(row, changeOriginForTab(row.id)?.turn, turnView)) markChangeStale(row.id)
   }
 }
@@ -3827,6 +3900,57 @@ function rememberLatestTurn(sessionId: string, turn: number): void {
 }
 
 /**
+ * Each session's retained turn summaries, as last reported by its panel poll.
+ *
+ * `syncChangeSetStaleness` judges a turn-scope tab against ITS OWN turn's rows
+ * (see there), and the summary that carries those rows only passes through the
+ * dock — so the dock records them here on every poll, the same way
+ * `latestTurns` is recorded. Bounded like `latestTurns`; entries are replaced
+ * wholesale by the next poll, and an older host's missing field clears them.
+ */
+const turnSummariesBySession = new Map<string, readonly SessionTurnSummary[]>()
+
+/** Record one session's retained turns (or forget them when the host sends none). */
+export function rememberTurnSummaries(sessionId: string, turns: readonly SessionTurnSummary[] | undefined): void {
+  if (turns === undefined) {
+    turnSummariesBySession.delete(sessionId)
+    return
+  }
+  turnSummariesBySession.delete(sessionId)
+  if (turnSummariesBySession.size >= LATEST_TURNS_CAP) {
+    const oldest = turnSummariesBySession.keys().next().value
+    if (oldest !== undefined) turnSummariesBySession.delete(oldest)
+  }
+  turnSummariesBySession.set(sessionId, turns)
+}
+
+function rememberedTurnSummaries(sessionId: string): readonly SessionTurnSummary[] | undefined {
+  return turnSummariesBySession.get(sessionId)
+}
+
+/**
+ * 记下最近一次成功块撤销的待重做记录（单槽，新记覆盖旧记）。
+ *
+ * 只在块级撤销成功时调用：整文件撤销不进这个槽（见 `State.lastBlockUndo`
+ * 的边界说明）。单独成函数也是因为 `undoChange` 里有个同名局部变量 `patch`
+ * （补丁原文），直接调全局 `patch()` 会被遮蔽。
+ */
+function rememberLastBlockUndo(record: BlockUndoRecord): void {
+  patch({ lastBlockUndo: record })
+}
+
+/**
+ * 丢弃待重做记录：`tabId` 给定且与槽不符时不动（那是更新的一次撤销）。
+ * 不给 `tabId` 时无条件清空（同文件整文件撤销后调用）。
+ */
+function clearLastBlockUndo(tabId?: string): void {
+  const slot = state.lastBlockUndo
+  if (slot === undefined) return
+  if (tabId !== undefined && slot.tabId !== tabId) return
+  patch({ lastBlockUndo: undefined })
+}
+
+/**
  * 每 tab 一份改动标记刷新的序号（审核 NIT-4）：没有守卫时，并发刷新里
  * 后完成者可能拿着更旧的磁盘快照覆盖先完成者。写法与 `latestTurns` 对齐
  * （有界 Map）；被逐出后在飞的旧响应只会被当作过期丢弃一次，不会误判。
@@ -3863,6 +3987,12 @@ async function refreshChangeSet(tabId: string, context: UndoContext, quietTurnSt
   if (tab === undefined || tab.kind !== 'file') return
   const ticket = nextChangeSetRefreshSeq(tabId)
   const turnScope = context.scope === 'turn'
+  /*
+   * 显式轮次（origin 带了 turn 号，含历史轮次）就重取**那一轮**的冻结比较；
+   * 没带 turn 号的本轮来源保持老语义——取最新轮，成功后把 provenance 的轮次
+   * 前进到最新轮（S1）。混用会把历史轮标记悄悄换成最新轮的补丁，反之亦然。
+   */
+  const requestedTurn = turnScope ? context.turn : undefined
   try {
     /*
      * Re-read the SAME axis the marks came from. A turn-scope tab rebuilt from the
@@ -3871,7 +4001,7 @@ async function refreshChangeSet(tabId: string, context: UndoContext, quietTurnSt
      * disagree with the turn list on every poll.
      */
     const diff = turnScope
-      ? await api.changes.turnDiff(context.sessionId, tab.fullPath, state.repoSubdir)
+      ? await api.changes.turnDiff(context.sessionId, tab.fullPath, state.repoSubdir, requestedTurn)
       : await api.changes.diff(context.sessionId, tab.fullPath, state.repoSubdir)
     // 更新的刷新已经发起过：这份响应是旧快照，不 apply、不 toast。
     if (ticket !== changeSetRefreshSeq.get(tabId)) return
@@ -3902,13 +4032,15 @@ async function refreshChangeSet(tabId: string, context: UndoContext, quietTurnSt
     const built = changeSetFromDiff(diff, `${tab.fullPath}@${turnScope ? 'turn' : 'session'}@${Date.now()}`, { path: tab.fullPath })
     applyChangeSet(tabId, built.set)
     /*
-     * A turn-scope re-read fetches the CURRENT turn's comparison (the host only
-     * ever holds one). Recording that turn on the provenance is what keeps the
-     * marks from being instantly judged stale the moment a new turn has closed —
-     * they now describe the current turn, not the one the click happened in
-     * (review S1: `origin.turn` used to stay pinned to the old turn forever).
+     * Only the no-explicit-turn re-read above fetched the CURRENT turn's
+     * comparison, so only there does the provenance advance to it (review S1:
+     * `origin.turn` used to stay pinned to the turn of the click forever, and
+     * the fresh marks were judged stale the moment a new turn closed). An
+     * explicit-turn re-read fetched THAT turn, so its provenance already names
+     * the right turn and must not be advanced — advancing it would relabel a
+     * historical turn's marks (and their patches) as the latest turn's.
      */
-    if (turnScope) {
+    if (turnScope && context.turn === undefined) {
       const current = latestTurnOf(context.sessionId)
       if (current !== undefined && current !== context.turn) {
         rememberChangeOrigin(tabId, { ...context, turn: current })
@@ -4025,6 +4157,19 @@ export async function undoChange(tabId: string, mark: ChangeMark): Promise<void>
   if (clearsTurn && context.turn !== undefined) {
     markTurnReverted(context.sessionId, context.turn, tab.fullPath)
   }
+  /*
+   * 记下这次成功的块撤销，供信息栏「重做」正向重放（见 `redoChange`）。
+   * 只记块级这一路：整文件撤销（`revertFileChanges`）不进此槽，本次不做。
+   * 记在刷新标记之前无关紧要（刷新路径不清槽），但必须在任何失败分支之后——
+   * 只有远端真写成功了才配进槽。
+   */
+  rememberLastBlockUndo({
+    tabId,
+    path: tab.fullPath,
+    patch,
+    line: mark.from,
+    origin: context,
+  })
   // Refresh the marks instead of dropping them, and put the caret back where the
   // revert happened.
   //
@@ -4056,6 +4201,102 @@ export async function undoChange(tabId: string, mark: ChangeMark): Promise<void>
 }
 
 /**
+ * 重做最近一次块级撤销：把刚被 `git apply -R` 撤掉的那块补丁**正向**应用回去。
+ *
+ * 与撤销共用同一执行面（`applyHunk` 的临时文件 + `git apply`，见
+ * `scm/actions.ts`），只是方向为正向、且为工作区 apply（`forward`，不是进
+ * 索引的 `stage`）。门禁顺序与 `undoChange` 对齐：槽必须绑在当前标签页、
+ * 缓冲区必须干净、标记不能过期、坐标复验（绑定/会话/仓库根）必须过、链路
+ * 不能已断。任一门拒绝都**不发远端写**；上下文类的失败（文件在槽外被改过）
+ * 由 `git apply` 自己拒绝，失败后清槽、不自动重试。
+ *
+ * 成功后走撤销的同一条收尾：清槽 → 重读文件 → 按原轴刷新标记（quietTurnStale
+ * 与撤销成功路径同理）→ 光标回撤销时的行 → 提示，并强制面板重扫一次让计数
+ * 与磁盘一致。整文件撤销不在此列（它不进待重做槽，见 `State.lastBlockUndo`）。
+ */
+export async function redoChange(tabId: string): Promise<void> {
+  const slot = state.lastBlockUndo
+  if (slot === undefined || slot.tabId !== tabId) {
+    info(t('changes.undoMissing'))
+    return
+  }
+  const tab = state.tabs.find(item => item.id === tabId)
+  if (tab === undefined || tab.fullPath !== slot.path) {
+    clearLastBlockUndo(tabId)
+    info(t('changes.undoMissing'))
+    return
+  }
+  if (tab.dirty === true) {
+    clearLastBlockUndo(tabId)
+    info(t('changes.undoDirty'))
+    return
+  }
+  if (tab.changeStale === true) {
+    // 标记已过期（含文档被编辑过的情形）：补丁描述的已不是这份磁盘，清槽不重试。
+    clearLastBlockUndo(tabId)
+    info(t('changes.staleHint'))
+    return
+  }
+  /*
+   * 坐标必须还指向撤销时那个会话/绑定/仓库（与发布中的 `undoContext()` 同源
+   * 核对）：换会话后面板发布的坐标已是新会话的，槽里的旧 patch 决不能在新
+   * 会话名下重放；绑定被改名同理。任一不符都清槽拒做，不猜。
+   */
+  const context = undoContext()
+  if (context === undefined
+    || context.sessionId !== slot.origin.sessionId
+    || context.bindingId !== slot.origin.bindingId
+    || context.alias !== slot.origin.alias
+    || context.root !== slot.origin.root) {
+    clearLastBlockUndo(tabId)
+    info(t('changes.undoNoContext'))
+    return
+  }
+  const resolved = resolveUndoTarget({
+    origin: slot.origin,
+    tabPath: tab.fullPath,
+    panelSessionId: slot.origin.sessionId,
+    bindings: remoteOpenBindings().bindings,
+  })
+  if (!resolved.ok) {
+    clearLastBlockUndo(tabId)
+    info(t('changes.undoNoContext'))
+    return
+  }
+  if (connectionStateOf(slot.origin.alias) === 'error') {
+    // 链路断开不是补丁失效：文件未动，槽保留，恢复后仍可重做（与撤销离线门同理）。
+    info(t('connection.actionFailed'))
+    return
+  }
+  try {
+    await applyHunk(slot.origin.alias, slot.origin.root, slot.patch, 'forward')
+  } catch (error) {
+    if (isConnectionFailure(error)) {
+      info(t('connection.actionFailed'))
+      return
+    }
+    // 上下文已变等：与撤销失败同一套分类文案，且清槽——再点一次只会再拒一次。
+    clearLastBlockUndo(tabId)
+    const detail = error instanceof Error ? error.message.trim() : String(error).trim()
+    info(applyFailureText(detail, t) ?? t('changes.undoConflict'))
+    return
+  }
+  clearLastBlockUndo(tabId)
+  await reloadTab(tabId)
+  // quietTurnStale：成功提示由下面的 redone 承担，不叠 stale 一句（与撤销路径同理）。
+  await refreshChangeSet(tabId, slot.origin, true)
+  const after = state.tabs.find(item => item.id === tabId)
+  patchTab(tabId, {
+    line: undefined,
+    lineNonce: undefined,
+    revealHunkLine: slot.line,
+    revealHunkNonce: (after?.revealHunkNonce ?? 0) + 1,
+  })
+  info(t('changes.redone'))
+  void api.changes.list(slot.origin.sessionId, true, state.repoSubdir).catch(() => undefined)
+}
+
+/**
  * Coordinates for "undo everything this session did to this file".
  *
  * Handed over by the change panel, which is the only surface that knows both the
@@ -4083,11 +4324,14 @@ export interface RevertFileTarget {
   /**
    * For `scope: 'turn'`: which turn the row came from.
    *
-   * Used after a successful revert to hide that row from the turn list (the host's
-   * frozen delta keeps listing it, by design). **Fail-closed**: when it is omitted
-   * the row is NOT hidden — hiding is a claim about one specific turn, and guessing
-   * it (e.g. from "the latest turn seen") could hide a row in a turn the user never
-   * reverted. The only caller (the dock) always knows it.
+   * Names the turn whose comparison the patch is fetched from (by number, so a
+   * historical turn reverts against ITS frozen delta, subject to the host's
+   * freshness proof) and, after a successful revert, hides that row from that
+   * turn's list (the host's frozen delta keeps listing it, by design).
+   * **Fail-closed**: when it is omitted the row is NOT hidden — hiding is a
+   * claim about one specific turn, and guessing it (e.g. from "the latest turn
+   * seen") could hide a row in a turn the user never reverted. The only caller
+   * (the dock) always knows it.
    */
   turn?: number
 }
@@ -4136,6 +4380,7 @@ export async function revertFileChanges(target: RevertFileTarget): Promise<boole
     root: target.root,
     display: target.display,
     ...(target.scope === 'turn' ? { scope: 'turn' as const } : {}),
+    ...(target.turn === undefined ? {} : { turn: target.turn }),
   }
   /**
    * The session check inside `resolveUndoTarget` is trivially true here (the panel
@@ -4172,7 +4417,7 @@ export async function revertFileChanges(target: RevertFileTarget): Promise<boole
       // Fresh from the host: the panel's numbers may be a poll old, and the patch
       // must describe the file as it is NOW.
       const diff = target.scope === 'turn'
-        ? await api.changes.turnDiff(target.sessionId, target.path, state.repoSubdir)
+        ? await api.changes.turnDiff(target.sessionId, target.path, state.repoSubdir, target.turn)
         : await api.changes.diff(target.sessionId, target.path, state.repoSubdir)
       if (target.scope === 'turn' && diff !== null && (diff.kind === 'stale' || diff.kind === 'unavailable')) {
         // The turn's comparison is gone (the file moved on, or the host dropped
@@ -4245,6 +4490,11 @@ export async function revertFileChanges(target: RevertFileTarget): Promise<boole
   if (target.scope === 'turn' && target.turn !== undefined) {
     markTurnReverted(target.sessionId, target.turn, target.path)
   }
+  /*
+   * 整文件撤销不进待重做槽（块重做的边界，见 `State.lastBlockUndo`），但它改了
+   * 同一个文件：该文件遗留的块级补丁上下文几乎必然已失效，顺带清掉防误点。
+   */
+  if (state.lastBlockUndo?.path === target.path) clearLastBlockUndo()
   try {
     // Re-read the tab: the write took a round trip, and it may have been closed
     // (or replaced) meanwhile.

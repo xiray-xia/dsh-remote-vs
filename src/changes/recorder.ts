@@ -34,6 +34,7 @@ import type {
   RemoteChangesDiff,
   RemoteChangedFile,
   RemoteChangesSummary,
+  SessionTurnSummary,
   RemoteTimeouts,
   UnifiedHunk,
 } from '../protocol.ts'
@@ -174,7 +175,7 @@ interface FileRecord {
 }
 
 /**
- * One file's comparison for the most recent COMPLETED turn.
+ * One file's comparison for one COMPLETED turn.
  *
  * `before` is the text the file had at the previous turn's close (or, for a path
  * that only became a session change in this turn, the session baseline — see
@@ -228,6 +229,21 @@ interface TurnDelta {
   records: Map<string, TurnFileRecord>
   /** Bytes the cached hunks/patches occupy (see {@link MAX_TURN_PATCH_BYTES}). */
   bytes: number
+}
+
+/** The wire summary of one retained turn (see {@link SessionTurnSummary}). */
+function turnSummaryOf(delta: TurnDelta): SessionTurnSummary {
+  return {
+    turn: delta.turn,
+    endedAt: delta.at,
+    fileCount: delta.files.length,
+    files: delta.files,
+    added: delta.added,
+    deleted: delta.deleted,
+    cached: delta.cached,
+    ...(delta.reason === undefined ? {} : { reason: delta.reason }),
+    ...(delta.truncated === true ? { truncated: true as const } : {}),
+  }
 }
 
 /** Both sides of one path as the turn delta builder needs them. */
@@ -302,12 +318,69 @@ const DIFF_LIMITS = { perFile: DIFF_MAX_FILE_BYTES, total: DIFF_MAX_FILE_BYTES }
  * (worst case ≈ 16 MiB + 4 MiB per active session), which is why the copy says
  * "patches and hunk text" rather than "the turn's contents".
  *
- * The turn view must keep a comparison per changed file until the next turn
- * closes (that is what `turnDiff` serves without re-reading the remote). 4 MiB
- * fits a large refactor's patches; crossing it disables per-turn hunks for the
- * session (see {@link Ledger.turnDisabled}) rather than thrashing the budget.
+ * The turn view keeps a comparison per changed file for each RETAINED turn
+ * (that is what `turnDiff` serves without re-reading the remote); how many
+ * turns are retained is bounded separately (see
+ * {@link MAX_TURN_HISTORY_TURNS}). 4 MiB fits a large refactor's patches;
+ * crossing it disables per-turn hunks for the rest of the session (see
+ * {@link Ledger.turnDisabled}) rather than thrashing the budget.
  */
 const MAX_TURN_PATCH_BYTES = 4 * 1024 * 1024
+
+/**
+ * How many COMPLETED turns the ledger retains for the panel's turn switcher:
+ * the current delta plus {@link Ledger.turnHistory}, newest first.
+ *
+ * Five turns of "what did that round change" is a review window, not an audit
+ * trail — each retained turn also holds both texts per record, so the count
+ * stays small whatever a session does. A turn pushed past this limit is gone
+ * for the rest of the session (`turnDiff` answers `unavailable` for it).
+ */
+export const MAX_TURN_HISTORY_TURNS = 5
+
+/**
+ * Patch-byte budget across ALL retained turns (current delta included).
+ *
+ * Counted in the same unit the per-turn budget uses — each delta's patch plus
+ * hunk-line bytes ({@link TurnDelta.bytes}) — so the resident patch text of
+ * the whole history stays near 24 MiB worst case. Eviction runs only at
+ * rotation (a new turn closing) and always drops the OLDEST turn first; the
+ * current (latest) turn is never evicted by this budget, however large it is.
+ */
+export const MAX_TURN_HISTORY_BYTES = 24 * 1024 * 1024
+
+/**
+ * Trim a newest-first turn history to the retention budgets.
+ *
+ * Pure so the gates can pin the eviction rule without a host: the history is
+ * cut from its OLDEST end (the tail) until both the turn count (current turn
+ * included) and the byte total (current turn's bytes included) fit. The
+ * current turn itself is never in the list being trimmed, so it cannot be
+ * evicted here — even when it alone exceeds the byte budget.
+ *
+ * @param history - previous turns' deltas, newest first.
+ * @param currentBytes - patch bytes of the current (latest) delta.
+ * @param maxTurns - retained turns in total, current included.
+ * @param maxBytes - patch-byte budget across all retained turns.
+ * @returns the surviving history, still newest first (a fresh array).
+ */
+export function trimTurnHistory<T extends { bytes: number }>(
+  history: readonly T[],
+  currentBytes: number,
+  maxTurns: number = MAX_TURN_HISTORY_TURNS,
+  maxBytes: number = MAX_TURN_HISTORY_BYTES,
+): T[] {
+  const kept = [...history]
+  let total = currentBytes
+  for (const delta of kept) total += delta.bytes
+  const maxHistory = Math.max(0, maxTurns - 1)
+  while (kept.length > 0 && (kept.length > maxHistory || total > maxBytes)) {
+    const dropped = kept.pop()
+    if (dropped === undefined) break
+    total -= dropped.bytes
+  }
+  return kept
+}
 
 /**
  * Bounds of the self-heal window (see {@link selfHealMaxAge}).
@@ -482,6 +555,16 @@ interface Ledger {
   turnAfterTruncated: boolean
   /** The most recent completed turn's delta (what `summary().turnView` reports). */
   turnDelta: TurnDelta | undefined
+  /**
+   * Previous completed turns' deltas, newest first (the current one stays in
+   * `turnDelta` and is NOT repeated here).
+   *
+   * Filled only at rotation — `closeTurn` landing a NEWER turn pushes the
+   * delta it replaced in here, trimmed by {@link trimTurnHistory}. A
+   * correction (`correctTurn`) rebuilds the CURRENT turn in place and never
+   * rotates. Cleared with the rest of the observation on a root move.
+   */
+  turnHistory: TurnDelta[]
   /**
    * The snapshot the CURRENT delta was computed against.
    *
@@ -663,6 +746,15 @@ export class SessionChanges {
           ...(ledger.turnDelta.provisional ? { pending: true as const } : {}),
         },
       }),
+      /*
+       * The retained history rides along so the panel's turn switcher needs no
+       * second request: newest first, the current turn (also `turnView` above)
+       * followed by `turnHistory`. Omitted until the first turn has closed,
+       * exactly like `turnView`.
+       */
+      ...(ledger.turnDelta === undefined ? {} : {
+        turns: [turnSummaryOf(ledger.turnDelta), ...ledger.turnHistory.map(turnSummaryOf)],
+      }),
     }
   }
 
@@ -808,7 +900,8 @@ export class SessionChanges {
   }
 
   /**
-   * One file's comparison for the most recent COMPLETED turn.
+   * One file's comparison for one COMPLETED turn — the most recent one by
+   * default, or the retained turn a `turn` argument names.
    *
    * Same shape as {@link diff} (the editor paints both the same way), but the
    * "before" side is the previous turn's close instead of the session baseline.
@@ -822,13 +915,25 @@ export class SessionChanges {
    *
    * @param sessionId - live session owning the ledger.
    * @param path - the file's remote absolute path (as listed in `turnView.files`).
+   * @param turn - absolute turn number to serve; omitted = the latest completed
+   *   turn (the only behaviour an older client knows). A turn that is no longer
+   *   retained answers `unavailable`, never a neighbouring turn's comparison.
    * @returns hunks for decorations, `unavailable`/`stale` with a reason, or null
    *   when the session itself is unknown.
    */
-  async turnDiff(sessionId: string, path: string): Promise<RemoteChangesDiff | null> {
+  async turnDiff(sessionId: string, path: string, turn?: number): Promise<RemoteChangesDiff | null> {
     const ledger = this.ledgers.get(sessionId)
     if (ledger === undefined) return null
-    const delta = ledger.turnDelta
+    /*
+     * Which completed turn to serve. An explicit turn resolves against the
+     * retained history (current first, then `turnHistory`); for an OLD turn the
+     * freshness read below compares against THAT turn's `after`, so a file a
+     * later turn touched answers `stale` — the frozen hunks of an old turn are
+     * only ever served while the disk still matches them exactly.
+     */
+    const delta = turn === undefined
+      ? ledger.turnDelta
+      : [ledger.turnDelta, ...ledger.turnHistory].find(candidate => candidate?.turn === turn)
     const display = delta?.records.get(path)?.display ?? displayUnder(ledger.root, path)
     if (delta === undefined) {
       return {
@@ -836,7 +941,9 @@ export class SessionChanges {
         path,
         display,
         hunks: [],
-        reason: 'no turn has closed since this session started',
+        reason: turn === undefined
+          ? 'no turn has closed since this session started'
+          : `turn ${turn} is not retained (only the most recent ${MAX_TURN_HISTORY_TURNS} completed turns are kept)`,
       }
     }
     if (!delta.cached) {
@@ -1105,6 +1212,7 @@ export class SessionChanges {
     ledger.turnAfter = undefined
     ledger.turnAfterTruncated = false
     ledger.turnDelta = undefined
+    ledger.turnHistory = []
     ledger.turnBefore = undefined
     ledger.turnBeforeTruncated = false
     ledger.turnProvisional = false
@@ -1212,6 +1320,7 @@ export class SessionChanges {
       turnAfter: undefined,
       turnAfterTruncated: false,
       turnDelta: undefined,
+      turnHistory: [],
       turnBefore: undefined,
       turnBeforeTruncated: false,
       turnProvisional: false,
@@ -1509,7 +1618,29 @@ export class SessionChanges {
      */
     const previousUncorrected = ledger.turnProvisional
     const built = this.buildTurnDelta(root, turn, collected.now, entries, records, known, partial, truncated)
+    const previous = ledger.turnDelta
     this.storeTurnDelta(ledger, built, previousUncorrected)
+    /*
+     * Rotate the delta this close replaced into the bounded history — HERE
+     * and nowhere else: a correction rebuilds the SAME turn in place and must
+     * never rotate, and a failed collect above lands nothing to rotate. The
+     * replaced delta is frozen as-is (its rows are its turn's rows), except
+     * that a still-provisional one can now never be corrected: it stops
+     * claiming `pending` and declares itself incomplete instead (its missing
+     * slow-scan files are a permanent gap in THIS view, which the successor's
+     * `truncated` mark already names from the other side).
+     */
+    if (previous !== undefined && previous.turn !== built.turn) {
+      if (previous.provisional) {
+        previous.provisional = false
+        previous.truncated = true
+      }
+      const current = ledger.turnDelta
+      ledger.turnHistory = trimTurnHistory(
+        [previous, ...ledger.turnHistory],
+        current?.cached === true ? current.bytes : 0,
+      )
+    }
     if (built.overflow) return
     ledger.turnBefore = known
     ledger.turnBeforeTruncated = partial

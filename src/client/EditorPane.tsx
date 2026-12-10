@@ -1441,6 +1441,23 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
                       <IconSave size={13} />
                     </IconButton>
                   )}
+                  {/*
+                    块级「重做」：只在刚撤销过一块、且槽绑在当前标签页与当前会话时
+                    出现（槽的失效规则见 store 的 `State.lastBlockUndo`）。字形与
+                    大纲的 `≡` 同一套行内做法，不另引图标组件。
+                  */}
+                  {store.lastBlockUndo !== undefined
+                    && store.lastBlockUndo.tabId === activeTab.id
+                    && store.lastBlockUndo.path === activeTab.fullPath
+                    && store.lastBlockUndo.origin.sessionId === chat.sessionId && (
+                    <IconButton
+                      title={t('changes.redoBlock')}
+                      onClick={() => { void store.redoChange(activeTab.id) }}
+                      disabled={offline || activeTab.loading || activeTab.dirty || activeTab.changeStale === true}
+                    >
+                      <span className="rvs-glyph-text">↪</span>
+                    </IconButton>
+                  )}
                   {/* 大纲：只对文本文件出现。`≡` 是行内字形（与 blame 的 `B`、
                       浮窗的图标同一套做法），不额外引一个图标组件。 */}
                   {!activeTab.image && !activeTab.binary && !isBytePreview(previewKind) && (

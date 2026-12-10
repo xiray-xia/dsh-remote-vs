@@ -239,7 +239,7 @@ export declare function removeRemoteCommand(workdir: string, name: string): stri
 export declare function setRemoteUrlCommand(workdir: string, name: string, url: string): string;
 /** Initialize a repository in place. */
 export declare function initCommand(workdir: string): string;
-export declare function applyPatchCommand(workdir: string, patchPath: string, mode: 'stage' | 'unstage' | 'revert'): string;
+export declare function applyPatchCommand(workdir: string, patchPath: string, mode: 'stage' | 'unstage' | 'revert' | 'forward'): string;
 /** Enclosing repository root from `rev-parse --show-toplevel`. */
 export declare function parseRepoRoot(stdout: string): string | undefined;
 /** One strict probe's answer (see `repoProbeDetailCommand`). */

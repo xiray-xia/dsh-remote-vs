@@ -210,12 +210,13 @@ export declare function unstagePaths(alias: string, root: string, paths: readonl
  */
 export declare function discardPaths(alias: string, root: string, tracked: readonly string[], untracked: readonly string[]): Promise<void>;
 /**
- * Apply one hunk: into the index (`stage`), out of the index (`unstage`), or
- * out of the worktree (`revert`). The patch travels as a temp file because
- * the exec route has no stdin channel — which also keeps the patch text away
- * from shell quoting entirely.
+ * Apply one hunk: into the index (`stage`), out of the index (`unstage`), out
+ * of the worktree (`revert`), or back into the worktree (`forward`, the
+ * block-redo replay of a just-reverted patch). The patch travels as a temp
+ * file because the exec route has no stdin channel — which also keeps the
+ * patch text away from shell quoting entirely.
  */
-export declare function applyHunk(alias: string, root: string, patch: string, mode: 'stage' | 'unstage' | 'revert'): Promise<void>;
+export declare function applyHunk(alias: string, root: string, patch: string, mode: 'stage' | 'unstage' | 'revert' | 'forward'): Promise<void>;
 /** Create a commit. */
 export declare function commitAll(alias: string, root: string, message: string, amend?: boolean): Promise<string>;
 /** Last commit message (drives the amend flow). */

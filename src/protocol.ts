@@ -911,13 +911,18 @@ export interface RemoteChangedFile {
 }
 
 /**
- * The most recent COMPLETED turn, as the review panel switches to it.
+ * The most recent COMPLETED turn, as the review panel switches to it — the
+ * DEFAULT selection of the bounded per-turn history (see
+ * {@link SessionTurnSummary} / {@link RemoteChangesSummary.turns}).
  *
  * "This turn" is answered from the ledger's own turn boundaries: the host keeps
  * every listed path's text at each turn close and compares the next close
- * against it. Deliberately ONE turn deep — a per-turn history would need the
- * full text of every file at every boundary, and the panel's job is "what did
- * the turn I just ran change", not a time machine.
+ * against it. The host retains a BOUNDED history of completed turns (the most
+ * recent five, further trimmed by a patch-byte budget — eviction drops the
+ * oldest first), so the panel can switch between them; anything older is gone
+ * and a `turnDiff` for it answers `unavailable`. This is a short review
+ * window, not a time machine: the frozen comparisons are only honoured while
+ * the file on disk still matches the turn's close (the `stale` verdict).
  */
 export interface RemoteChangesTurnView {
   /** Turn number the delta describes (0 = no turn has closed yet). */
@@ -964,6 +969,40 @@ export interface RemoteChangesTurnView {
    * up.
    */
   pending?: true
+}
+
+/**
+ * One COMPLETED turn in the bounded per-turn history (newest first on the wire).
+ *
+ * The selector in the panel header is built from these: `turn` is the absolute
+ * turn number a `turnDiff` request names, `endedAt` is when that turn's delta
+ * was frozen, and `fileCount`/`added`/`deleted` describe its rows without
+ * fetching anything. `files` carries the turn's frozen rows themselves (the
+ * same shape as {@link RemoteChangesTurnView.files}) so switching turns never
+ * needs a second op; hunks still come from `turnDiff` per file.
+ *
+ * Only the most recent five completed turns are retained (plus a patch-byte
+ * budget that evicts the oldest first); a turn absent here is gone for the
+ * rest of the session. The newest entry duplicates `turnView`'s summary data
+ * on purpose: older clients keep reading `turnView` exactly as before.
+ */
+export interface SessionTurnSummary {
+  /** Absolute turn number this entry describes. */
+  turn: number
+  /** Wall-clock ms when this turn's delta was computed (its close). */
+  endedAt: number
+  /** How many files the turn changed (`files.length`). */
+  fileCount: number
+  /** The turn's frozen rows (this turn's counts, not the session total). */
+  files: RemoteChangedFile[]
+  added: number
+  deleted: number
+  /** Whether per-file hunks behind `turnDiff` are cached (see the turn view). */
+  cached: boolean
+  /** Why `cached` is false, when it is. */
+  reason?: string
+  /** The turn's row list is incomplete (see `RemoteChangesTurnView.truncated`). */
+  truncated?: true
 }
 
 /**
@@ -1037,6 +1076,16 @@ export interface RemoteChangesSummary {
    * shown. A client that does not know the field ignores it.
    */
   turnView?: RemoteChangesTurnView
+  /**
+   * The bounded history of completed turns, newest first — the newest entry is
+   * the same turn `turnView` describes.
+   *
+   * Optional for the same reason as `turnView`: an older host (or a session
+   * with no closed turn yet) omits it and the panel shows only the latest
+   * turn. `turnDiff` accepts a `turn` naming one of these; a number that is
+   * not retained answers `unavailable` instead of guessing.
+   */
+  turns?: SessionTurnSummary[]
 }
 
 /** One file's whole-session comparison, ready for editor decorations. */
