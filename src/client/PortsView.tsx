@@ -294,9 +294,16 @@ export function PortsView(props: {
   t: (key: string) => string
   hosts: RemoteHostSummary[]
   visible: boolean
+  /**
+   * The active workspace binding's host alias (follows session switches via
+   * the store): the panel's host adopts it when it changes. Absent/'' = no
+   * binding to follow, the remembered pick stands.
+   */
+  followAlias?: string
 }): ReactNode {
   const t = props.t
-  const [alias, setAlias] = useState<string>(readAlias)
+  const [alias, setAlias] = useState<string>(() =>
+    props.followAlias !== undefined && props.followAlias !== '' ? props.followAlias : readAlias())
   const [forwards, setForwards] = useState<RemoteForwardState[] | undefined>(undefined)
   const [forwardError, setForwardError] = useState<string | undefined>(undefined)
   const [listen, setListen] = useState<RemoteListenPortsResult | undefined>(undefined)
@@ -370,6 +377,16 @@ export function PortsView(props: {
       // Ignore: the picker still works, the choice just does not survive.
     }
   }, [effectiveAlias])
+
+  // Follow the session's workspace host, like the terminal panel: a session
+  // switch re-points this panel even if the user picked another host here
+  // by hand. A manual pick after the adopt sticks until the NEXT switch —
+  // this effect deliberately depends on `followAlias` alone, never `alias`.
+  useEffect(() => {
+    if (props.followAlias !== undefined && props.followAlias !== '' && props.followAlias !== alias) {
+      setAlias(props.followAlias)
+    }
+  }, [props.followAlias])
 
   const reloadForwards = useCallback(async (host: string): Promise<void> => {
     if (host === '') return

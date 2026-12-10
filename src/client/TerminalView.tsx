@@ -213,6 +213,12 @@ export function TerminalView(props: {
   visible: boolean
   /** A pending "open a terminal here" request from the search results' menu. */
   request?: TerminalRequest
+  /**
+   * The active workspace binding's host alias (follows session switches via
+   * the store): the new-terminal default host adopts it when it changes.
+   * Absent/'' = no binding to follow, the remembered pick stands.
+   */
+  followAlias?: string
 }): ReactNode {
   const t = props.t
   /** This mounted surface's identity in the one-owner arbitration (see above). */
@@ -224,7 +230,8 @@ export function TerminalView(props: {
     subscribeTerminalOwner,
     () => terminalSurfaceOwnedBy(terminalOwner, surfaceId.current),
   )
-  const [alias, setAlias] = useState<string>(readAlias)
+  const [alias, setAlias] = useState<string>(() =>
+    props.followAlias !== undefined && props.followAlias !== '' ? props.followAlias : readAlias())
   /**
    * Shared terminal type size (every tab follows it, hidden ones included).
    * Read through the store rather than local state: the terminal panel renders
@@ -298,6 +305,17 @@ export function TerminalView(props: {
       // Storage unavailable (private mode): this session keeps working without it.
     }
   }, [effectiveAlias, owner])
+
+  // Follow the session's workspace host: a session switch (which moves the
+  // active binding, and with it `followAlias`) re-points the new-terminal
+  // default even if the user picked another host here by hand. A manual
+  // pick made AFTER the adopt sticks until the NEXT switch — so this
+  // effect deliberately depends on `followAlias` alone, never on `alias`.
+  useEffect(() => {
+    if (props.followAlias !== undefined && props.followAlias !== '' && props.followAlias !== alias) {
+      setAlias(props.followAlias)
+    }
+  }, [props.followAlias])
 
   useEffect(() => {
     // Only the owner persists: two instances writing one key is last-writer-wins

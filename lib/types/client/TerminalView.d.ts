@@ -54,4 +54,10 @@ export declare function TerminalView(props: {
     visible: boolean;
     /** A pending "open a terminal here" request from the search results' menu. */
     request?: TerminalRequest;
+    /**
+     * The active workspace binding's host alias (follows session switches via
+     * the store): the new-terminal default host adopts it when it changes.
+     * Absent/'' = no binding to follow, the remembered pick stands.
+     */
+    followAlias?: string;
 }): ReactNode;

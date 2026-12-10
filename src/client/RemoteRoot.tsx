@@ -145,6 +145,9 @@ const selectShellStore = (snapshot: ExplorerValue) => ({
   workspaces: snapshot.workspaces,
   routing: snapshot.routing,
   workspace: snapshot.workspace,
+  // The active binding's host alias: the terminal/ports panels' default host
+  // follows it (session switches move the workspace, this follows along).
+  alias: snapshot.alias,
   aliasPaths: snapshot.aliasPaths,
   error: snapshot.error,
   repoRoot: snapshot.repoRoot,
@@ -531,11 +534,11 @@ function Shell(props: { ctx: Context; visible: boolean }): ReactNode {
       case 'terminal':
         // The terminal draws its own header + tab strip, so it takes the whole
         // slot (no extra padding wrapper).
-        return <MemoTerminalView t={t} hosts={store.hosts} visible={panelLive('terminal')} request={store.terminalRequest} />
+        return <MemoTerminalView t={t} hosts={store.hosts} followAlias={store.alias} visible={panelLive('terminal')} request={store.terminalRequest} />
       case 'ports':
         // Same shape as the terminal: its own header (host picker + refresh) and
         // its own scroller, so no viewpad wrapper either.
-        return <MemoPortsView t={t} hosts={store.hosts} visible={panelLive('ports')} />
+        return <MemoPortsView t={t} hosts={store.hosts} followAlias={store.alias} visible={panelLive('ports')} />
       case 'monitor':
         // Live host metrics: own header (scope picker + refresh/pause) and its
         // own scroller. Cross-host by design, so it reads `store.hosts` rather

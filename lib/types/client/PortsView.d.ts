@@ -27,4 +27,10 @@ export declare function PortsView(props: {
     t: (key: string) => string;
     hosts: RemoteHostSummary[];
     visible: boolean;
+    /**
+     * The active workspace binding's host alias (follows session switches via
+     * the store): the panel's host adopts it when it changes. Absent/'' = no
+     * binding to follow, the remembered pick stands.
+     */
+    followAlias?: string;
 }): ReactNode;
