@@ -244,6 +244,7 @@ const selectHistoryStore = (snapshot: ExplorerValue) => ({
   afterWrite: snapshot.afterWrite,
   openCommitFile: snapshot.openCommitFile,
   revealInExplorer: snapshot.revealInExplorer,
+  revealFileInExplorer: snapshot.revealFileInExplorer,
   openTerminalAt: snapshot.openTerminalAt,
   commitFocus: snapshot.commitFocus,
 })
@@ -596,10 +597,20 @@ export function HistoryPanel(): ReactNode {
     return joinRemote(repoRoot ?? '', dir)
   }
 
-  /** Right-click menu: show the changed file's folder in the explorer tree. */
+  /** Repo-relative commit path → remote absolute path. */
+  const commitFileAbsPath = (path: string): string => joinRemote(repoRoot ?? '', path)
+
+  /**
+   * Right-click menu: reveal the changed FILE in the explorer tree.
+   *
+   * Same entry the editor-tab menu uses (`store.revealFileInExplorer` with an
+   * absolute path): the tree expands the file's ancestors, selects the file's
+   * own row, scrolls it to center and focuses it. Revealing the parent
+   * directory instead (the old behaviour here) left the file below the fold.
+   */
   const revealCommitFile = (path: string): void => {
     if (repoRoot === undefined) return
-    store.revealInExplorer(commitFileDir(path))
+    store.revealFileInExplorer(commitFileAbsPath(path))
   }
 
   /** Right-click menu: a terminal tab that starts in the changed file's folder. */
@@ -607,9 +618,6 @@ export function HistoryPanel(): ReactNode {
     if (repoRoot === undefined) return
     store.openTerminalAt(commitFileDir(path))
   }
-
-  /** Copy-absolute: repo-relative commit path → remote absolute path. */
-  const commitFileAbsPath = (path: string): string => joinRemote(repoRoot ?? '', path)
 
   const closePane = (): void => {
     setSelectedHash(undefined)
