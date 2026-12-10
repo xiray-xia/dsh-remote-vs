@@ -8,7 +8,7 @@
  * this host get out" never needs a click. The profile-wide default that
  * `跟随默认` resolves to lives in Settings (`SettingsHosts.tsx`).
  */
-import { useId, useState, type ReactNode } from 'react'
+import { useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type {
   RemoteDeployState,
   RemoteHostProxySetting,
@@ -33,6 +33,33 @@ function err(e: unknown): string {
 /** Short word for a proxy flavour, as the chips print it. */
 function shortKind(t: TFn, kind: 'http' | 'socks5'): string {
   return kind === 'http' ? t('proxy.shortHttp') : t('proxy.shortSocks5')
+}
+
+/** alias → last successful test time (ms), persisted across sessions. */
+const HOST_LAST_TEST_KEY = 'dsh-remote-vs.hostLastTest'
+
+type HostSortMode = 'default' | 'name' | 'recent'
+
+function readHostLastTest(): Record<string, number> {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(HOST_LAST_TEST_KEY) ?? 'null')
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const table: Record<string, number> = {}
+    for (const [alias, at] of Object.entries(parsed)) {
+      if (typeof at === 'number' && Number.isFinite(at)) table[alias] = at
+    }
+    return table
+  } catch {
+    return {}
+  }
+}
+
+function writeHostLastTest(table: Record<string, number>): void {
+  try {
+    localStorage.setItem(HOST_LAST_TEST_KEY, JSON.stringify(table))
+  } catch {
+    // Private mode: recent-use ordering lasts this session only.
+  }
 }
 
 /** Everything the egress controls edit, as form strings. */
@@ -682,6 +709,22 @@ export function HostsView(props: {
   /** Alias whose environment report is open; the panel mounts and probes. */
   const [doctor, setDoctor] = useState<string | null>(null)
 
+  /** Tag filter (`undefined` = 全部). Display only — never writes back to `props.hosts`. */
+  const [tagFilter, setTagFilter] = useState<string | undefined>(undefined)
+  const [sortMode, setSortMode] = useState<HostSortMode>('default')
+  /**
+   * Recent-use table (alias → last successful test, ms).
+   *
+   * Fed ONLY by this view's test actions (single + test-all): a connection
+   * succeeding elsewhere never reaches this view, and no polling is invented
+   * here just to feed a sort — so "recent" honestly means "recently
+   * test-proven", not "recently connected". Hosts with no entry sort last.
+   */
+  const [lastTest, setLastTest] = useState<Record<string, number>>(readHostLastTest)
+  const lastTestRef = useRef(lastTest)
+  /** Aliases a test-all worker is testing right now (their row button says 测试中…). */
+  const [testing, setTesting] = useState<Record<string, boolean>>({})
+
   const say = (message: string): void => {
     setNotice(message)
     setError(undefined)
@@ -691,16 +734,83 @@ export function HostsView(props: {
     setNotice(undefined)
   }
 
+  /** Record successful tests in the recent-use table (+ persist). */
+  const rememberTested = (aliases: string[]): void => {
+    if (aliases.length === 0) return
+    const at = Date.now()
+    const next = { ...lastTestRef.current }
+    for (const alias of aliases) next[alias] = at
+    lastTestRef.current = next
+    setLastTest(next)
+    writeHostLastTest(next)
+  }
+
+  /**
+   * One connectivity test, result as data (never rejects).
+   *
+   * The shared core of the row button and test-all: the callers own the
+   * busy/notice state, this only turns the answer into `{ok, message}`.
+   */
+  const testOne = async (alias: string): Promise<{ alias: string; ok: boolean; durationMs: number; message: string }> => {
+    try {
+      const r = await api.testHost(alias)
+      return r.ok
+        ? { alias, ok: true, durationMs: r.durationMs, message: '' }
+        : { alias, ok: false, durationMs: r.durationMs, message: `${alias}: ${r.error ?? t('hosts.unknownError')}` }
+    } catch (e) {
+      return { alias, ok: false, durationMs: 0, message: `${alias}: ${err(e)}` }
+    }
+  }
+
   const runTest = (alias: string): void => {
     setBusy(`test:${alias}`)
-    api.testHost(alias).then(
-      (r) => {
-        setBusy(undefined)
-        if (r.ok) say(t('hosts.testOk').replace('{alias}', alias).replace('{ms}', String(r.durationMs)))
-        else fail(`${alias}: ${r.error ?? t('hosts.unknownError')}`)
-      },
-      (e: unknown) => { setBusy(undefined); fail(e) },
-    )
+    void testOne(alias).then((result) => {
+      setBusy(undefined)
+      if (result.ok) {
+        rememberTested([alias])
+        say(t('hosts.testOk').replace('{alias}', alias).replace('{ms}', String(result.durationMs)))
+      } else fail(result.message)
+    })
+  }
+
+  /**
+   * Test every host, at most three at a time.
+   *
+   * Three workers pull aliases off the queue; one host failing (or erroring)
+   * never stops the rest. Each row shows 测试中… while its worker holds it
+   * (`testing`), all controls stay disabled through the shared `busy` slot,
+   * and the outcome is one summary line — the failures keep their per-host
+   * `alias: …` messages after it. Tests ALL hosts, not just the tag-filtered
+   * rows: the filter is a display concern, this button is not.
+   */
+  const runTestAll = async (): Promise<void> => {
+    if (busy !== undefined || props.hosts.length === 0) return
+    const queue = props.hosts.map(h => h.alias)
+    const total = queue.length
+    setBusy('testAll')
+    const succeeded: string[] = []
+    const failures: string[] = []
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        const alias = queue.shift()
+        if (alias === undefined) return
+        setTesting(prev => ({ ...prev, [alias]: true }))
+        const result = await testOne(alias)
+        setTesting(prev => {
+          const next = { ...prev }
+          delete next[alias]
+          return next
+        })
+        if (result.ok) succeeded.push(alias)
+        else failures.push(result.message)
+      }
+    }
+    await Promise.all([worker(), worker(), worker()])
+    rememberTested(succeeded)
+    setBusy(undefined)
+    const summary = t('hosts.testAllSummary').replace('{ok}', String(succeeded.length)).replace('{total}', String(total))
+    if (failures.length === 0) say(summary)
+    else fail(`${summary}: ${failures.join('; ')}`)
   }
 
   const runBootstrap = (alias: string): void => {
@@ -788,6 +898,35 @@ export function HostsView(props: {
     )
   }
 
+  /** Every tag in use, with how many hosts carry it (alphabetical). */
+  const tagCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const h of props.hosts) {
+      for (const tag of new Set(h.tags)) counts.set(tag, (counts.get(tag) ?? 0) + 1)
+    }
+    return [...counts.entries()]
+      .map(([tag, count]) => ({ tag, count }))
+      .sort((a, b) => a.tag.localeCompare(b.tag))
+  }, [props.hosts])
+
+  /** The rows on screen: tag filter first, then the chosen ordering. */
+  const visibleHosts = useMemo(() => {
+    const filtered = tagFilter === undefined ? props.hosts : props.hosts.filter(h => h.tags.includes(tagFilter))
+    if (sortMode === 'name') return [...filtered].sort((a, b) => a.alias.localeCompare(b.alias))
+    if (sortMode === 'recent') {
+      return [...filtered].sort((a, b) => {
+        const ta = lastTest[a.alias]
+        const tb = lastTest[b.alias]
+        if (ta === undefined && tb === undefined) return a.alias.localeCompare(b.alias)
+        if (ta === undefined) return 1
+        if (tb === undefined) return -1
+        if (ta !== tb) return tb - ta
+        return a.alias.localeCompare(b.alias)
+      })
+    }
+    return filtered
+  }, [props.hosts, tagFilter, sortMode, lastTest])
+
   const disabled = busy !== undefined
 
   return (
@@ -795,10 +934,46 @@ export function HostsView(props: {
       <Row>
         <strong style={{ fontSize: 14 }}>{t('hosts.title')}</strong>
         <span style={{ flex: 1 }} />
+        <Btn onClick={() => { void runTestAll() }} disabled={disabled || props.hosts.length === 0}>
+          {busy === 'testAll' ? t('hosts.testingAll') : t('hosts.testAll')}
+        </Btn>
         <Btn kind="primary" onClick={() => { setEditing('new'); setNotice(undefined); setError(undefined) }} disabled={disabled || editing !== null}>
           {t('hosts.add')}
         </Btn>
       </Row>
+      {props.hosts.length > 0 && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
+          <button
+            type="button"
+            className={`rvs-chip${tagFilter === undefined ? ' primary' : ''}`}
+            onClick={() => { setTagFilter(undefined) }}
+          >
+            {t('hosts.tagAll')}
+          </button>
+          {tagCounts.map(({ tag, count }) => (
+            <button
+              key={tag}
+              type="button"
+              className={`rvs-chip${tagFilter === tag ? ' primary' : ''}`}
+              onClick={() => { setTagFilter(tagFilter === tag ? undefined : tag) }}
+            >
+              {`${tag} (${count})`}
+            </button>
+          ))}
+          <span style={{ flex: 1 }} />
+          <select
+            className="rvs-input"
+            style={{ flex: 'none', width: 122 }}
+            aria-label={t('hosts.sort')}
+            value={sortMode}
+            onChange={(e) => { setSortMode(e.target.value as HostSortMode) }}
+          >
+            <option value="default">{t('hosts.sortDefault')}</option>
+            <option value="name">{t('hosts.sortName')}</option>
+            <option value="recent">{t('hosts.sortRecent')}</option>
+          </select>
+        </div>
+      )}
       <div style={{ marginTop: 8 }}>
         <Row>
           <Btn onClick={() => runImport('ssh-config')} disabled={disabled}>{t('hosts.importSshConfig')}</Btn>
@@ -810,7 +985,10 @@ export function HostsView(props: {
       {props.hosts.length === 0 && editing === null && (
         <div style={{ opacity: 0.7, marginTop: 10 }}>{t('hosts.empty')}</div>
       )}
-      {props.hosts.map((h) => (
+      {props.hosts.length > 0 && visibleHosts.length === 0 && (
+        <div style={{ opacity: 0.7, marginTop: 10 }}>{t('hosts.noTagMatch')}</div>
+      )}
+      {visibleHosts.map((h) => (
         <div key={h.alias} style={{ ...hairline, marginTop: 10, paddingTop: 8 }}>
           <Row>
             <code style={{ fontWeight: 700 }}>{h.alias}</code>
@@ -827,7 +1005,7 @@ export function HostsView(props: {
           </div>
           <Row>
             <Btn onClick={() => runTest(h.alias)} disabled={disabled}>
-              {busy === `test:${h.alias}` ? t('hosts.testing') : t('hosts.test')}
+              {busy === `test:${h.alias}` || testing[h.alias] === true ? t('hosts.testing') : t('hosts.test')}
             </Btn>
             {h.auth === 'password' && (
               <Btn onClick={() => runBootstrap(h.alias)} disabled={disabled}>

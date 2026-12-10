@@ -4,12 +4,14 @@
  * for refresh-safe reattach and the exit state for the view chrome.
  */
 import '@xterm/xterm/css/xterm.css'
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Terminal, type ILink, type ILinkProvider } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
+import * as addonSearch from '@xterm/addon-search'
+import type { ISearchOptions } from '@xterm/addon-search'
 import type { TerminalClientFrame } from '../protocol.ts'
 import { isDarkScheme, subscribeColorScheme } from './theme.ts'
-import { ContextMenu, useContextMenu, type MenuEntry } from './vsc/kit.tsx'
+import { ContextMenu, IconButton, IconClose, useContextMenu, type MenuEntry } from './vsc/kit.tsx'
 import {
   createPasteFallback,
   stripBracketedPasteMarkers,
@@ -22,6 +24,36 @@ import { registerTerminalPaste } from './terminal-input.ts'
 import { subscribeTerminalSettings, terminalSettingsSnapshot } from './terminal-settings.ts'
 import { createTerminalWriter } from './vsc/terminal-writer.ts'
 import { applyTerminalInput } from './vsc/terminal-line.ts'
+
+/**
+ * The `SearchAddon` constructor, reached through a namespace import: the
+ * package's CJS entry puts the class on `module.exports` dynamically, which
+ * Node's ESM loader cannot see as a named export (the terminal check scripts
+ * import this module under Node, so a named import throws there). Bundlers
+ * resolve the ESM entry and expose the named export directly; the `default`
+ * fallback covers the CJS shape.
+ */
+const SearchAddonCtor: typeof addonSearch.SearchAddon = addonSearch.SearchAddon
+  ?? (addonSearch as unknown as { default?: { SearchAddon?: typeof addonSearch.SearchAddon } }).default?.SearchAddon as typeof addonSearch.SearchAddon
+type SearchAddonInstance = InstanceType<typeof addonSearch.SearchAddon>
+
+/**
+ * Shared search shape for the in-terminal find bar (Ctrl/Cmd+F): incremental so
+ * typing extends the current match, and decorated so EVERY hit is highlighted
+ * in the buffer (plus the overview ruler), not just the active one. The
+ * `onDidChangeResults` event then reports the hit count for the bar.
+ */
+const TERM_SEARCH_OPTIONS: ISearchOptions = {
+  incremental: true,
+  decorations: {
+    matchBackground: '#5c5c47',
+    matchBorder: '#8a8a5f',
+    matchOverviewRuler: '#a8a856',
+    activeMatchBackground: '#b58900',
+    activeMatchBorder: '#ffd700',
+    activeMatchColorOverviewRuler: '#ffd700',
+  },
+}
 
 /**
  * Send one frame; `false` means it was NOT handed to the socket.
@@ -103,6 +135,17 @@ export function XTerm(props: {
    */
   onQuickAddSnippet?: (draft: { selection?: string; line?: string }) => void
   /**
+   * "Copy all output" for the header button in `TerminalView`.
+   *
+   * The button lives outside this component while the terminal lives inside
+   * it, so the dump rides a registration callback (same shape as the snippet
+   * panel's `registerTerminalPaste`, inverted): XTerm hands over a function
+   * returning the whole scrollback as text once its terminal exists, and
+   * calls back with `undefined` on teardown so the parent drops the stale
+   * handle instead of copying from a disposed terminal.
+   */
+  onRegisterCopyAll?: (fn: (() => string) | undefined) => void
+  /**
    * Remote home directory of this tab's host, when known.
    *
    * Used to resolve a `~/x` token printed by the shell. The SSH user's home is
@@ -128,6 +171,47 @@ export function XTerm(props: {
   openMenuRef.current = menu.open
   const tRef = useRef(props.t)
   tRef.current = props.t
+
+  // In-terminal find bar (Ctrl/Cmd+F). The bar itself is ordinary React state;
+  // the mount-once effect reaches it through the stable setters, the same way
+  // it reaches the context menu through `openMenuRef`.
+  const [findOpen, setFindOpen] = useState(false)
+  const [findQuery, setFindQuery] = useState('')
+  const [findCount, setFindCount] = useState<{ index: number; total: number }>({ index: -1, total: 0 })
+  const findInputRef = useRef<HTMLInputElement>(null)
+  /** Mirror of `findQuery` for the key handler inside the mount-once effect. */
+  const findQueryRef = useRef('')
+  const termRef = useRef<Terminal | undefined>(undefined)
+  const searchRef = useRef<SearchAddonInstance | undefined>(undefined)
+
+  // Opening the bar moves keyboard focus into its input (all text selected, so
+  // typing replaces a pre-filled query instead of appending to it).
+  useEffect(() => {
+    if (!findOpen) return
+    findInputRef.current?.focus()
+    findInputRef.current?.select()
+  }, [findOpen])
+
+  const closeFind = (): void => {
+    setFindOpen(false)
+    setFindCount({ index: -1, total: 0 })
+    try {
+      searchRef.current?.clearDecorations()
+    } catch {
+      // Search addon already disposed with the terminal.
+    }
+    try {
+      termRef.current?.focus()
+    } catch {
+      // Terminal gone.
+    }
+  }
+
+  const seekFind = (next: boolean): void => {
+    if (findQuery === '') return
+    if (next) searchRef.current?.findNext(findQuery, TERM_SEARCH_OPTIONS)
+    else searchRef.current?.findPrevious(findQuery, TERM_SEARCH_OPTIONS)
+  }
 
   // Shown again after being hidden: refit and push the size.
   useEffect(() => {
@@ -157,6 +241,15 @@ export function XTerm(props: {
     })
     const fit = new FitAddon()
     term.loadAddon(fit)
+    // Search follows the same lifecycle as fit: created with the terminal,
+    // disposed by `term.dispose()` below, results pushed into the find bar.
+    const search = new SearchAddonCtor()
+    term.loadAddon(search)
+    termRef.current = term
+    searchRef.current = search
+    const searchResults = search.onDidChangeResults((event) => {
+      setFindCount({ index: event.resultIndex, total: event.resultCount })
+    })
     term.open(host)
     fit.fit()
 
@@ -240,6 +333,29 @@ export function XTerm(props: {
         // Terminal disposed mid-call.
       }
     })
+
+    /**
+     * Whole-scrollback dump for the header's "copy all output" button: every
+     * row of the active buffer, right-trimmed, joined with `\n`. The buffer
+     * is bounded by xterm's scrollback, so the joined string stays bounded
+     * too; rows are read live, so the copy includes output printed up to the
+     * click (including anything replayed on reattach).
+     */
+    const dumpAllOutput = (): string => {
+      try {
+        const buffer = term.buffer.active
+        const lines: string[] = []
+        for (let row = 0; row < buffer.length; row++) {
+          // A row past the end of a shrinking buffer reads back undefined.
+          lines.push(buffer.getLine(row)?.translateToString(true) ?? '')
+        }
+        return lines.join('\n')
+      } catch {
+        // Terminal disposed mid-read: nothing honest left to copy.
+        return ''
+      }
+    }
+    propsRef.current.onRegisterCopyAll?.(dumpAllOutput)
 
     const ws = new WebSocket(propsRef.current.wsUrl)
     let opened = false
@@ -531,6 +647,26 @@ export function XTerm(props: {
           })
           return false
         }
+        // Ctrl/Cmd+F opens the in-terminal find bar (consumed here so the
+        // shell never sees a stray ^F). A live selection pre-fills the query
+        // (first line only — xterm matches within a row), like FindWidget.
+        if (
+          e.type === 'keydown'
+          && (e.ctrlKey || e.metaKey)
+          && !e.altKey
+          && (e.key === 'f' || e.key === 'F')
+        ) {
+          e.preventDefault()
+          const picked = term.getSelection().split('\n')[0]?.trim() ?? ''
+          const initial = picked !== '' ? picked : findQueryRef.current
+          if (initial !== '') {
+            findQueryRef.current = initial
+            setFindQuery(initial)
+            search.findNext(initial, TERM_SEARCH_OPTIONS)
+          }
+          setFindOpen(true)
+          return false
+        }
         return true
       }
       if (chord === 'copy-interrupt') {
@@ -581,6 +717,10 @@ export function XTerm(props: {
     term.focus()
     return () => {
       liveRef.current = undefined
+      termRef.current = undefined
+      searchRef.current = undefined
+      searchResults.dispose()
+      propsRef.current.onRegisterCopyAll?.(undefined)
       unsubscribeFontSize()
       unflip()
       unregisterPaste()
@@ -602,11 +742,76 @@ export function XTerm(props: {
   }, [])
 
   return (
-    <>
-      <div ref={hostRef} style={{ height: '100%', minHeight: 200 }} />
+    <div style={{ position: 'relative', height: '100%', minHeight: 200 }}>
+      <div ref={hostRef} style={{ height: '100%' }} />
+      {findOpen && (
+        <div className="rvs-find" role="search">
+          <input
+            ref={findInputRef}
+            className="rvs-find-input"
+            placeholder={props.t('find.placeholder')}
+            value={findQuery}
+            spellCheck={false}
+            onChange={(event) => {
+              const query = event.target.value
+              findQueryRef.current = query
+              setFindQuery(query)
+              if (query === '') {
+                setFindCount({ index: -1, total: 0 })
+                try {
+                  searchRef.current?.clearDecorations()
+                } catch {
+                  // Search addon already disposed with the terminal.
+                }
+                return
+              }
+              searchRef.current?.findNext(query, TERM_SEARCH_OPTIONS)
+            }}
+            onKeyDown={(event) => {
+              // Same IME guard as the editor's FindWidget: an IME candidate
+              // window uses Enter to pick a character and Escape to drop it.
+              // Acting on them would seek to a half-composed query or close
+              // the bar mid-composition, and preventDefault here can swallow
+              // the candidate commit. `isComposing` is the platform-agnostic
+              // signal; `keyCode === 229` is the fallback for engines that
+              // dispatch compositionend before this keydown (Chrome), so one
+              // Enter cannot seek twice.
+              event.stopPropagation()
+              if (event.nativeEvent.isComposing === true || event.nativeEvent.keyCode === 229) return
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                seekFind(!event.shiftKey)
+              } else if (event.key === 'Escape') {
+                event.preventDefault()
+                closeFind()
+              } else if ((event.ctrlKey || event.metaKey) && (event.key === 'f' || event.key === 'F')) {
+                // Ctrl+F while the bar is focused: re-select the query.
+                event.preventDefault()
+                event.currentTarget.select()
+              }
+            }}
+          />
+          <span className={findQuery !== '' && findCount.total === 0 ? 'rvs-find-count none' : 'rvs-find-count'}>
+            {findQuery === ''
+              ? ''
+              : findCount.total === 0
+                ? props.t('find.noResults')
+                : `${findCount.index >= 0 ? findCount.index + 1 : findCount.total}/${findCount.total}`}
+          </span>
+          <IconButton title={props.t('find.prev')} onClick={() => seekFind(false)}>
+            <span style={{ fontSize: 13 }}>↑</span>
+          </IconButton>
+          <IconButton title={props.t('find.next')} onClick={() => seekFind(true)}>
+            <span style={{ fontSize: 13 }}>↓</span>
+          </IconButton>
+          <IconButton title={props.t('find.close')} onClick={closeFind}>
+            <IconClose size={11} />
+          </IconButton>
+        </div>
+      )}
       {menu.menu !== undefined && (
         <ContextMenu x={menu.menu.x} y={menu.menu.y} entries={menu.menu.entries} onClose={menu.close} />
       )}
-    </>
+    </div>
   )
 }

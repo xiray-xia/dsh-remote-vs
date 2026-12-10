@@ -383,6 +383,16 @@ body:not([data-ds-dark-theme]) .rvs-root:not(.rvs-float-window):not(.rvs-center)
   cursor: default;
 }
 
+/* The explorer sort chip carries a short text label, so it widens past the
+   22px icon-button box the other header buttons use. */
+.rvs-explorer-sort {
+  width: auto;
+  min-width: 22px;
+  padding: 0 5px;
+  font-size: 11px;
+  line-height: 1;
+}
+
 .rvs-scroll {
   flex: 1;
   min-height: 0;
@@ -725,6 +735,13 @@ body:not([data-ds-dark-theme]) .rvs-fi[data-icon='folder-open'] path {
 }
 
 .rvs-node-time {
+  flex: none;
+  font-size: 11px;
+  color: var(--rvs-fg2);
+  font-variant-numeric: tabular-nums;
+}
+
+.rvs-node-size {
   flex: none;
   font-size: 11px;
   color: var(--rvs-fg2);

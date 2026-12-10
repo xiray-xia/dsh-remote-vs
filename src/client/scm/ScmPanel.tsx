@@ -10,7 +10,7 @@
  */
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type ReactNode } from 'react'
 import type { GitBranch, GitRemote, GitStash, RemoteExecResult } from '../../protocol.ts'
-import { gitReadSettleMs, shallowEqual, useExplorerSelector, type ExplorerValue } from '../store.tsx'
+import { gitReadSettleMs, gitState, shallowEqual, useExplorerSelector, type ExplorerValue } from '../store.tsx'
 import { RemoteApiError, gitTimeoutMs } from '../api.ts'
 import {
   branchOp,
@@ -59,6 +59,7 @@ import {
   gitLetter,
   isPreviewOnlyFile,
   promptDialog,
+  relTime,
   toast,
   useContextMenu,
 } from '../vsc/kit.tsx'
@@ -81,6 +82,18 @@ function writePushRefspec(value: string): void {
     else localStorage.setItem(PUSH_REFSPEC_KEY, value)
   } catch {
     // Ignore: a blocked localStorage must not break the push flow.
+  }
+}
+
+/** Auto-refresh interval (seconds) for the panel; `0` = off. */
+const REFRESH_SEC_KEY = 'dsh-remote-vs.scmRefreshSec'
+
+function readRefreshSec(): number {
+  try {
+    const value = Number(localStorage.getItem(REFRESH_SEC_KEY))
+    return value === 15 || value === 30 || value === 60 ? value : 0
+  } catch {
+    return 0
   }
 }
 
@@ -350,6 +363,16 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
     }
   })
   const [busy, setBusy] = useState<string | undefined>(undefined)
+  /** Auto-refresh interval in seconds (`0` = off); persisted across sessions. */
+  const [refreshSec, setRefreshSec] = useState<number>(readRefreshSec)
+  /**
+   * When the panel last completed a refresh, keyed by repository.
+   *
+   * `undefined` (never refreshed, or a different repository is on screen) =
+   * nothing to show. The key is what keeps a stamp minted against one
+   * repository from being read as another's after a switch.
+   */
+  const [lastRefresh, setLastRefresh] = useState<{ key: string; at: number } | undefined>(undefined)
   const [stashes, setStashes] = useState<GitStash[]>([])
   const [branches, setBranches] = useState<GitBranch[]>([])
   const [remotes, setRemotes] = useState<GitRemote[]>([])
@@ -497,9 +520,58 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
   const refreshAll = useCallback(async (): Promise<void> => {
     // The ⟳ / post-verb refresh must describe the state as of NOW: `afterWrite`
     // runs a `fresh` status read and the extras are forced to re-read as well.
+    const repoKey = repoRoot === undefined ? '' : repoCacheKey(alias, repoRoot)
     await store.afterWrite()
     await loadExtras('fresh')
-  }, [store, loadExtras])
+    // Stamp at the END, and only on success: `afterWrite`/`loadExtras` swallow
+    // read failures into `gitError` (the panel degrades instead of throwing), so
+    // reaching this line is not proof enough — the slice still has to be
+    // error-free. It is read back through `gitState()` because the selector
+    // snapshot captured above predates this refresh.
+    if (repoKey !== '' && gitState().gitError === undefined) {
+      setLastRefresh({ key: repoKey, at: Date.now() })
+    }
+  }, [store, loadExtras, alias, repoRoot])
+
+  // Latest-at-tick-time readers for the auto-refresh interval below. Reassigned
+  // on every render ON PURPOSE (the `changeActions` pattern): the interval must
+  // skip a busy git and call the CURRENT refresh, without being recreated —
+  // and its timer restarted — every time either changes.
+  const refreshAllRef = useRef(refreshAll)
+  refreshAllRef.current = refreshAll
+  const gitBusyRef = useRef(store.gitBusy)
+  gitBusyRef.current = store.gitBusy
+
+  const changeRefreshSec = (value: number): void => {
+    setRefreshSec(value)
+    try {
+      localStorage.setItem(REFRESH_SEC_KEY, String(value))
+    } catch {
+      // Private mode: the choice lasts this session only.
+    }
+  }
+
+  /**
+   * Optional panel auto-refresh.
+   *
+   * A parked panel stays MOUNTED behind `display:none` (`props.visible` false),
+   * so the interval only exists while the panel is on screen — a hidden panel
+   * must not spend remote git commands on a view nobody is looking at. A tick
+   * that lands while git is busy (or the tab is hidden) is SKIPPED, not queued:
+   * the next period re-reads anyway, and stacking reads behind a slow one is
+   * how a parked panel ends up hammering the host. Cleanup (unmount, switch
+   * repository, select off) clears the timer.
+   */
+  useEffect(() => {
+    if (refreshSec === 0 || props.visible === false) return
+    const id = setInterval(() => {
+      if (document.hidden || gitBusyRef.current) return
+      // No toast here: a periodic tick must not nag every period, and both
+      // callees already swallow read failures into `gitError`.
+      void refreshAllRef.current().catch(() => {})
+    }, refreshSec * 1000)
+    return () => { clearInterval(id) }
+  }, [refreshSec, props.visible, alias, repoRoot])
 
   /**
    * How much of the repository a verb's success invalidates.
@@ -1097,6 +1169,30 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
         <IconButton title={t('scm.refresh')} onClick={() => { void refreshAll() }} disabled={store.gitBusy}>
           <IconRefresh size={14} />
         </IconButton>
+        {/* No clock tick of its own: the label repaints on the store publishes
+            this panel already gets (every refresh, every save), which is
+            enough for a relative stamp. */}
+        {lastRefresh !== undefined && lastRefresh.key === extrasRepoKey && extrasRepoKey !== '' && (
+          <span
+            style={{ fontSize: 11.5, opacity: 0.75, whiteSpace: 'nowrap' }}
+            title={fullTime(Math.floor(lastRefresh.at / 1000))}
+          >
+            {t('scm.lastRefresh').replace('{time}', relTime(Math.floor(lastRefresh.at / 1000), store.lang))}
+          </span>
+        )}
+        <select
+          className="rvs-input"
+          style={{ flex: 'none', width: 62, padding: '2px 4px' }}
+          title={t('scm.autoRefresh')}
+          aria-label={t('scm.autoRefresh')}
+          value={refreshSec}
+          onChange={(e) => { changeRefreshSec(Number(e.target.value)) }}
+        >
+          <option value={0}>{t('scm.autoRefreshOff')}</option>
+          <option value={15}>15s</option>
+          <option value={30}>30s</option>
+          <option value={60}>60s</option>
+        </select>
       </div>
       {/* Git answers for the directory it runs in, so a binding whose repository
           sits in a sub-directory needs this row (the workspace picker above only

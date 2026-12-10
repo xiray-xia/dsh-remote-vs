@@ -113,6 +113,8 @@ export declare function drainDeleteMarkers(buffer: string, text: string, onMarke
     kind: 'item' | 'ok' | 'fail';
     index: number;
 }) => void): string;
+/** Row orderings the header cycles through; `server` is the untouched default. */
+export type ExplorerSortMode = 'server' | 'name-asc' | 'name-desc' | 'mtime-desc' | 'mtime-asc' | 'size-desc' | 'size-asc';
 /** The half-open range of flat rows the tree paints, plus the spacers around it. */
 export interface TreeWindow {
     /** First painted row index into the flat row list. */
@@ -196,6 +198,11 @@ export declare function rowOpenTarget(entry: RemoteFileEntry): string | undefine
  * `pending` row. Before the flat rewrite the recursive renderer did this for
  * EVERY directory; after it only the root had a placeholder, so expanding a
  * cold (or offline) directory showed nothing until the listing landed.
+ *
+ * `sortMode` re-orders each directory's entries (directories first, then the
+ * mode's key — see `compareExplorerEntries`). The default `'server'` keeps
+ * `rowsOf`'s order byte-for-byte, which is what every pre-sort caller (and
+ * gate) drives; the input array is copied before sorting, never mutated.
  */
 export declare function buildVisibleRows(input: {
     root: string;
@@ -206,6 +213,7 @@ export declare function buildVisibleRows(input: {
         kind: 'file' | 'folder';
     };
     placeholderOf?: (dir: string) => 'loading' | 'offline' | undefined;
+    sortMode?: ExplorerSortMode;
 }): ExplorerRow[];
 /**
  * Where a keyboard move from `currentPath` lands.
@@ -271,6 +279,8 @@ interface ExplorerRowProps {
     mtimeLabel: string;
     /** Absolute modification timestamp for the time column's tooltip. */
     mtimeTitle: string;
+    /** Human-readable file size for the column before the time one ('' for directories, render nothing). Precomputed like the labels above. */
+    sizeLabel: string;
     actions: MutableRefObject<ExplorerRowActions>;
 }
 /**

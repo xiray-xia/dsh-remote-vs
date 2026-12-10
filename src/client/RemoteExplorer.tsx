@@ -22,18 +22,20 @@ import {
 } from '../fs-ops.ts'
 import { MAX_SELECTION_DOWNLOAD, type RemoteFileEntry } from '../protocol.ts'
 import { api, noteRemoteWrite, uploadFile } from './api.ts'
-import { startDownload, startSelectionDownload } from './downloads.ts'
+import { downloadsStore, startDownload, startSelectionDownload, type DownloadStatus } from './downloads.ts'
 import { useConnectionStatus, isConnectionFailure, pruneConnections } from './connection.ts'
 import { createDragExpander, type DragExpander } from './drag-expand.ts'
 import { insertRemoteReference, sameLocalDir } from './composer.ts'
 import { ListingRequests } from './listing-requests.ts'
 import { refreshGit, repoRelative, useExplorer } from './store.tsx'
 import { revealPlan } from './explorer-reveal.ts'
+import { formatBytes } from './metrics-model.ts'
 import { planUpload, withDroppedDirs, type DroppedFile } from './upload-plan.ts'
 import { collectDroppedFiles, type EntryLike } from './upload-source.ts'
 import { useRemoteChatTarget } from './use-remote-chat-target.ts'
 import {
   IconButton,
+  IconClock,
   IconChevronDown,
   IconChevronRight,
   IconNewFolder,
@@ -522,6 +524,125 @@ const TREE_ROW_BOX = {
  */
 const NAME_COLLATOR = new Intl.Collator(undefined, { numeric: false, sensitivity: 'variant' })
 
+/** The explorer's trailing size/time columns, shown unless the user hid them. */
+const EXPLORER_META_KEY = 'dsh-remote-vs.explorerMeta'
+
+/** The explorer's sort mode (see {@link ExplorerSortMode}); `server` until picked. */
+const EXPLORER_SORT_KEY = 'dsh-remote-vs.explorerSort'
+
+/** Row orderings the header cycles through; `server` is the untouched default. */
+export type ExplorerSortMode = 'server' | 'name-asc' | 'name-desc' | 'mtime-desc' | 'mtime-asc' | 'size-desc' | 'size-asc'
+
+const EXPLORER_SORT_MODES: readonly ExplorerSortMode[] = [
+  'server', 'name-asc', 'name-desc', 'mtime-desc', 'mtime-asc', 'size-desc', 'size-asc',
+]
+
+/** Short chip text per sort mode; the full name rides in the button's title. */
+const EXPLORER_SORT_SHORT: Record<ExplorerSortMode, string> = {
+  server: 'srv',
+  'name-asc': 'A↑',
+  'name-desc': 'A↓',
+  'mtime-desc': 'T↓',
+  'mtime-asc': 'T↑',
+  'size-desc': 'B↓',
+  'size-asc': 'B↑',
+}
+
+/** i18n key naming each sort mode (the header title shows the current one). */
+const EXPLORER_SORT_TITLE_KEY: Record<ExplorerSortMode, string> = {
+  server: 'files.sortServer',
+  'name-asc': 'files.sortNameAsc',
+  'name-desc': 'files.sortNameDesc',
+  'mtime-desc': 'files.sortMtimeDesc',
+  'mtime-asc': 'files.sortMtimeAsc',
+  'size-desc': 'files.sortSizeDesc',
+  'size-asc': 'files.sortSizeAsc',
+}
+
+/** Meta columns are ON by default: only an explicit '0' hides them. */
+function readExplorerMeta(): boolean {
+  try {
+    return localStorage.getItem(EXPLORER_META_KEY) !== '0'
+  } catch {
+    return true
+  }
+}
+
+function writeExplorerMeta(value: boolean): void {
+  try {
+    localStorage.setItem(EXPLORER_META_KEY, value ? '1' : '0')
+  } catch {
+    // Ignore: a blocked localStorage must not break the explorer.
+  }
+}
+
+/** Any stored value that is not a known mode (or a blocked store) reads as `server`. */
+function readExplorerSort(): ExplorerSortMode {
+  try {
+    const raw = localStorage.getItem(EXPLORER_SORT_KEY)
+    return raw !== null && (EXPLORER_SORT_MODES as readonly string[]).includes(raw)
+      ? raw as ExplorerSortMode
+      : 'server'
+  } catch {
+    return 'server'
+  }
+}
+
+function writeExplorerSort(mode: ExplorerSortMode): void {
+  try {
+    localStorage.setItem(EXPLORER_SORT_KEY, mode)
+  } catch {
+    // Ignore: a blocked localStorage must not break the explorer.
+  }
+}
+
+/**
+ * Compare two entries of one directory under a non-`server` sort mode.
+ *
+ * Directories always come before files (the VS Code convention, and the one
+ * `rowsOf` already applies); within each group the mode's key decides and an
+ * exact tie falls back to ascending name, so equal mtimes/sizes still order
+ * the same way `rowsOf` would have put them.
+ */
+function compareExplorerEntries(a: RemoteFileEntry, b: RemoteFileEntry, mode: ExplorerSortMode): number {
+  if (a.isDir !== b.isDir) return a.isDir ? -1 : 1
+  let primary = 0
+  if (mode === 'name-desc') primary = NAME_COLLATOR.compare(b.name, a.name)
+  else if (mode === 'mtime-desc') primary = b.mtime - a.mtime
+  else if (mode === 'mtime-asc') primary = a.mtime - b.mtime
+  else if (mode === 'size-desc') primary = b.size - a.size
+  else if (mode === 'size-asc') primary = a.size - b.size
+  else primary = NAME_COLLATOR.compare(a.name, b.name)
+  return primary !== 0 ? primary : NAME_COLLATOR.compare(a.name, b.name)
+}
+
+/**
+ * Wait until one download-dock task settles and hand back its status.
+ *
+ * `undefined` when the task left the dock without settling (dismissed): the
+ * caller must not read that as success — a packed download only deletes its
+ * temporary archive after a `done` task.
+ */
+function waitDownloadSettled(taskId: string): Promise<DownloadStatus | undefined> {
+  return new Promise((resolve) => {
+    let unsubscribe: () => void = () => undefined
+    const check = (): void => {
+      const task = downloadsStore.getSnapshot().find(item => item.id === taskId)
+      if (task === undefined) {
+        unsubscribe()
+        resolve(undefined)
+        return
+      }
+      if (task.status !== 'running') {
+        unsubscribe()
+        resolve(task.status)
+      }
+    }
+    unsubscribe = downloadsStore.subscribe(check)
+    check()
+  })
+}
+
 /** The half-open range of flat rows the tree paints, plus the spacers around it. */
 export interface TreeWindow {
   /** First painted row index into the flat row list. */
@@ -759,6 +880,11 @@ async function probeOpensAsText(alias: string, entry: RemoteFileEntry): Promise<
  * `pending` row. Before the flat rewrite the recursive renderer did this for
  * EVERY directory; after it only the root had a placeholder, so expanding a
  * cold (or offline) directory showed nothing until the listing landed.
+ *
+ * `sortMode` re-orders each directory's entries (directories first, then the
+ * mode's key — see `compareExplorerEntries`). The default `'server'` keeps
+ * `rowsOf`'s order byte-for-byte, which is what every pre-sort caller (and
+ * gate) drives; the input array is copied before sorting, never mutated.
  */
 export function buildVisibleRows(input: {
   root: string
@@ -766,13 +892,19 @@ export function buildVisibleRows(input: {
   isExpanded: (path: string) => boolean
   creating?: { dir: string; kind: 'file' | 'folder' }
   placeholderOf?: (dir: string) => 'loading' | 'offline' | undefined
+  sortMode?: ExplorerSortMode
 }): ExplorerRow[] {
   if (input.root === '') return []
   const out: ExplorerRow[] = []
   const walk = (dir: string, depth: number): void => {
     const creating = input.creating
     if (creating?.dir === dir) out.push({ kind: 'create', dir, createKind: creating.kind, depth })
-    for (const entry of input.rowsOf(dir) ?? []) {
+    const listed = input.rowsOf(dir) ?? []
+    const sortMode = input.sortMode
+    const ordered = sortMode === undefined || sortMode === 'server'
+      ? listed
+      : [...listed].sort((a, b) => compareExplorerEntries(a, b, sortMode))
+    for (const entry of ordered) {
       out.push({ kind: 'entry', entry, depth })
       if (!entry.isDir || !input.isExpanded(entry.path)) continue
       const children = input.rowsOf(entry.path)
@@ -909,6 +1041,8 @@ interface ExplorerRowProps {
   mtimeLabel: string
   /** Absolute modification timestamp for the time column's tooltip. */
   mtimeTitle: string
+  /** Human-readable file size for the column before the time one ('' for directories, render nothing). Precomputed like the labels above. */
+  sizeLabel: string
   actions: MutableRefObject<ExplorerRowActions>
 }
 
@@ -994,6 +1128,9 @@ export const ExplorerRowView = memo(function ExplorerRowView(props: ExplorerRowP
         <span className={`rvs-git-letter rvs-letter-${gitStatusClass(status)}`}>{gitLetter(status)}</span>
       )}
       {entry.isSymlink && <span className="rvs-hit-dir" title={props.symlinkTitle}>↩</span>}
+      {props.sizeLabel !== '' && (
+        <span className="rvs-node-size">{props.sizeLabel}</span>
+      )}
       {props.mtimeLabel !== '' && (
         <span className="rvs-node-time" title={props.mtimeTitle}>{props.mtimeLabel}</span>
       )}
@@ -1037,6 +1174,10 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
   }, [store.ready, store.hosts])
   const ctx = store.ctx
   const [listings, setListings] = useState<Record<string, RemoteFileEntry[]>>({})
+  /** Trailing size/time columns (persisted; see `readExplorerMeta`). */
+  const [showMeta, setShowMeta] = useState<boolean>(readExplorerMeta)
+  /** Per-directory ordering (persisted; `'server'` keeps `rowsOf`'s order). */
+  const [sortMode, setSortMode] = useState<ExplorerSortMode>(readExplorerSort)
   /**
    * The same listings, readable synchronously. `prefetchDir` has to answer "is
    * this already cached?" at pointer time, and a state value would be one render
@@ -1583,15 +1724,24 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       let sorted: RemoteFileEntry[] | undefined
       if (rows !== undefined) {
         const visible = props.showHidden ? rows : rows.filter(entry => !entry.name.startsWith('.'))
+        // The sort mode lives HERE, not only in buildVisibleRows: rowsOf is
+        // also what flatten() (shift-select spans), keyboard navigation and
+        // selection walks read, so ordering the display without ordering
+        // these would make shift-select pick by name order while the screen
+        // shows the sorted order. `server` keeps the historical
+        // directories-first name order bit-for-bit.
         sorted = [...visible].sort((a, b) => {
-          if (a.isDir !== b.isDir) return a.isDir ? -1 : 1
-          return NAME_COLLATOR.compare(a.name, b.name)
+          if (sortMode === 'server') {
+            if (a.isDir !== b.isDir) return a.isDir ? -1 : 1
+            return NAME_COLLATOR.compare(a.name, b.name)
+          }
+          return compareExplorerEntries(a, b, sortMode)
         })
       }
       cache.set(dir, sorted)
       return sorted
     }
-  }, [listings, alias, props.showHidden])
+  }, [listings, alias, props.showHidden, sortMode])
 
   /** Flatten the loaded part of the tree in pre-order (shift-select spans it). */
   const flatten = useCallback((dir: string, out: string[] = []): string[] => {
@@ -2600,6 +2750,53 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     }
   }
 
+  /**
+   * Pack the selection on the remote host, download that one archive, then
+   * delete the temporary remote copy.
+   *
+   * The compress phase reuses `runCompress`'s slot/bar/toast shape, but the
+   * slot is released before the download starts: the save dialog and the
+   * transfer can sit for minutes (and run on in the DownloadDock after this
+   * panel hides), and they must not hold the single write slot meanwhile.
+   * Only a `done` dock task proves the bytes landed locally, so only then is
+   * the temp archive removed — a failed/cancelled/handed-off task keeps it
+   * (deleting under a browser-owned transfer could pull the file away
+   * mid-fetch), and a failed delete only warns: the download already won.
+   */
+  const runPackDownload = async (paths: string[]): Promise<void> => {
+    if (!writeAllowed(transferRef.current)) {
+      toast(t('files.transferBusy'), true)
+      return
+    }
+    transferRef.current = true
+    setBusy(true)
+    setCompressPhase('compress')
+    let archive: string | undefined
+    try {
+      const result = await api.compress(alias, paths)
+      archive = result.archive
+    } catch (error) {
+      toast(t('compress.failed').replace('{error}', error instanceof Error ? error.message : String(error)), true)
+      return
+    } finally {
+      transferRef.current = false
+      setCompressPhase(undefined)
+      setBusy(false)
+    }
+    if (archive === undefined) return
+    const taskId = startDownload(alias, archive, {
+      name: archive.split('/').slice(-1)[0] ?? archive,
+      directory: false,
+    })
+    const status = await waitDownloadSettled(taskId)
+    if (status !== 'done') return
+    try {
+      await api.fileOp.rm(alias, archive, false)
+    } catch (error) {
+      console.warn('[dsh-remote-vs] packed download temp archive cleanup failed:', error)
+    }
+  }
+
   /** Extract one remote `.tar.gz` into the directory beside it. */
   const runExtract = async (archivePath: string): Promise<void> => {
     if (!writeAllowed(transferRef.current)) {
@@ -3165,6 +3362,17 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
         // compress: sending an empty batch only earns a 400 and a "failed" toast.
         disabled: transferBusy || compressBusy || targets.length === 0,
       })
+      // 「打包下载选中项」: a multi-selection only (`targets` IS `selectedEntries`
+      // in that case, and the one right-clicked entry otherwise), because a
+      // single file already has "Download to Local" above. Mixed files and
+      // directories pack the same way tar takes them.
+      if (targets.length >= 2) {
+        entries.push({
+          label: t('files.packDownload'),
+          onSelect: () => { void runPackDownload(targets.map(item => item.path)) },
+          disabled: transferBusy || compressBusy || offline,
+        })
+      }
       // 「解压到此处」: only for a SINGLE entry whose name is an archive this
       // plugin can open — offering it on a `.txt` would start a command that can
       // only fail.
@@ -3464,11 +3672,12 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     root,
     rowsOf,
     isExpanded: path => expanded.has(path),
+    sortMode,
     ...(creating === undefined ? {} : { creating }),
     // A cold/or offline directory that was just expanded must say so IN PLACE
     // (the root's own placeholder below only covers the workspace root).
     placeholderOf: (dir) => (offline ? 'offline' : loading.has(dirKey(alias, dir)) ? 'loading' : undefined),
-  }), [root, rowsOf, expanded, creating, offline, loading, alias])
+  }), [root, rowsOf, expanded, creating, offline, loading, alias, sortMode])
   // Keyboard navigation reads the current flat list synchronously.
   visibleRowsRef.current = visibleRows
 
@@ -3675,8 +3884,9 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
               chatEnabled={chatEnabled}
               referenceTitle={referenceTitle}
               symlinkTitle={symlinkTitle}
-              mtimeLabel={row.entry.mtime > 0 ? relTime(Math.floor(row.entry.mtime / 1000), lang) : ''}
-              mtimeTitle={row.entry.mtime > 0 ? fullTime(Math.floor(row.entry.mtime / 1000)) : ''}
+              mtimeLabel={showMeta && row.entry.mtime > 0 ? relTime(Math.floor(row.entry.mtime / 1000), lang) : ''}
+              mtimeTitle={showMeta && row.entry.mtime > 0 ? fullTime(Math.floor(row.entry.mtime / 1000)) : ''}
+              sizeLabel={showMeta && !row.entry.isDir ? formatBytes(row.entry.size) : ''}
               actions={rowActions}
             />
           )
@@ -3690,6 +3900,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
   }
 
   const rootLabel = root === '' ? '' : root
+  const sortTitle = `${t('files.sortBy')}: ${t(EXPLORER_SORT_TITLE_KEY[sortMode])}`
   return (
     <div className="rvs-pane grow">
       <div className="rvs-header">
@@ -3723,6 +3934,30 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
         <IconButton title={props.showHidden ? t('files.hideHidden') : t('files.showHidden')} onClick={props.onToggleHidden}>
           <IconChevronDown size={13} />
         </IconButton>
+        <IconButton
+          title={showMeta ? t('files.hideMeta') : t('files.showMeta')}
+          className={showMeta ? 'active' : undefined}
+          onClick={() => {
+            const next = !showMeta
+            setShowMeta(next)
+            writeExplorerMeta(next)
+          }}
+        >
+          <IconClock size={14} />
+        </IconButton>
+        <button
+          type="button"
+          className="rvs-hbtn rvs-explorer-sort"
+          title={sortTitle}
+          aria-label={sortTitle}
+          onClick={() => {
+            const next = EXPLORER_SORT_MODES[(EXPLORER_SORT_MODES.indexOf(sortMode) + 1) % EXPLORER_SORT_MODES.length] as ExplorerSortMode
+            setSortMode(next)
+            writeExplorerSort(next)
+          }}
+        >
+          {EXPLORER_SORT_SHORT[sortMode]}
+        </button>
       </div>
       {upload !== undefined && (
         <div className="rvs-upload-bar">

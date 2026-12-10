@@ -37,6 +37,17 @@ export declare function XTerm(props: {
         line?: string;
     }) => void;
     /**
+     * "Copy all output" for the header button in `TerminalView`.
+     *
+     * The button lives outside this component while the terminal lives inside
+     * it, so the dump rides a registration callback (same shape as the snippet
+     * panel's `registerTerminalPaste`, inverted): XTerm hands over a function
+     * returning the whole scrollback as text once its terminal exists, and
+     * calls back with `undefined` on teardown so the parent drops the stale
+     * handle instead of copying from a disposed terminal.
+     */
+    onRegisterCopyAll?: (fn: (() => string) | undefined) => void;
+    /**
      * Remote home directory of this tab's host, when known.
      *
      * Used to resolve a `~/x` token printed by the shell. The SSH user's home is

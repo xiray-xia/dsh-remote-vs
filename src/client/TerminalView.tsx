@@ -26,9 +26,11 @@ import { optionStyle } from './ui.tsx'
 import {
   IconButton,
   IconClose,
+  IconCopy,
   IconPlus,
   IconTerminal,
   confirmDialog,
+  copyText,
   toast,
 } from './vsc/kit.tsx'
 
@@ -247,6 +249,14 @@ export function TerminalView(props: {
    */
   const [snippetAdd, setSnippetAdd] = useState<{ id: number; content: string } | undefined>(undefined)
 
+  /**
+   * Per-tab "copy all output" provider, registered by each mounted `XTerm`
+   * (see its `onRegisterCopyAll` prop). Keyed by tab id because every tab
+   * mounts its own terminal while the header button is shared; entries are
+   * dropped when the owning `XTerm` tears down.
+   */
+  const copyAllRef = useRef(new Map<string, () => string>())
+
   const effectiveAlias = (alias !== '' && props.hosts.some(host => host.alias === alias))
     ? alias
     : (props.hosts[0]?.alias ?? '')
@@ -418,6 +428,31 @@ export function TerminalView(props: {
     return siblings.length > 1 ? `${name} #${index}` : name
   }
 
+  /**
+   * Copy the active terminal's whole scrollback to the clipboard.
+   *
+   * The text comes from the active tab's registered dump (`XTerm` owns the
+   * terminal); with no live terminal behind the tab (never connected, or
+   * disconnected) there is nothing to copy and the existing "no terminal"
+   * toast says so. The write itself is kit's `copyText`, whose internal
+   * textarea fallback is the failure path — it resolves either way, so the
+   * confirmation toast follows the same convention as the other copy
+   * actions in the sidebar.
+   */
+  const copyAllOutput = (): void => {
+    const dump = active === undefined ? undefined : copyAllRef.current.get(active.id)
+    if (dump === undefined) {
+      toast(t('term.snippetNoTerminal'), true)
+      return
+    }
+    const text = dump()
+    if (text.trim() === '') {
+      toast(t('term.copyAllEmpty'), true)
+      return
+    }
+    void copyText(text).then(() => toast(t('term.copyAllDone')))
+  }
+
   if (!owner) {
     // A hidden per-session surface: the visible one owns the terminal panel.
     // Rendering here would mount a second XTerm per stored session (duplicate
@@ -445,6 +480,13 @@ export function TerminalView(props: {
           disabled={terminalFont.fontSize >= FONT_MAX}
         >
           <span className="rvs-font-glyph">A+</span>
+        </IconButton>
+        <IconButton
+          title={t('term.copyAll')}
+          onClick={copyAllOutput}
+          disabled={active === undefined}
+        >
+          <IconCopy size={15} />
         </IconButton>
         {/* The "常用指令" library: a personal list of name+command pairs that
             paste into the active terminal without pressing Enter. */}
@@ -548,6 +590,10 @@ export function TerminalView(props: {
                 visible={props.visible && tab.id === active?.id}
                 t={t}
                 tabId={tab.id}
+                onRegisterCopyAll={(fn) => {
+                  if (fn === undefined) copyAllRef.current.delete(tab.id)
+                  else copyAllRef.current.set(tab.id, fn)
+                }}
                 onQuickAddSnippet={(draft) => {
                   // Ctrl+B: pre-fill the form with what the user selected, else
                   // with the line reconstructed from this session's keystrokes.
