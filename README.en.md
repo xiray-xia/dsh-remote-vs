@@ -503,10 +503,12 @@ with zero change events).
   panel says so.
 - **Jumping between change points**: the floating `n/N ↑↓` control at the editor's top-right
   (`Alt+Shift+Cmd/Ctrl+↓/↑`) cycles through them; typing in the editor invalidates the marks and says
-  "position may be out of date". **The panel's 3-second rescan invalidates open tabs too** (the session or
-  the remote side changed the same file again, or the file left the list): the same "positions stale" badge
-  appears and clicking that row recomputes against what is there now — an open tab never keeps painting
-  marks nobody knows are out of date.
+  "position may be out of date". **The panel's poll invalidates open tabs too** (the session or the remote
+  side changed the same file again, or the file left the list; the poll runs every 3 seconds while expanded,
+  15 seconds while collapsed and 30 seconds while the panel shows nothing): once the poll judges the marks
+  stale, the editor **withdraws them** with the same "positions stale" notice and the hover block-undo entry
+  is disabled at the same time — an open tab never keeps painting marks nobody knows are out of date, and
+  clicking that row recomputes against what is there now.
 - **View diff (read-only)**: right-click a row → "View diff" opens the file as a **side-by-side** diff whose
   data comes from the **session ledger** (baseline = session start), not from `git diff` (that compares
   index/HEAD and may include uncommitted edits that predate the session). The before side is reconstructed
@@ -526,16 +528,21 @@ with zero change events).
   clicking it opens "Undo this change" and "Keep this change".
 - **Undo this change**: pick undo in that menu → remote `git apply -R`. When the context no longer
   matches, the far end refuses outright (not one byte of the file changes); a tab with unsaved edits is
-  refused first, so a remote patch can never overwrite your buffer; on success the caret stays where it was
-  and the marks are re-read (they do not simply vanish because something was undone). **Failures are
-  classified**: surroundings moved / the file is gone from the repository / permission denied / the
+  refused first, so a remote patch can never overwrite your buffer. On success the caret stays where it was.
+  In the **session-total** view the marks are then re-read against the current remote content (they do not
+  simply vanish because something was undone); in **this turn** they do — a turn mark's freshness requires
+  the disk to match the turn-close bytes exactly, so a save or a successful block revert expires the whole
+  batch and says so, and you switch back to the session-total view or click the row again to recompute.
+  **Failures are classified**: surroundings moved / the file is gone from the repository / permission denied / the
   repository has a `dubious ownership` problem (set `safe.directory` or fix ownership) / the patch is corrupt
   — each with the sentence that tells you what to do, plus git's raw wording.
 - **Keep this change (per block, local only)**: the same menu carries a toggle, "Keep this change" —
   "I read this block and agree with it". It **writes nothing, sends nothing, and does not touch the diff
   data**; the state lives in browser storage per session, keyed by a stable block identity (file + the four
   hunk-header numbers), so it survives a page reload. It is a **second level** and does **not** sync with the
-  row's ✓: a block note is "I looked at this piece", the ✓ stays a file-level manual mark. No bulk keep.
+  row's ✓: a block note is "I looked at this piece", the ✓ stays a file-level manual mark. No bulk keep. Once
+  a block is kept, its **change colours are withdrawn** (no line background, no gutter bar), but the diff
+  data is untouched — hovering still offers "Undo this change" or un-keep.
 - **Follow the session's workspace**: the sidebar, the editor's dropdown and the file tree all follow the
   workspace the **current session** lives in; after a manual switch they are not pulled back within that
   session, and a new session follows again. The capability lives in the store, so it works even when **the
@@ -548,15 +555,16 @@ with zero change events).
 
 - The baseline is the **session start**, not HEAD: untracked files that already existed before the session
   began are not counted as this session's work.
-- Tracked files refresh when a **turn ends** (the panel polls every 3 seconds as a backstop, so the numbers
-  usually catch up within a second or two); **new files** created in a shell are found by a **slow scan**
-  whose single-run budget is up to **3 minutes**, re-run at a self-tuning interval (at least 5 seconds,
-  naturally longer on a huge checkout). `⟳` forces an immediate rescan.
+- Tracked files refresh when a **turn ends** (the panel polls as a backstop — every 3 seconds while expanded,
+  15 seconds while collapsed, 30 seconds while it shows nothing — so the numbers usually catch up within a
+  second or two); **new files** created in a shell are found by a **slow scan** whose single-run budget is
+  up to **60 seconds**, re-run at a self-tuning interval (at least 5 seconds, naturally longer on a huge
+  checkout). `⟳` forces an immediate rescan.
 - **How fast a manual edit shows up**: with no turn event (you changed a file from a terminal or an editor)
   the panel's self-heal rescans on a window derived from the **last `git status` cost**
   (`clamp(scan × 4, 5s, 30s)`): a small repository (100ms class) → **5 seconds**; an AOSP-class tree
   (1.7s measured) → **6.8 seconds**; the **30-second ceiling only applies once a scan costs ≥ 7.5s**.
-  The cost is therefore calculable: on such a tree, with the 3-second poll, roughly **one `git status`
+  The cost is therefore calculable: on such a tree, with the expanded 3-second poll, roughly **one `git status`
   every ~9 seconds** — about **3×** the old 30-second window (the price of keeping the 4× design, paid
   for surfacing manual edits in ~7s instead of 30s).
 - **Coming back to the page** (tab shown again, or the window regaining focus) asks the host for **one
@@ -567,17 +575,27 @@ with zero change events).
   when a request is already in flight (in-flight for over 60 seconds counts as a failed request, so one
   stuck fetch cannot disable the refresh forever).
 - **Note**: `⟳` and "coming back" only SCHEDULE the rescan — the response still carries the previous
-  summary, and the fresh numbers arrive on the next poll (≤ 3 seconds), not with the refresh call itself.
+  summary, and the fresh numbers arrive on the next poll (≤ 3 seconds expanded, ≤ 15 seconds collapsed),
+  not with the refresh call itself.
 - A non-git workspace, or one holding several repositories with no repository directory set, shows the exact
   reason (`no git repository at the workspace root, and N candidates below it — set the repository directory
   in Source Control`) rather than an empty list.
 - Binary and oversized files are marked "binary / too large" on the row and get no character-level diff;
   **non-UTF-8 text (GBK and friends) is treated as binary** (no counts, no undo) so it cannot produce
   garbage numbers and an undo that always fails.
-- **Oversized files get no line-level comparison**: the list pins their `+a −b` to `0/0` (not real counts),
+- **Oversized files get no line-level comparison (a deliberate trade-off)**: the panel's scan reads at most
+  **256 KiB** per file, and anything past that is listed with its `+a −b` pinned to `0/0` (not real counts),
   so opening one only opens the file with the sentence "too large, no line-level comparison" — no marks and
-  no undo, which also keeps `0/0` from being compared against real line counts and mislabelling the tab
-  "positions stale".
+  no undo. The host's single-file diff read can reach 2 MiB, but the panel deliberately does not take it:
+  doing so would compare real counts against `0/0` and mislabel tabs "positions stale". The price is that a
+  too-large file can only be read whole.
+- **Renames diff against the old path's baseline**: a git rename/copy (R/C) is listed once, under its
+  **new path**, but its content is compared against the old path's baseline, so counts reflect only real
+  edits; a pure rename (unchanged content) gets no row. "Revert all changes" restores content only and
+  does not rename it back — use Source Control to undo the rename itself.
+- **Submodules and nested repositories stay out of the ledger**: a submodule (gitlink) change never appears
+  in the panel, and a nested independent repository is the same — its inner changes are not presented as
+  this session's work; look in that repository's own Source Control panel.
 - **The turn view covers the most recent completed turn only** (no per-turn history): at each turn close the
   host records every listed file's text and diffs the next close against it, so the turn the session is
   running right now is never mixed in.
@@ -606,10 +624,12 @@ with zero change events).
   that could never be reverted.
 - When a file is back at its session baseline, opening the row says "no diff to show right now" instead of
   claiming the remote cannot read it.
-- "Positions stale" is only a **notice**, never an automatic re-read: that happens when you click the row (or
-  after a successful save). If that file is already open AND clean, the recompute also re-reads the editor
-  buffer (the marks must describe the same bytes the buffer holds); with unsaved edits the re-read is refused,
-  no marks are painted, and the panel explains why.
+- "Positions stale" never triggers an automatic re-read. In the **session-total** view a successful save
+  recomputes the marks against the current remote content; in **this turn** a save (or a successful block
+  revert) expires the whole batch and says so — click the row again (which falls back to the session-total
+  comparison) or switch back to the session-total view to recompute. If that file is already open AND
+  clean, the recompute also re-reads the editor buffer (the marks must describe the same bytes the buffer
+  holds); with unsaved edits the re-read is refused, no marks are painted, and the panel explains why.
 
 ## P2 transparent remote execution (Windows native)
 

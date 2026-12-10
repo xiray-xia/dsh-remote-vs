@@ -52,6 +52,7 @@ import {
   type GitSnapshot,
 } from './scm/git-cache.ts'
 import { detectLang, makeT, type Lang } from './i18n.ts'
+import { formatBytes } from './metrics-model.ts'
 import { effectiveEditorSurface, type EditorSurface } from './float-editor.ts'
 import { captureLiveEditorPosition, captureLiveEditorText, isLiveEditorDirty, isLiveEditorFor, markLiveEditorSaved } from './live-editor.ts'
 import { editorSeatCount } from './editor-capability.ts'
@@ -3598,9 +3599,11 @@ export function gotoChange(tabId: string, dir: 1 | -1): number | undefined {
 }
 
 /**
- * 编辑器报告"文档已经和改动数据脱钩"（用户敲了字）。
+ * 编辑器报告"文档已经和改动数据脱钩"（用户敲了字），或面板轮询判定过期。
  *
- * 只打标记、不做别的：标记本身已在编辑器内部被清空（见 `change-marks.ts`），
+ * 只打标记、不做别的：本地编辑时标记已在编辑器内部被清空（见
+ * `change-marks.ts`）；轮询判定过期时 `EditorPane` 看到这个标志就不再下发
+ * `changeSet`，CodeEditor 收到 undefined 后清掉已装标记（审核 SHOULD-5）。
  * 重新拉数据是上层的事，仓库在这一层不发起任何请求。
  */
 export function markChangeStale(tabId: string): void {
@@ -3824,15 +3827,41 @@ function rememberLatestTurn(sessionId: string, turn: number): void {
 }
 
 /**
+ * 每 tab 一份改动标记刷新的序号（审核 NIT-4）：没有守卫时，并发刷新里
+ * 后完成者可能拿着更旧的磁盘快照覆盖先完成者。写法与 `latestTurns` 对齐
+ * （有界 Map）；被逐出后在飞的旧响应只会被当作过期丢弃一次，不会误判。
+ */
+const changeSetRefreshSeq = new Map<string, number>()
+const CHANGE_SET_REFRESH_SEQ_CAP = 500
+
+/** 递增并返回该 tab 最新一次刷新的序号。 */
+function nextChangeSetRefreshSeq(tabId: string): number {
+  const next = (changeSetRefreshSeq.get(tabId) ?? 0) + 1
+  if (!changeSetRefreshSeq.has(tabId) && changeSetRefreshSeq.size >= CHANGE_SET_REFRESH_SEQ_CAP) {
+    const oldest = changeSetRefreshSeq.keys().next().value
+    if (oldest !== undefined) changeSetRefreshSeq.delete(oldest)
+  }
+  changeSetRefreshSeq.set(tabId, next)
+  return next
+}
+
+/**
  * Re-read one file's change set from the host and hand it to the editor.
  *
  * The host reads the worktree for every `diff` call, so the marks this installs
  * describe the file as it is right now — which is what makes them survive a
  * revert (or any other external write) without the user re-opening the file.
+ *
+ * `quietTurnStale`（审核 SHOULD-9 的双 toast 去重）：撤销成功路径已用
+ * `changes.undone` / `changes.revertedFile` 报过喜讯，本轮轴 stale 的刷新
+ * 只清标记、不再叠一句 `turnMarksStale`。保存后的刷新不传此参，过期照常
+ * 说明。本轮轴 stale 时不以累计轴 diff 重建标记：那会改变这批标记的撤销
+ * 语义（见下面 turnScope 的注释），故维持清标记、只去重提示。
  */
-async function refreshChangeSet(tabId: string, context: UndoContext): Promise<void> {
+async function refreshChangeSet(tabId: string, context: UndoContext, quietTurnStale = false): Promise<void> {
   const tab = state.tabs.find(item => item.id === tabId)
   if (tab === undefined || tab.kind !== 'file') return
+  const ticket = nextChangeSetRefreshSeq(tabId)
   const turnScope = context.scope === 'turn'
   try {
     /*
@@ -3842,15 +3871,17 @@ async function refreshChangeSet(tabId: string, context: UndoContext): Promise<vo
      * disagree with the turn list on every poll.
      */
     const diff = turnScope
-      ? await api.changes.turnDiff(context.sessionId, tab.fullPath)
-      : await api.changes.diff(context.sessionId, tab.fullPath)
+      ? await api.changes.turnDiff(context.sessionId, tab.fullPath, state.repoSubdir)
+      : await api.changes.diff(context.sessionId, tab.fullPath, state.repoSubdir)
+    // 更新的刷新已经发起过：这份响应是旧快照，不 apply、不 toast。
+    if (ticket !== changeSetRefreshSeq.get(tabId)) return
     if (turnScope && (diff === null || diff.kind === 'stale' || diff.kind === 'unavailable')) {
       // The turn's comparison no longer describes the disk (a write of ours just
       // moved the file, or the turn rolled over): drop the marks and SAY so. The
       // session view is the surface that still knows the file.
       applyChangeSet(tabId, null)
       forgetChangeOrigin(tabId)
-      info(t('changes.turnMarksStale'))
+      if (!quietTurnStale) info(t('changes.turnMarksStale'))
       return
     }
     /**
@@ -3884,6 +3915,7 @@ async function refreshChangeSet(tabId: string, context: UndoContext): Promise<vo
       }
     }
   } catch {
+    if (ticket !== changeSetRefreshSeq.get(tabId)) return
     // A read that fails leaves no marks rather than wrong ones.
     applyChangeSet(tabId, null)
   }
@@ -3899,10 +3931,36 @@ export async function undoChange(tabId: string, mark: ChangeMark): Promise<void>
     info(t('changes.undoDirty'))
     return
   }
+  if (tab.changeStale === true) {
+    // 标记已过期（本地编辑或面板轮询判定）：屏幕上这批行号/补丁不再可信，
+    // 悬浮按钮若在撤下前被点中也拒绝，而不是拿旧补丁去做远端写（审核 SHOULD-5）。
+    info(t('changes.staleHint'))
+    return
+  }
   const context = undoContext()
   if (context === undefined) {
     info(t('changes.undoNoContext'))
     return
+  }
+  /**
+   * 点击时复验（审核 NIT-3）：槽位是面板上次发布的值，绑定在发布后被改名/改
+   * alias 时旧坐标仍可能放行一次撤销——这里对着当前绑定表重跑
+   * `resolveUndoTarget`，失败走既有「找不到坐标」的拒绝。panelSessionId 用
+   * 槽位自己的会话：会话一致性在发布时已由 `publishableUndoOrigin` 验过，
+   * 这次复验的对象是绑定漂移（解析成功时返回的仍是同一份坐标）。槽位不带
+   * bindingId 时没有可复验的绑定身份，退回槽位本身而不是凭空拒绝。
+   */
+  if (context.bindingId) {
+    const resolved = resolveUndoTarget({
+      origin: context,
+      tabPath: tab.fullPath,
+      panelSessionId: context.sessionId,
+      bindings: remoteOpenBindings().bindings,
+    })
+    if (!resolved.ok) {
+      info(t('changes.undoNoContext'))
+      return
+    }
   }
   /**
    * 撤销是一次远端写（`git apply -R`）。链路已经判定断开时，请求发出去也只有一个
@@ -3978,7 +4036,8 @@ export async function undoChange(tabId: string, mark: ChangeMark): Promise<void>
   // call, so the set describes the file as it is now.
   const anchor = mark.from
   await reloadTab(tabId)
-  await refreshChangeSet(tabId, context)
+  // quietTurnStale：本轮轴刷新必然 stale，只清标记；喜讯由下面的 undone 承担。
+  await refreshChangeSet(tabId, context, true)
   const after = state.tabs.find(item => item.id === tabId)
   patchTab(tabId, {
     // The line the tab was opened with no longer exists in this file's history;
@@ -3993,7 +4052,7 @@ export async function undoChange(tabId: string, mark: ChangeMark): Promise<void>
   // old counts (and re-opening the file would paint the OLD hunks against the
   // NEW buffer). Force a scan now: the list is the user's evidence that the
   // revert happened, and it must not lag the editor by a turn.
-  void api.changes.list(context.sessionId, true).catch(() => undefined)
+  void api.changes.list(context.sessionId, true, state.repoSubdir).catch(() => undefined)
 }
 
 /**
@@ -4098,11 +4157,23 @@ export async function revertFileChanges(target: RevertFileTarget): Promise<boole
   }
   try {
     if (target.mode === 'patch') {
+      /**
+       * 整文件 patch 撤销补确认（审核 NIT-8）：累计轴补丁每次都对当前磁盘
+       * 重算，会话开始后用户在终端的手工编辑也在里面，一并回退且无重做。
+       * 先确认再取补丁（取消不发请求）；本轮轴有 stale 自保，文案只说本轮。
+       */
+      const confirmed = await confirmDialog({
+        title: t('changes.revertFileTitle'),
+        text: t(target.scope === 'turn' ? 'changes.revertFileTextTurn' : 'changes.revertFileTextSession').replace('{path}', target.display),
+        danger: true,
+        okText: t('changes.revertFileOk'),
+      })
+      if (!confirmed) return false
       // Fresh from the host: the panel's numbers may be a poll old, and the patch
       // must describe the file as it is NOW.
       const diff = target.scope === 'turn'
-        ? await api.changes.turnDiff(target.sessionId, target.path)
-        : await api.changes.diff(target.sessionId, target.path)
+        ? await api.changes.turnDiff(target.sessionId, target.path, state.repoSubdir)
+        : await api.changes.diff(target.sessionId, target.path, state.repoSubdir)
       if (target.scope === 'turn' && diff !== null && (diff.kind === 'stale' || diff.kind === 'unavailable')) {
         // The turn's comparison is gone (the file moved on, or the host dropped
         // the hunks): nothing was written, and saying which is better than a
@@ -4117,13 +4188,30 @@ export async function revertFileChanges(target: RevertFileTarget): Promise<boole
       }
       await applyHunk(target.alias, target.root, patch, 'revert')
     } else {
+      /**
+       * 面板行没有 mtime/size 可比（`RemoteChangedFile` 只有计数与状态），
+       * 故退而求其次：删前 stat 一次，把大小/时间摆进确认框让用户当面核对；
+       * 确认后再 stat 一次，两次不一致说明确认期间文件又被改过，中止删除并
+       * 刷新列表（审核 NIT-2）。stat 失败走既有 catch 的删除失败文案，
+       * fail-closed，不凭猜测删除。
+       */
+      const before = await api.fileOp.stat(target.alias, target.path)
+      const statText = t('changes.revertCreationStat')
+        .replace('{size}', formatBytes(before.size))
+        .replace('{time}', new Date(before.mtime).toLocaleString())
       const ok = await confirmDialog({
         title: t('changes.revertCreationTitle'),
-        text: t('changes.revertCreationText').replace('{path}', target.display),
+        text: `${t('changes.revertCreationText').replace('{path}', target.display)} ${statText}`,
         danger: true,
         okText: t('changes.revertCreationOk'),
       })
       if (!ok) return false
+      const after = await api.fileOp.stat(target.alias, target.path)
+      if (after.mtime !== before.mtime || after.size !== before.size) {
+        info(t('changes.revertChanged'))
+        void api.changes.list(target.sessionId, true, state.repoSubdir).catch(() => undefined)
+        return false
+      }
       await api.fileOp.rm(target.alias, target.path, false)
     }
   } catch (error) {
@@ -4167,12 +4255,13 @@ export async function revertFileChanges(target: RevertFileTarget): Promise<boole
       if (live !== undefined) closeTab(live.id)
     } else if (live !== undefined) {
       await reloadTab(live.id)
-      await refreshChangeSet(live.id, resolved.origin)
+      // quietTurnStale：成功提示由末尾的 revertedFile 承担，不叠 stale 一句。
+      await refreshChangeSet(live.id, resolved.origin, true)
     }
   } catch {
     // Deliberately swallowed: see above.
   }
-  void api.changes.list(target.sessionId, true).catch(() => undefined)
+  void api.changes.list(target.sessionId, true, state.repoSubdir).catch(() => undefined)
   info(target.mode === 'delete' ? t('changes.deletedCreation') : t('changes.revertedFile'))
   return true
 }

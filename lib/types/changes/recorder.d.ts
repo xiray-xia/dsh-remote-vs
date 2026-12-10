@@ -334,6 +334,26 @@ export declare class SessionChanges {
      */
     private scanTracked;
     /**
+     * Tracked entries for `root`, re-relativized to the ledger root.
+     *
+     * `git status --porcelain` from a subdirectory prints REPOSITORY-relative
+     * paths (`sub/g.txt`) while the untracked walk and the worktree reads are
+     * cwd-relative (`new.txt`, the preview of the same layout) — joining a
+     * repository-relative entry onto a subdirectory root double-prints the
+     * prefix (`sub/sub/g.txt`, review SHOULD-1). The prefix comes from
+     * `git rev-parse --show-prefix` (`''` at the top, where this is a no-op
+     * and every command stays byte-identical); entries outside the prefix are
+     * dropped rather than mis-joined, and a rename source outside it is
+     * dropped with them (its bytes cannot be named ledger-relative).
+     *
+     * A successful scan is also the moment a remembered missing subdir gets
+     * re-checked: if the directory exists again the memory is cleared and the
+     * client's next poll re-applies it through the normal path.
+     */
+    private trackedEntries;
+    /** `root`'s path inside its repository, or `''` when it cannot be asked. */
+    private repoPrefixOf;
+    /**
      * Look for a repository in the session root's immediate subdirectories.
      *
      * **Only an unambiguous answer is adopted.** A workspace that holds several

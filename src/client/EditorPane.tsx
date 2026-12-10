@@ -1801,7 +1801,10 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
                       addLabel={t('files.addToConversation')}
                       {...(activeTab.line === undefined ? {} : { revealLine: activeTab.line })}
                       {...(activeTab.lineNonce === undefined ? {} : { revealNonce: activeTab.lineNonce })}
-                      {...(activeTab.changeSet === undefined ? {} : { changeSet: activeTab.changeSet })}
+                      // 过期标记整片撤下（审核 SHOULD-5）：changeStale 时不再下发 changeSet，
+                      // CodeEditor 收到 undefined 后真清除已装标记；store 重新
+                      // attachMarks 发来新 identity 的 changeSet 时恢复显示。
+                      {...(activeTab.changeSet === undefined || activeTab.changeStale === true ? {} : { changeSet: activeTab.changeSet })}
                       blame={blameOn ? blameRows : undefined}
                       onOpenBlame={(entry) => { store.focusCommit(entry.hash) }}
                       onViewport={onEditorViewport}

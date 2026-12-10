@@ -157,6 +157,10 @@ export const DYNAMIC_KEYS = [
   'files.sortMtimeAsc',
   'files.sortSizeDesc',
   'files.sortSizeAsc',
+  // Whole-file revert confirmation body, chosen by axis (session vs turn)
+  // into a variable key in the revertFileChanges flow in store.tsx.
+  'changes.revertFileTextSession',
+  'changes.revertFileTextTurn',
 ] as const
 
 const zh: Record<string, string> = {
@@ -962,6 +966,12 @@ const zh: Record<string, string> = {
   'changes.revertCreationTitle': '撤回这个新建文件？',
   'changes.revertCreationText': '会删除 {path}。git 索引里还留着内容，可以用 git checkout 恢复。',
   'changes.revertedFile': '已撤销该文件的改动',
+  'changes.revertFileTitle': '撤销该文件的全部改动？',
+  'changes.revertFileTextSession': '会把 {path} 恢复到会话开始时的状态。注意：会话开始后你在终端里的手工编辑也在这次回退范围内，且无法重做。',
+  'changes.revertFileTextTurn': '会把 {path} 恢复到上一轮结束时的状态，只回退本轮的改动。',
+  'changes.revertFileOk': '撤销全部改动',
+  'changes.revertCreationStat': '当前大小 {size}，最后修改 {time}。',
+  'changes.revertChanged': '该文件在确认期间已变化，已取消删除；改动列表将刷新。',
   'changes.revertFailed': '撤销失败',
   'changes.deletedCreation': '已删除新建文件',
   'changes.prev': '上一个修改点',
@@ -2135,6 +2145,12 @@ const en: Record<string, string> = {
   'changes.revertCreationTitle': 'Undo this new file?',
   'changes.revertCreationText': 'It deletes {path}. git keeps the bytes in its index, so git checkout can bring it back.',
   'changes.revertedFile': 'Reverted this file',
+  'changes.revertFileTitle': 'Revert all changes to this file?',
+  'changes.revertFileTextSession': 'This restores {path} to how it was when the session started. Note: manual edits you made in the terminal after the session started are included in this revert, and there is no redo.',
+  'changes.revertFileTextTurn': 'This restores {path} to how it was at the end of the previous turn — only this turn\'s changes are reverted.',
+  'changes.revertFileOk': 'Revert all changes',
+  'changes.revertCreationStat': 'Current size {size}, last modified {time}.',
+  'changes.revertChanged': 'The file changed while you were confirming, so nothing was deleted. The change list will refresh.',
   'changes.revertFailed': 'Revert failed',
   'changes.deletedCreation': 'Deleted the new file',
   'changes.prev': 'Previous change',

@@ -963,9 +963,11 @@ export declare function applyChangeSet(tabId: string, set: ChangeSet | null): vo
  */
 export declare function gotoChange(tabId: string, dir: 1 | -1): number | undefined;
 /**
- * 编辑器报告"文档已经和改动数据脱钩"（用户敲了字）。
+ * 编辑器报告"文档已经和改动数据脱钩"（用户敲了字），或面板轮询判定过期。
  *
- * 只打标记、不做别的：标记本身已在编辑器内部被清空（见 `change-marks.ts`），
+ * 只打标记、不做别的：本地编辑时标记已在编辑器内部被清空（见
+ * `change-marks.ts`）；轮询判定过期时 `EditorPane` 看到这个标志就不再下发
+ * `changeSet`，CodeEditor 收到 undefined 后清掉已装标记（审核 SHOULD-5）。
  * 重新拉数据是上层的事，仓库在这一层不发起任何请求。
  */
 export declare function markChangeStale(tabId: string): void;

@@ -446,10 +446,26 @@ export const CodeEditor = forwardRef<CodeEditorHandle, {
       armedRef.current = ''
     }
     const set = props.changeSet
+    // 重装 compartment 会把 pushedSetRef 清空，所以先记下重装前推过哪份：
+    // 靠它分辨「重发同一份旧数据」与「store 发来的新 identity」。
+    const previousSet = pushedSetRef.current
+    let reinstalled = false
+    if (set === undefined && previousSet !== undefined) {
+      // changeSet 由有到无（过期标记整片撤下）：显式下发清空，让已装标记真的
+      // 消失，而不是指望这次渲染恰好重装 compartment 顺带丢掉。之后 store
+      // 发来新 identity 时照常恢复显示。
+      pushedSetRef.current = undefined
+      try {
+        current.dispatch({ effects: setChangeSet.of(null) })
+      } catch {
+        // Disposed.
+      }
+    }
     const marks = set !== undefined
     const armed = `${marks ? 'm' : ''}${undoArmed ? 'u' : ''}${confirmArmed ? 'c' : ''}`
     if (armed !== armedRef.current) {
       armedRef.current = armed
+      reinstalled = true
       // 重装扩展会重建字段，之前下发过的数据随之消失，必须再喂一次。
       pushedSetRef.current = undefined
       const extension: Extension = [
@@ -482,6 +498,13 @@ export const CodeEditor = forwardRef<CodeEditorHandle, {
     }
     if (set === undefined) return
     if (set === pushedSetRef.current) return
+    if (reinstalled && set === previousSet && current.state.field(changeStaleField, false) === true) {
+      // 审核 NIT-7：语言/能力重装后重发同一份数据时，若编辑器侧已因本地编辑
+      // 作废了这批标记，就不许把它在改过的缓冲区上复活。记住已处理；
+      // store 重拉来的新 identity 不受此限（set !== previousSet 照常下发）。
+      pushedSetRef.current = set
+      return
+    }
     pushedSetRef.current = set
     try {
       current.dispatch({ effects: setChangeSet.of(set) })

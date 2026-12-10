@@ -63,6 +63,14 @@ export type ChangeStatus = 'A' | 'M' | 'D' | 'R' | 'C' | 'T' | 'U' | '?';
 export interface StatusEntry {
     path: string;
     status: ChangeStatus;
+    /**
+     * Where a rename/copy came FROM, when git reported one.
+     *
+     * The new path alone makes the file read as a whole-file creation (the old
+     * content sits at the old path); with the source recorded the recorder can
+     * take the `before` side from there and diff the rename like an edit.
+     */
+    oldPath?: string;
 }
 /** What one read asked for and what came back. */
 export interface ReadResult {
@@ -109,6 +117,19 @@ export declare const READ_EXIT: {
  * @returns a `sh` script printing NUL-separated porcelain v1 records.
  */
 export declare function trackedStatusCommand(root: string): string;
+/**
+ * The path of `root` inside its repository (`''` at the top, `sub/` below it).
+ *
+ * `git status --porcelain` prints REPOSITORY-relative paths even from a
+ * subdirectory, while every other command here (`ls-files`, the worktree
+ * reads) speaks cwd-relative paths. The recorder re-relativizes the tracked
+ * entries by this prefix so `entry.path` is always relative to the ledger
+ * root; {@link readHeadCommand} likewise needs it because `HEAD:<path>` is
+ * resolved from the repository top, not from the cwd.
+ */
+export declare function repoPrefixCommand(root: string): string;
+/** Whether an absolute directory exists on the host (`test -d`). */
+export declare function directoryExistsCommand(path: string): string;
 /**
  * Directory names the ledger does not count as session changes.
  *
@@ -206,9 +227,9 @@ export declare function untrackedExpandCommand(root: string, dirs: readonly stri
  *
  * Porcelain v1 with `-z` writes `XY <path>\0`, and for a rename or copy the
  * source path follows as its own record: `R  <new>\0<old>\0` (verified against
- * git 2.x: the NEW path comes first). The source record is consumed, not parsed
- * as its own entry, and the reported path is the NEW one — the only path the
- * editor can open.
+ * git 2.x: the NEW path comes first). The source record is consumed as the
+ * entry's {@link StatusEntry.oldPath}, not parsed as its own entry; the new
+ * path stays `path` — the only path the editor can open.
  *
  * The two status columns mean "index vs HEAD" (X) and "worktree vs index" (Y);
  * one letter is reported, chosen for how the file reads in a session review:
@@ -255,8 +276,11 @@ export declare function readWorktreeCommand(root: string, paths: readonly string
  * @param paths - paths relative to `root`.
  * @param capBytes - per-file cap; larger blobs are reported `big`.
  * @param totalCapBytes - cap on the sum of transferred content bytes.
+ * @param repoPrefix - `root`'s path inside the repository (see
+ *   {@link repoPrefixCommand}); `''` when `root` IS the top, which is the
+ *   common case and keeps the command byte-identical to the unprefixed form.
  */
-export declare function readHeadCommand(root: string, paths: readonly string[], capBytes: number, totalCapBytes: number): string;
+export declare function readHeadCommand(root: string, paths: readonly string[], capBytes: number, totalCapBytes: number, repoPrefix?: string): string;
 /**
  * Name every immediate subdirectory that is a git repository.
  *

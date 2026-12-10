@@ -40,6 +40,7 @@ import type {
 import type { RemotePool } from '../pool.ts'
 import type { RemoteWorlds, WorldRoute } from '../p2/worlds.ts'
 import {
+  directoryExistsCommand,
   excludeDirNames,
   isUntrackedDirectoryPath,
   parseReads,
@@ -47,6 +48,7 @@ import {
   parseUntrackedZ,
   readHeadCommand,
   readWorktreeCommand,
+  repoPrefixCommand,
   reposBelowCommand,
   trackedStatusCommand,
   UNTRACKED_EXCLUDED_DIRECTORIES,
@@ -140,6 +142,23 @@ interface FileRecord {
   after: string | null
   binary: boolean
   truncated: boolean
+  /**
+   * The baseline side's bytes were withheld by a read cap.
+   *
+   * `before: null` alone cannot say this apart from "the file was absent at
+   * session start" (a real creation), and the two call for opposite answers
+   * in `diff()`: absent compares against `''`, withheld must not invent a
+   * whole-file addition out of bytes nobody read.
+   */
+  beforeWithheld: boolean
+  /**
+   * Where a rename came from, when the entry was one.
+   *
+   * `diff()` re-reads a withheld HEAD side by path, and for a rename that
+   * blob exists only at the old path — asking for the new one would read
+   * "absent" and fabricate a creation. Display/patch paths stay the new one.
+   */
+  oldPath?: string
   /**
    * Which side the `before` bytes came from.
    *
@@ -373,6 +392,26 @@ interface Ledger {
   baseRoot: string
   /** Explicit repository directory inside the root ('' = the root itself). */
   subdir: string
+  /**
+   * The ledger root's path inside its repository (`''` at the top, `sub/`
+   * below it), learned from `git rev-parse --show-prefix` on each successful
+   * tracked scan. Porcelain speaks repository-relative paths; everything
+   * else here is ledger-root-relative, so tracked entries are stripped by
+   * this prefix and `HEAD:` reads are joined with it. `''` until learned —
+   * the assumption every command already made when the root is the top.
+   */
+  repoPrefix: string
+  /**
+   * A `subdir` value the ledger already fell back from because the directory
+   * was missing on the host (review SHOULD-2).
+   *
+   * The client re-sends its stored repository directory on every poll, so
+   * without this memory each poll re-applies the dead subdir — resetting the
+   * whole observation and flashing the panel empty. The same value is
+   * ignored while remembered; a different value replaces it, and the
+   * tracked scan clears it once the directory exists again.
+   */
+  missingSubdir: string | undefined
   /** Latest tracked scan (cheap, refreshed every turn). */
   tracked: StatusEntry[]
   /** Latest untracked scan; undefined until the first one lands. */
@@ -662,11 +701,17 @@ export class SessionChanges {
     const fresh = await this.readPaths(ledger, [record.display], 'worktree', DIFF_LIMITS)
     if (ledger.disposed) return null
     const side = fresh.get(record.display)
+    let afterWithheld = false
     if (side !== undefined) {
       binary = side.binary
       truncated = side.truncated
       afterText = side.absent ? null : side.text
       if (afterText === null && !side.absent && !side.binary) afterText = record.after
+      // The current file alone is over the single-file budget: its text was
+      // withheld, and comparing the `before` side against the cached (or an
+      // empty) text would fabricate the hunks. Same verdict as a withheld
+      // `before` below — truncated, no hunks.
+      afterWithheld = side.truncated === true
     }
     if (binary) {
       return { kind: 'binary', path, display: record.display, hunks: [], ...(status === undefined ? {} : { status }) }
@@ -674,10 +719,38 @@ export class SessionChanges {
     // A HEAD side the scan had to withhold is worth one more read at the larger
     // budget; the baseline side is not (see the note above).
     let beforeText = record.before
+    // A withheld BASELINE side (over the scan cap at session start) cannot be
+    // retaken — that snapshot is gone. `before: null` here must not be read
+    // as "the file did not exist": diffing against `''` would paint the whole
+    // file as this session's addition (review SHOULD-3). A genuinely absent
+    // baseline is a real creation and stays comparable (`beforeWithheld`
+    // distinguishes the two — see {@link FileRecord}).
+    let beforeWithheld = record.beforeWithheld
     if (beforeText === null && record.beforeFrom === 'head') {
-      const head = await this.readPaths(ledger, [record.display], 'head', DIFF_LIMITS)
+      const headPath = record.oldPath ?? record.display
+      const head = await this.readPaths(ledger, [headPath], 'head', DIFF_LIMITS)
       if (ledger.disposed) return null
-      beforeText = head.get(record.display)?.text ?? null
+      const headSide = head.get(headPath)
+      beforeText = headSide?.text ?? null
+      // `absent` in HEAD is a real creation (a staged new file); no side at
+      // all, or a capped/binary one, is a withheld read — also not a creation.
+      beforeWithheld = headSide === undefined
+        || headSide.truncated === true
+        || headSide.binary === true
+    }
+    if (beforeWithheld) {
+      // No comparable `before` bytes exist: say the comparison is truncated
+      // instead of inventing hunks against an empty text. `missing` when
+      // there is no readable `after` either (the withheld-both-sides case
+      // the panel already renders as "cannot be compared"); `text` when the
+      // current bytes were read fine — the truncated flag is what keeps
+      // every consumer (notice, marks, undo) from painting or reverting.
+      return afterText === null
+        ? { kind: 'missing', path, display: record.display, hunks: [], truncated: true as const, ...(status === undefined ? {} : { status }) }
+        : { kind: 'text', path, display: record.display, hunks: [], truncated: true as const, ...(status === undefined ? {} : { status }) }
+    }
+    if (afterWithheld) {
+      return { kind: 'text', path, display: record.display, hunks: [], truncated: true as const, ...(status === undefined ? {} : { status }) }
     }
     const result = diffText(beforeText ?? '', afterText ?? '')
     /**
@@ -960,6 +1033,14 @@ export class SessionChanges {
     if (ledger === undefined || ledger.disposed) return
     const clean = normalizeRepoSubdir(subdir)
     if (clean === ledger.subdir) return
+    // The client re-sends its stored repository directory on every poll. When
+    // that directory is the one `scanTracked` already fell back from (it does
+    // not exist on the host), re-applying it would reset the whole
+    // observation and schedule a scan that falls back again — an empty-panel
+    // flash per poll (review SHOULD-2). The remembered value is ignored
+    // until the directory exists again (the tracked scan clears the memory)
+    // or the user picks something else.
+    if (clean !== '' && clean === ledger.missingSubdir) return
     ledger.subdir = clean
     ledger.root = clean === '' ? ledger.baseRoot : `${ledger.baseRoot}/${clean}`
     this.resetObservation(ledger)
@@ -987,6 +1068,11 @@ export class SessionChanges {
     ledger.baselineTaken = false
     ledger.absorbed = false
     ledger.adoptedSubdir = false
+    ledger.repoPrefix = ''
+    // A root move supersedes any missing-subdir memory of the old root; the
+    // fallback path in `scanTracked` re-records it AFTER this reset when the
+    // move it just made is itself the fallback.
+    ledger.missingSubdir = undefined
     ledger.tracked = []
     ledger.untracked = undefined
     ledger.untrackedTruncated = false
@@ -1067,7 +1153,16 @@ export class SessionChanges {
     const existing = this.ledgers.get(target.sessionId)
     if (existing !== undefined && !existing.disposed && existing.root !== '') {
       existing.cwd = target.cwd
-      if (existing.routeId === route.id) return existing
+      // The binding id alone is not the binding: a binding can be EDITED to
+      // point at another directory (or alias) while keeping its id, and a
+      // ledger that only compares ids would go on scanning the old tree —
+      // listing its changes, opening its files — for the rest of the
+      // session (review SHOULD-7). `baseRoot` is the session root as first
+      // resolved (never the adopted/subdir root), so it is the value the new
+      // route's root must still match.
+      if (existing.routeId === route.id && existing.baseRoot === root && existing.alias === route.alias) {
+        return existing
+      }
       // Same session, different binding: rebind in place.
       this.warn(`session working directory moved to ${route.alias}:${root}; re-observing the new binding`)
       existing.routeId = route.id
@@ -1093,6 +1188,8 @@ export class SessionChanges {
       adoptedSubdir: false,
       baseRoot: root,
       subdir: '',
+      repoPrefix: '',
+      missingSubdir: undefined,
       tracked: [],
       untracked: undefined,
       untrackedTruncated: false,
@@ -1212,8 +1309,29 @@ export class SessionChanges {
       if (ledger.disposed || ledger.root !== root) return
       // A newer publish already started: it owns the baseline now.
       if (ledger.publishSeq !== seq) return
+      // A read that did not answer for some listed path must not be taken as
+      // the baseline: `readPaths` reports a failed/cut read by OMITTING the
+      // path, and accepting that omission would poison the baseline — the
+      // path then looks session-clean at first sight and is compared against
+      // HEAD from the next publish on, so the user's own pre-session edits
+      // get reported (and whole-file-reverted) as this session's work
+      // (review MUST-1). Same retry contract as `collectTurnSides`: any
+      // missing side keeps the boundary unconsumed and the next publish
+      // retries; the self-heal window paces it, so a dead host cannot turn
+      // this into a retry storm.
+      if (listed.length > 0 && listed.some(entry => !first.has(entry.path))) {
+        ledger.unavailable = 'file contents could not be read from the host'
+        ledger.files = []
+        ledger.records = new Map()
+        ledger.added = 0
+        ledger.deleted = 0
+        ledger.truncated = truncated ? true : undefined
+        ledger.at = Date.now()
+        return
+      }
       ledger.baseline = first
       ledger.baselineTaken = true
+      ledger.unavailable = undefined
       ledger.files = []
       ledger.records = new Map()
       ledger.added = 0
@@ -1227,7 +1345,13 @@ export class SessionChanges {
     // `before` comes from the session baseline when the file was already dirty,
     // and from HEAD when the session started with it clean; `after` is always
     // the worktree as it is now.
-    const fromHead = listed.filter(entry => !baseline.has(entry.path)).map(entry => entry.path)
+    // A rename's HEAD content lives at the OLD path (`HEAD:<new>` does not
+    // exist), so the head read asks for whichever path git holds the bytes
+    // at — the old one for a rename, the entry's own otherwise.
+    const headPathOf = (entry: StatusEntry): string => entry.oldPath ?? entry.path
+    const fromHead = listed
+      .filter(entry => !baseline.has(entry.path) && (entry.oldPath === undefined || !baseline.has(entry.oldPath)))
+      .map(entry => headPathOf(entry))
     const head = fromHead.length === 0 ? new Map<string, ReadResult>() : await this.readPaths(ledger, fromHead, 'head')
     const after = await this.readPaths(ledger, listed.map(entry => entry.path), 'worktree')
     if (ledger.disposed || ledger.root !== root) return
@@ -1237,8 +1361,15 @@ export class SessionChanges {
     let added = 0
     let deleted = 0
     for (const entry of listed) {
+      // A rename that happened IN this session has its baseline/HEAD bytes at
+      // the old path; a rename that predates the session has them at the new
+      // one (the baseline read listed the new path). Either way the `before`
+      // side is the same file's earlier content, so the diff counts the edit
+      // instead of announcing a whole-file creation.
       const fromBaseline = baseline.get(entry.path)
-      const fromHead = head.get(entry.path)
+        ?? (entry.oldPath === undefined ? undefined : baseline.get(entry.oldPath))
+      const headSide = head.get(entry.path)
+      const fromHead = headSide ?? (entry.oldPath === undefined ? undefined : head.get(entry.oldPath))
       const beforeSide = fromBaseline ?? fromHead
       const afterSide = after.get(entry.path)
       const before = beforeSide?.text ?? null
@@ -1272,12 +1403,14 @@ export class SessionChanges {
       const absolute = posixJoin(ledger.root, entry.path)
       records.set(absolute, {
         display: entry.path,
+        ...(entry.oldPath === undefined ? {} : { oldPath: entry.oldPath }),
         path: absolute,
         status,
         before,
         after: afterText,
         binary,
         truncated: fileTruncated,
+        beforeWithheld: beforeSide?.truncated === true,
         beforeFrom: fromBaseline !== undefined ? 'baseline' : fromHead !== undefined ? 'head' : 'none',
       })
       added += diff.added
@@ -1420,9 +1553,15 @@ export class SessionChanges {
     if (!ledger.turnProvisional || delta === undefined) return
     // Only the first slow-scan publish after the close may correct it, and only
     // while its turn is still the current one.
-    ledger.turnProvisional = false
     if (ledger.turnDisabled !== undefined || ledger.turn !== delta.turn) return
     const collected = await this.collectTurnSides(ledger, root, seq, listed, after, before)
+    // A failed collect must leave BOTH provisional marks standing: the delta
+    // keeps reporting `pending`, and the NEXT close still reads
+    // `previousUncorrected` from `turnProvisional` and stays conservative
+    // (review SHOULD-4). Clearing either before the collect succeeds turned
+    // one transient read failure into a permanently pending view whose
+    // successor silently dropped its truncated mark. The next slow-scan
+    // publish retries the correction, same rhythm as a `closeTurn` retry.
     if (collected.kind !== 'ok') return
     // The correction compares against `turnBefore`, so it must use THAT snapshot's
     // cap verdict — not the one the close just stored for the next turn.
@@ -1431,6 +1570,7 @@ export class SessionChanges {
     // `previousUncorrected` is false here: this IS the correction, so it must not
     // carry the "previous view was uncorrected" verdict forward.
     this.storeTurnDelta(ledger, built, false)
+    ledger.turnProvisional = false
     if (built.overflow) return
     // The correction has landed: the view is final for this turn.
     const stored = ledger.turnDelta
@@ -1713,24 +1853,29 @@ export class SessionChanges {
     if (ledger.root !== root) return undefined
     if (tracked.ok) {
       ledger.unavailable = undefined
-      return { root, entries: parseStatusZ(tracked.stdout) }
+      return { root, entries: await this.trackedEntries(ledger, root, tracked.stdout) }
     }
     // The configured repository directory may belong to a DIFFERENT workspace
     // (the panel reads it from whatever the explorer has selected), or the
     // directory may simply be gone. Either way a missing root is not a reason to
     // report nothing: fall back to the session root once and only then speak.
     if (tracked.code === 90 && ledger.subdir !== '') {
+      const gone = ledger.subdir
       this.warn(`repository directory "${ledger.subdir}" is missing on the host; falling back to the session root`)
       ledger.subdir = ''
       ledger.root = ledger.baseRoot
       // Same rule as `useRepoSubdir`: the previous root's observations (and its
       // untracked verdicts) say nothing about this one.
       this.resetObservation(ledger)
+      // Remember WHICH subdir was missing: the client re-sends it every poll,
+      // and re-applying it would reset this observation each time (see
+      // `useRepoSubdir`). Set after the reset, which clears the memory.
+      ledger.missingSubdir = gone
       root = ledger.root
       const retry = await this.run(ledger.alias, trackedStatusCommand(root))
       if (retry.ok) {
         ledger.unavailable = undefined
-        return { root, entries: parseStatusZ(retry.stdout) }
+        return { root, entries: await this.trackedEntries(ledger, root, retry.stdout) }
       }
       ledger.unavailable = retry.reason
       return undefined
@@ -1742,7 +1887,7 @@ export class SessionChanges {
         const retry = await this.run(ledger.alias, trackedStatusCommand(root))
         if (retry.ok) {
           ledger.unavailable = undefined
-          return { root, entries: parseStatusZ(retry.stdout) }
+          return { root, entries: await this.trackedEntries(ledger, root, retry.stdout) }
         }
         ledger.unavailable = retry.reason
         return undefined
@@ -1750,6 +1895,56 @@ export class SessionChanges {
     }
     ledger.unavailable = tracked.reason
     return undefined
+  }
+
+  /**
+   * Tracked entries for `root`, re-relativized to the ledger root.
+   *
+   * `git status --porcelain` from a subdirectory prints REPOSITORY-relative
+   * paths (`sub/g.txt`) while the untracked walk and the worktree reads are
+   * cwd-relative (`new.txt`, the preview of the same layout) — joining a
+   * repository-relative entry onto a subdirectory root double-prints the
+   * prefix (`sub/sub/g.txt`, review SHOULD-1). The prefix comes from
+   * `git rev-parse --show-prefix` (`''` at the top, where this is a no-op
+   * and every command stays byte-identical); entries outside the prefix are
+   * dropped rather than mis-joined, and a rename source outside it is
+   * dropped with them (its bytes cannot be named ledger-relative).
+   *
+   * A successful scan is also the moment a remembered missing subdir gets
+   * re-checked: if the directory exists again the memory is cleared and the
+   * client's next poll re-applies it through the normal path.
+   */
+  private async trackedEntries(ledger: Ledger, root: string, stdout: string): Promise<StatusEntry[]> {
+    const prefix = await this.repoPrefixOf(ledger, root)
+    ledger.repoPrefix = prefix
+    if (ledger.missingSubdir !== undefined) {
+      const back = await this.run(ledger.alias, directoryExistsCommand(posixJoin(root, ledger.missingSubdir)))
+      if (back.ok && ledger.root === root && !ledger.disposed) ledger.missingSubdir = undefined
+    }
+    const entries = parseStatusZ(stdout)
+    if (prefix === '') return entries
+    const relativized: StatusEntry[] = []
+    for (const entry of entries) {
+      if (!entry.path.startsWith(prefix)) continue
+      const oldPath = entry.oldPath !== undefined && entry.oldPath.startsWith(prefix)
+        ? entry.oldPath.slice(prefix.length)
+        : undefined
+      relativized.push({
+        path: entry.path.slice(prefix.length),
+        status: entry.status,
+        ...(oldPath === undefined ? {} : { oldPath }),
+      })
+    }
+    return relativized
+  }
+
+  /** `root`'s path inside its repository, or `''` when it cannot be asked. */
+  private async repoPrefixOf(ledger: Ledger, root: string): Promise<string> {
+    const result = await this.run(ledger.alias, repoPrefixCommand(root))
+    if (!result.ok || ledger.disposed || ledger.root !== root) return ''
+    // `show-prefix` prints `<prefix>\n` (`\n` alone at the top). Only the
+    // final newline is framing; a prefix is otherwise taken verbatim.
+    return result.stdout.replace(/\n$/, '')
   }
 
   /**
@@ -1959,14 +2154,16 @@ export class SessionChanges {
    */
   private async absorbPreExisting(ledger: Ledger): Promise<void> {
     if (ledger.untracked === undefined || ledger.absorbed) return
-    ledger.absorbed = true
     const root = ledger.root
     const baseline = ledger.baseline ?? new Map<string, ReadResult>()
     ledger.baseline = baseline
     const unknown = ledger.untracked
       .map(entry => entry.path)
       .filter(path => !baseline.has(path))
-    if (unknown.length === 0) return
+    if (unknown.length === 0) {
+      ledger.absorbed = true
+      return
+    }
     const reads = await this.readPaths(ledger, unknown, 'worktree')
     // A root move during the read makes the mtimes describe another tree; the
     // move itself reset `absorbed`, so dropping the batch is enough.
@@ -1975,6 +2172,14 @@ export class SessionChanges {
       if (read.mtime === undefined) continue
       if (read.mtime * 1000 < ledger.startedAt) baseline.set(path, read)
     }
+    // Only a complete read may settle the absorption (review MUST-1, same
+    // rule as the baseline branch): `readPaths` omits paths it could not
+    // read, and marking those files "folded" on no evidence would announce
+    // pre-existing untracked files as this session's creations — revertible
+    // by deletion, although git holds no copy. The reads that DID land stay
+    // folded (that direction can only suppress a row, never invent one);
+    // the next untracked landing retries the rest, paced by its cadence.
+    if (unknown.every(path => reads.has(path))) ledger.absorbed = true
   }
 
   /**
@@ -2018,7 +2223,7 @@ export class SessionChanges {
     const total = limits?.total ?? this.deps.maxTotalBytes ?? 8 * 1024 * 1024
     const command = side === 'worktree'
       ? readWorktreeCommand(ledger.root, paths, perFile, total)
-      : readHeadCommand(ledger.root, paths, perFile, total)
+      : readHeadCommand(ledger.root, paths, perFile, total, ledger.repoPrefix)
     const result = await this.run(ledger.alias, command)
     if (!result.ok) {
       // A failed read is not fatal: the affected files report a truncated side

@@ -65,6 +65,14 @@ export type ChangeStatus = 'A' | 'M' | 'D' | 'R' | 'C' | 'T' | 'U' | '?'
 export interface StatusEntry {
   path: string
   status: ChangeStatus
+  /**
+   * Where a rename/copy came FROM, when git reported one.
+   *
+   * The new path alone makes the file read as a whole-file creation (the old
+   * content sits at the old path); with the source recorded the recorder can
+   * take the `before` side from there and diff the rename like an edit.
+   */
+  oldPath?: string
 }
 
 /** What one read asked for and what came back. */
@@ -168,6 +176,25 @@ function capOf(value: number): number {
  */
 export function trackedStatusCommand(root: string): string {
   return [cdLine(root), 'git --no-pager status --porcelain -z -uno -- .'].join('\n')
+}
+
+/**
+ * The path of `root` inside its repository (`''` at the top, `sub/` below it).
+ *
+ * `git status --porcelain` prints REPOSITORY-relative paths even from a
+ * subdirectory, while every other command here (`ls-files`, the worktree
+ * reads) speaks cwd-relative paths. The recorder re-relativizes the tracked
+ * entries by this prefix so `entry.path` is always relative to the ledger
+ * root; {@link readHeadCommand} likewise needs it because `HEAD:<path>` is
+ * resolved from the repository top, not from the cwd.
+ */
+export function repoPrefixCommand(root: string): string {
+  return [cdLine(root), 'git rev-parse --show-prefix'].join('\n')
+}
+
+/** Whether an absolute directory exists on the host (`test -d`). */
+export function directoryExistsCommand(path: string): string {
+  return `test -d ${shq(path)}`
 }
 
 /**
@@ -307,9 +334,9 @@ export function untrackedExpandCommand(root: string, dirs: readonly string[], ex
  *
  * Porcelain v1 with `-z` writes `XY <path>\0`, and for a rename or copy the
  * source path follows as its own record: `R  <new>\0<old>\0` (verified against
- * git 2.x: the NEW path comes first). The source record is consumed, not parsed
- * as its own entry, and the reported path is the NEW one — the only path the
- * editor can open.
+ * git 2.x: the NEW path comes first). The source record is consumed as the
+ * entry's {@link StatusEntry.oldPath}, not parsed as its own entry; the new
+ * path stays `path` — the only path the editor can open.
  *
  * The two status columns mean "index vs HEAD" (X) and "worktree vs index" (Y);
  * one letter is reported, chosen for how the file reads in a session review:
@@ -329,11 +356,14 @@ export function parseStatusZ(stdout: string): StatusEntry[] {
     if (record.charAt(2) !== ' ') continue
     const path = record.slice(3)
     if (path === '') continue
+    let oldPath: string | undefined
     if (x === 'R' || y === 'R' || x === 'C' || y === 'C') {
       // The next record is the source half of the rename/copy.
       index += 1
+      const source = records[index]
+      if (source !== undefined && source !== '') oldPath = source
     }
-    entries.push({ path, status: statusOf(x, y) })
+    entries.push(oldPath === undefined ? { path, status: statusOf(x, y) } : { path, status: statusOf(x, y), oldPath })
   }
   return entries
 }
@@ -463,17 +493,27 @@ export function readWorktreeCommand(
  * @param paths - paths relative to `root`.
  * @param capBytes - per-file cap; larger blobs are reported `big`.
  * @param totalCapBytes - cap on the sum of transferred content bytes.
+ * @param repoPrefix - `root`'s path inside the repository (see
+ *   {@link repoPrefixCommand}); `''` when `root` IS the top, which is the
+ *   common case and keeps the command byte-identical to the unprefixed form.
  */
 export function readHeadCommand(
   root: string,
   paths: readonly string[],
   capBytes: number,
   totalCapBytes: number,
+  repoPrefix = '',
 ): string {
+  // `HEAD:<path>` resolves from the repository top, so a ledger rooted in a
+  // subdirectory must name the blob `<prefix><path>`. The prefix travels as a
+  // single-quoted shell variable: its VALUE is never re-expanded inside the
+  // double-quoted spec, so a directory named `$(...)` stays inert.
+  const blobSpec = repoPrefix === '' ? 'HEAD:$rvs_p' : 'HEAD:${rvs_pre}$rvs_p'
   const script = [
     'set -u',
     `command -v base64 >/dev/null 2>&1 || exit ${READ_EXIT.noBase64}`,
     cdLine(root),
+    ...(repoPrefix === '' ? [] : [`rvs_pre=${shq(repoPrefix)}`]),
     `rvs_cap=${capOf(capBytes)}`,
     `rvs_ttl=${capOf(totalCapBytes)}`,
     'rvs_total=0',
@@ -482,7 +522,7 @@ export function readHeadCommand(
     '  rvs_b=$1',
     '  rvs_p=$2',
     '  rvs_n=',
-    '  if ! rvs_n=$(git cat-file -s "HEAD:$rvs_p" 2>/dev/null); then',
+    `  if ! rvs_n=$(git cat-file -s "${blobSpec}" 2>/dev/null); then`,
     '    printf \'@@RVS-FILE %s absent 0 0@@\\n\' "$rvs_b"',
     '    return 0',
     '  fi',
@@ -497,7 +537,7 @@ export function readHeadCommand(
     '    printf \'@@RVS-FILE %s big 0 %s@@\\n\' "$rvs_b" "$rvs_n"',
     '    return 0',
     '  fi',
-    '  rvs_e=$(git cat-file blob "HEAD:$rvs_p" 2>/dev/null | base64 | tr -d "\\n")',
+    `  rvs_e=$(git cat-file blob "${blobSpec}" 2>/dev/null | base64 | tr -d "\\n")`,
     '  # Non-empty blob but no bytes decoded: not a blob (a tree or a gitlink).',
     '  if [ -z "$rvs_e" ] && [ "$rvs_n" -gt 0 ]; then',
     '    printf \'@@RVS-FILE %s absent 0 0@@\\n\' "$rvs_b"',

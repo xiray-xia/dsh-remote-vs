@@ -1019,7 +1019,12 @@ export const api = {
         sessionId,
         ...(force ? { force: true } : {}),
         ...(trackedOnly ? { trackedOnly: true } : {}),
-        ...(repoSubdir === '' ? {} : { repoSubdir }),
+        // Always sent, `''` included: omission means "no opinion" to the host,
+        // so clearing the SCM repository directory back to the workspace root
+        // (`''`) would never reach the ledger and it would stay on the old
+        // subdir forever (review SHOULD-2). The host reads `''` as "back to
+        // the session root".
+        repoSubdir,
       }
       return post<{ summary: RemoteChangesSummary | null }>(REMOTE_API.changes, body)
         .then(r => r.summary ?? null)
@@ -1029,7 +1034,7 @@ export const api = {
         op: 'diff',
         sessionId,
         path,
-        ...(repoSubdir === '' ? {} : { repoSubdir }),
+        repoSubdir,
       }).then(r => r.diff ?? null),
     /**
      * The same comparison, but against the previous completed turn's close
@@ -1045,7 +1050,7 @@ export const api = {
         op: 'turnDiff',
         sessionId,
         path,
-        ...(repoSubdir === '' ? {} : { repoSubdir }),
+        repoSubdir,
       }).then(r => r.diff ?? null),
   },
   // -- routing mode (volatile, persists to the profile patch)

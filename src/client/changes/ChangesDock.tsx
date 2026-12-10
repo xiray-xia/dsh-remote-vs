@@ -100,13 +100,13 @@ const FOLDED_POLL_SKIP = 5
 /**
  * While the panel renders NOTHING (`!visible` below and no error — no summary
  * yet, or none of files/pending/unavailable), patrol the ledger only every Nth
- * poll (60 s).
+ * poll (30 s).
  *
  * It cannot simply stop: the panel's own visibility is DERIVED from the answer it
  * polls for, so a stopped poll would never discover the first change of the next
  * turn and the dock would never come back. The cadence is cut because a parked
  * dock (another view in the sidebar, a session with no changes) must not pay a
- * loopback POST plus the host's ledger touch every 15 s, while 60 s is still fast
+ * loopback POST plus the host's ledger touch every 15 s, while 30 s is still fast
  * enough to surface new work without a manual refresh. The first read, the manual
  * ⟳ and the fold/unfold re-read are not gated at all.
  */
@@ -518,9 +518,17 @@ export function ChangesDock(props: ChangesDockProps): React.ReactNode {
    * 面板重渲染，所以这里不需要额外的订阅/事件，重渲染时就能看到最新记录；宿主冻结的
    * `turnView` 本身永远不变。会话累计模式不读这个存储。
    */
-  const revertedPaths = turnMode && turnView !== undefined && sessionId !== undefined
+  const recordedRevertedPaths = turnMode && turnView !== undefined && sessionId !== undefined
     ? loadTurnRevertedPaths(sessionId, turnView.turn)
     : EMPTY_REVERTED_PATHS
+  /**
+   * 撤销后文件又有新改动时收回隐藏结论（审核 NIT-1）：该路径同时出现在会话
+   * 累计列表里，就不再按「本轮已撤销」隐藏。只交叉已有列表、不发请求，记账
+   * 本身（localStorage）不动，文件再回到基线时隐藏结论自然恢复。
+   */
+  const revertedPaths = recordedRevertedPaths.size === 0
+    ? recordedRevertedPaths
+    : new Set([...recordedRevertedPaths].filter(path => !sessionFiles.some(file => file.path === path)))
   /**
    * 可见行：宿主冻结的行里去掉"本轮已撤销"的那些。文件数、`+a −b`、✓ 的分母、
    * 「下一个未审阅」都必须用这一份，否则会留下"列表只剩一行、合计还是三行"的残影。
