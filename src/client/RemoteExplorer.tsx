@@ -694,33 +694,55 @@ export function rowOpenTarget(entry: RemoteFileEntry): string | undefined {
 /**
  * Content probe behind click-open for files whose EXTENSION proves nothing
  * (extensionless names, unknown suffixes): read the head window through the
- * normal SFTP read and let the result decide — archive magic or a binary
- * payload means "do not open in the editor", plain text (incl. UTF-16 with
- * BOM, which merely looks binary) opens as today. Any probe failure (offline,
- * timeout, decode trouble) fails OPEN: the editor surfaces its own error /
- * offline state, and a text file must never be blocked by a flaky probe.
- * Only ever called for `needsContentProbe` paths, never for known text.
+ * normal SFTP read and judge by the Host's binary flag (first-window NUL
+ * scan) plus archive magic / UTF-16 BOM on the decoded head. Archive magic
+ * or a binary payload means "do not open in the editor"; plain text opens
+ * as today. Any probe failure (offline, timeout, decode trouble) fails
+ * OPEN: the editor surfaces its own error / offline state, and a text file
+ * must never be blocked by a flaky probe. Only ever called for
+ * `needsContentProbe` paths, never for known text.
+ *
+ * Results are cached per alias+path+mtime/size and concurrent probes of the
+ * same file share one round trip — a double-click is probe+open, and the
+ * editor re-reads anyway, so an uncached probe would be paid twice.
  */
-async function probeOpensAsText(alias: string, path: string): Promise<boolean> {
-  try {
-    const read = await api.fileOp.read(alias, path)
-    const headBytes = (): Uint8Array => {
-      if (read.binary) {
-        // Only the head matters (tar's magic sits at byte 257); decoding the
-        // whole ≤8 MiB window just to sniff it would waste the round trip.
-        const encoded = (read.base64 ?? '').slice(0, 800)
-        const raw = atob(encoded.slice(0, encoded.length - (encoded.length % 4)))
-        return Uint8Array.from(raw, ch => ch.charCodeAt(0))
-      }
-      return new TextEncoder().encode((read.text ?? '').slice(0, 512))
+const probeCache = new Map<string, boolean>()
+const probeInFlight = new Map<string, Promise<boolean>>()
+
+async function probeOpensAsText(alias: string, entry: RemoteFileEntry): Promise<boolean> {
+  const cacheKey = `${alias}\0${entry.path}\0${entry.mtime}:${entry.size}`
+  const cached = probeCache.get(cacheKey)
+  if (cached !== undefined) return cached
+  const flightKey = `${alias}\0${entry.path}`
+  const inFlight = probeInFlight.get(flightKey)
+  if (inFlight !== undefined) return inFlight
+  const promise = (async (): Promise<boolean> => {
+    try {
+      const read = await api.fileOp.read(alias, entry.path)
+      if (!read.binary) return true
+      // Only the head matters (tar's magic sits at byte 257); decoding the
+      // whole ≤8 MiB window just to sniff it would waste the round trip.
+      const encoded = (read.base64 ?? '').slice(0, 800)
+      if (encoded === '') return true // inconclusive probe: fail open
+      const raw = atob(encoded.slice(0, encoded.length - (encoded.length % 4)))
+      const bytes = Uint8Array.from(raw, ch => ch.charCodeAt(0))
+      if (hasArchiveMagic(bytes)) return false
+      if (isUtf16Bom(bytes)) return true
+      return false
+    } catch {
+      return true
     }
-    const bytes = headBytes()
-    if (hasArchiveMagic(bytes)) return false
-    if (isUtf16Bom(bytes)) return true
-    return !read.binary
-  } catch {
-    return true
-  }
+  })().then(allowed => {
+    probeCache.set(cacheKey, allowed)
+    if (probeCache.size > 128) {
+      const oldest = probeCache.keys().next().value
+      if (oldest !== undefined) probeCache.delete(oldest)
+    }
+    probeInFlight.delete(flightKey)
+    return allowed
+  })
+  probeInFlight.set(flightKey, promise)
+  return promise
 }
 
 /**
@@ -1661,7 +1683,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     }
     if (isNonTextFile(entry.path)) return
     if (needsContentProbe(entry.path)) {
-      void probeOpensAsText(alias, entry.path).then(allowed => {
+      void probeOpensAsText(alias, entry).then(allowed => {
         if (allowed) openEntryNow(entry)
       })
       return
@@ -3039,7 +3061,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       if (entry.isDir || !isNonTextFile(entry.path)) {
         entries.push({ label: t('files.open'), onSelect: () => openEntry(entry), separated: true })
       }
-      if (!entry.isDir) {
+      if (!entry.isDir && !isNonTextFile(entry.path)) {
         // 「在悬浮编辑器中打开」: the editor surface floats above the app shell,
         // above whatever conversation view is selected. Disabled only when the
         // host has no frame-wide overlay slot to host the window (see
@@ -3055,7 +3077,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
           disabled: !store.floatAvailable,
         })
       }
-      if (!entry.isDir && (isPreviewOnlyFile(entry.path) || isNonTextFile(entry.path))) {
+      if (!entry.isDir && (isPreviewOnlyFile(entry.path) || isNonTextFile(entry.path) || needsContentProbe(entry.path))) {
         entries.push({ label: t('files.openAsText'), onSelect: () => store.openFile(entry.path) })
       }
       // "Find in Folder…" (VS Code's explorer entry): scope the content search
@@ -3346,7 +3368,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       const target = rowOpenTarget(entry)
       if (target === undefined) return
       if (needsContentProbe(entry.path)) {
-        void probeOpensAsText(alias, entry.path).then(allowed => {
+        void probeOpensAsText(alias, entry).then(allowed => {
           if (allowed) store.openFile(target)
         })
         return

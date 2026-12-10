@@ -78,7 +78,9 @@ const ARCHIVE_EXTENSIONS = new Set([
 ])
 
 const BINARY_ARTIFACT_EXTENSIONS = new Set([
-  'so', 'o', 'a', 'obj', 'lib', 'exe', 'dll', 'dylib', 'class', 'ko', 'elf',
+  // NOTE: no 'obj' — Wavefront OBJ models are plain text; compiled .obj
+  // payloads are caught by the content probe (NULs) instead.
+  'so', 'o', 'a', 'lib', 'exe', 'dll', 'dylib', 'class', 'ko', 'elf',
   'bin', 'wasm', 'pdb', 'sys', 'drv', 'appimage', 'msi',
 ])
 
