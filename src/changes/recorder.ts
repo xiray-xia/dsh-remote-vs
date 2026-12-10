@@ -315,7 +315,10 @@ const DIFF_LIMITS = { perFile: DIFF_MAX_FILE_BYTES, total: DIFF_MAX_FILE_BYTES }
  * staleness proof compares against, and they are already bounded by the scan
  * caps (≲256 KiB/file, 8 MiB/turn for `after` plus the same order for `before`
  * and the snapshot). So the real resident cost is this budget PLUS those texts
- * (worst case ≈ 16 MiB + 4 MiB per active session), which is why the copy says
+ * (bounded per turn by the scan caps; retained turns share most strings by
+ * reference, so true residency sits well below the nominal sum, and patch
+ * text across the whole retained history is separately capped at
+ * {@link MAX_TURN_HISTORY_BYTES}), which is why the copy says
  * "patches and hunk text" rather than "the turn's contents".
  *
  * The turn view keeps a comparison per changed file for each RETAINED turn
@@ -1795,6 +1798,18 @@ export class SessionChanges {
   } {
     const statusOf = new Map<string, PanelStatus | undefined>()
     for (const entry of entries) statusOf.set(entry.path, panelStatus(entry.status))
+    const entriesByPath = new Map(entries.map(entry => [entry.path, entry]))
+    // Rename sources renamed away THIS turn: their content is compared under
+    // the new path (session record's old-path baseline), so the old path
+    // must not ALSO appear as its own deletion row. A path recreated at the
+    // old name is listed in its own right and keeps its row.
+    const listedPaths = new Set(entries.map(entry => entry.path))
+    const renamedAway = new Set<string>()
+    for (const entry of entries) {
+      if (entry.oldPath !== undefined && entry.oldPath !== entry.path && !listedPaths.has(entry.oldPath)) {
+        renamedAway.add(entry.oldPath)
+      }
+    }
     const budget = this.deps.turnPatchBytes ?? MAX_TURN_PATCH_BYTES
     const files: RemoteChangedFile[] = []
     const turnRecords = new Map<string, TurnFileRecord>()
@@ -1803,6 +1818,7 @@ export class SessionChanges {
     let bytes = 0
     let incomplete = partial || capTruncated
     for (const [display, side] of now) {
+      if (renamedAway.has(display)) continue
       const absolute = posixJoin(root, display)
       const record = records.get(absolute)
       const had = known !== undefined && known.has(display)
@@ -1826,13 +1842,28 @@ export class SessionChanges {
       /*
        * Where the "before" side comes from, in order of authority:
        * - the previous turn close, when this path was listed then (exact);
+       * - the previous turn close under this path's RENAME SOURCE, when the
+       *   file was renamed into `display` during this turn (the same exact
+       *   side, under its old name — without it the row would diff against
+       *   the session baseline and count the pre-rename turn's edits twice);
        * - the session baseline, for a path that became a session change in THIS
        *   turn (the best remaining evidence, and the only side that exists);
        * - nothing, otherwise.
        */
-      const before = had ? (previous?.text ?? null) : (record?.before ?? null)
+      const entry = entriesByPath.get(display)
+      const prevDisplay = had
+        ? display
+        : entry?.oldPath !== undefined && known?.has(entry.oldPath) ? entry.oldPath : undefined
+      const prevSide = prevDisplay !== undefined && prevDisplay !== display ? known?.get(prevDisplay) : previous
+      if (prevDisplay !== undefined && prevDisplay !== display && prevSide !== undefined && prevSide.known === false) {
+        incomplete = true
+        continue
+      }
+      const before = prevDisplay !== undefined
+        ? (prevSide?.text ?? null)
+        : (record?.before ?? null)
       // Listed on both sides and byte-identical: the turn did not touch it.
-      if (had && before === side.text) continue
+      if (prevDisplay !== undefined && before === side.text) continue
       const binary = side.binary || record?.binary === true
       const oversized = !binary && (side.truncated || record?.truncated === true)
       let fileAdded = 0

@@ -4010,7 +4010,12 @@ async function refreshChangeSet(tabId: string, context: UndoContext, quietTurnSt
       // moved the file, or the turn rolled over): drop the marks and SAY so. The
       // session view is the surface that still knows the file.
       applyChangeSet(tabId, null)
-      forgetChangeOrigin(tabId)
+      // A pending block-redo slot is keyed to this tab's published origin:
+      // forgetting it here would strand the slot (redoChange's coordinate
+      // gate could never pass again after a turn-axis undo, whose refresh
+      // always lands in this stale branch). The slot's own gates (dirty /
+      // stale / resolveUndoTarget) still guard the reapply.
+      if (state.lastBlockUndo?.tabId !== tabId) forgetChangeOrigin(tabId)
       if (!quietTurnStale) info(t('changes.turnMarksStale'))
       return
     }

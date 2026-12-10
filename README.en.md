@@ -614,12 +614,13 @@ with zero change events).
   block/whole-file undo against an older turn sits behind the same freshness guard and is refused whenever
   a later turn touched the file; do not treat it as a usable undo path.
 - **The turn's patches and hunk text have a budget (4 MiB by default)**: it counts whole-file reverse
-  patches plus hunk lines only; both full texts and the previous-close snapshot are bounded separately by
-  the scan caps (resident cost is roughly 4 MiB + those texts, worst case ≈ 20 MiB per active session).
-  Over budget, that session's turn view keeps **the real counts only** — no marks, no undo, the reason
-  stated, and the host **stops computing turn views for the rest of the session**. Continuing would
-  compare the next turn against a snapshot that was never advanced and attribute old work to it. The
-  session-total view is unaffected.
+  patches plus hunk lines only (retained turns' patch text is separately capped at roughly 24 MiB in
+  total); both full texts and the snapshots are bounded separately by the scan caps and mostly shared by
+  reference across retained turns, so the real residency sits well below the nominal sum. Over budget,
+  that session's **new turns keep the real counts only** — no marks, no undo, the reason stated, and the
+  host **stops collecting new turn deltas for the rest of the session**. Continuing would compare the
+  next turn against a snapshot that was never advanced and attribute old work to it. Already-landed
+  turns stay in the retained history (counts still viewable); the session-total view is unaffected.
 - **New files are found by the slow scan**: a turn close first uses whatever scan result is cached and the
   list says "still waiting for the new-file scan"; after the slow walk (`git ls-files --others`) lands the
   **same turn is recomputed** and that marker clears. When the walk is written off, the list was cut by the
