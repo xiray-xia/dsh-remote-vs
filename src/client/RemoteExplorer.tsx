@@ -54,6 +54,7 @@ import {
   useContextMenu,
   type MenuEntry,
 } from './vsc/kit.tsx'
+import { hasArchiveMagic, isNonTextFile, isUtf16Bom, needsContentProbe } from './vsc/preview-model.ts'
 import { RemoteTransferDialog, type TransferTarget } from './RemoteTransferDialog.tsx'
 
 interface Clipboard {
@@ -681,9 +682,45 @@ export type ExplorerRow =
  * `not a file: … is a directory` — and the click also switched the surface to
  * the editor. The guard lives here (and is applied in the row action) so every
  * caller inherits it; the pre-refactor renderer had the same check inline.
+ *
+ * Also `undefined` for archives / compiled artifacts (`isNonTextFile`): a
+ * click must not jump into the text editor for those — the context menu's
+ * "open as text" stays available as the deliberate force-open.
  */
 export function rowOpenTarget(entry: RemoteFileEntry): string | undefined {
-  return entry.isDir ? undefined : entry.path
+  return entry.isDir || isNonTextFile(entry.path) ? undefined : entry.path
+}
+
+/**
+ * Content probe behind click-open for files whose EXTENSION proves nothing
+ * (extensionless names, unknown suffixes): read the head window through the
+ * normal SFTP read and let the result decide — archive magic or a binary
+ * payload means "do not open in the editor", plain text (incl. UTF-16 with
+ * BOM, which merely looks binary) opens as today. Any probe failure (offline,
+ * timeout, decode trouble) fails OPEN: the editor surfaces its own error /
+ * offline state, and a text file must never be blocked by a flaky probe.
+ * Only ever called for `needsContentProbe` paths, never for known text.
+ */
+async function probeOpensAsText(alias: string, path: string): Promise<boolean> {
+  try {
+    const read = await api.fileOp.read(alias, path)
+    const headBytes = (): Uint8Array => {
+      if (read.binary) {
+        // Only the head matters (tar's magic sits at byte 257); decoding the
+        // whole ≤8 MiB window just to sniff it would waste the round trip.
+        const encoded = (read.base64 ?? '').slice(0, 800)
+        const raw = atob(encoded.slice(0, encoded.length - (encoded.length % 4)))
+        return Uint8Array.from(raw, ch => ch.charCodeAt(0))
+      }
+      return new TextEncoder().encode((read.text ?? '').slice(0, 512))
+    }
+    const bytes = headBytes()
+    if (hasArchiveMagic(bytes)) return false
+    if (isUtf16Bom(bytes)) return true
+    return !read.binary
+  } catch {
+    return true
+  }
 }
 
 /**
@@ -1590,11 +1627,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
   springOpenRef.current = springOpen
 
   /** Open one path: previews for images, diffs for changed text files. */
-  const openEntry = useCallback((entry: RemoteFileEntry): void => {
-    if (entry.isDir) {
-      toggleDir(entry)
-      return
-    }
+  const openEntryNow = useCallback((entry: RemoteFileEntry): void => {
     if (isPreviewOnlyFile(entry.path)) {
       store.openFile(entry.path)
       return
@@ -1613,6 +1646,28 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     }
     store.openFile(entry.path)
   }, [marks, repoRoot, store])
+
+  /**
+   * Click/Enter/menu open, with the non-text guard in front: archives and
+   * compiled artifacts select but never jump into the editor; files whose
+   * extension proves nothing go through the content probe first
+   * (`probeOpensAsText`, fail-open). The context menu's "open as text"
+   * remains the deliberate force-open for everything.
+   */
+  const openEntry = useCallback((entry: RemoteFileEntry): void => {
+    if (entry.isDir) {
+      toggleDir(entry)
+      return
+    }
+    if (isNonTextFile(entry.path)) return
+    if (needsContentProbe(entry.path)) {
+      void probeOpensAsText(alias, entry.path).then(allowed => {
+        if (allowed) openEntryNow(entry)
+      })
+      return
+    }
+    openEntryNow(entry)
+  }, [alias, openEntryNow])
 
   // ------------------------------------------------------------- selection
 
@@ -2979,7 +3034,11 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       },
     ]
     if (entry !== undefined) {
-      entries.push({ label: t('files.open'), onSelect: () => openEntry(entry), separated: true })
+      // Archives/compiled artifacts get no plain "open" (a click must not
+      // jump into the editor for them); the force-open below covers them.
+      if (entry.isDir || !isNonTextFile(entry.path)) {
+        entries.push({ label: t('files.open'), onSelect: () => openEntry(entry), separated: true })
+      }
       if (!entry.isDir) {
         // 「在悬浮编辑器中打开」: the editor surface floats above the app shell,
         // above whatever conversation view is selected. Disabled only when the
@@ -2996,7 +3055,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
           disabled: !store.floatAvailable,
         })
       }
-      if (!entry.isDir && isPreviewOnlyFile(entry.path)) {
+      if (!entry.isDir && (isPreviewOnlyFile(entry.path) || isNonTextFile(entry.path))) {
         entries.push({ label: t('files.openAsText'), onSelect: () => store.openFile(entry.path) })
       }
       // "Find in Folder…" (VS Code's explorer entry): scope the content search
@@ -3281,8 +3340,18 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       // The row passes the WHOLE entry: a directory must not reach
       // `store.openFile` (it has no type guard, so the Host would answer
       // "not a file" and the editor surface would be switched for nothing).
+      // Archives/compiled artifacts are excluded by the same guard, and a
+      // file whose extension proves nothing goes through the content probe
+      // first (see `probeOpensAsText`).
       const target = rowOpenTarget(entry)
-      if (target !== undefined) store.openFile(target)
+      if (target === undefined) return
+      if (needsContentProbe(entry.path)) {
+        void probeOpensAsText(alias, entry.path).then(allowed => {
+          if (allowed) store.openFile(target)
+        })
+        return
+      }
+      store.openFile(target)
     },
     hoverDir,
     openMenu,

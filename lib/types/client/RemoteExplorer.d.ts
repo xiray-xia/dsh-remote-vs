@@ -178,6 +178,10 @@ export type ExplorerRow = {
  * `not a file: … is a directory` — and the click also switched the surface to
  * the editor. The guard lives here (and is applied in the row action) so every
  * caller inherits it; the pre-refactor renderer had the same check inline.
+ *
+ * Also `undefined` for archives / compiled artifacts (`isNonTextFile`): a
+ * click must not jump into the text editor for those — the context menu's
+ * "open as text" stays available as the deliberate force-open.
  */
 export declare function rowOpenTarget(entry: RemoteFileEntry): string | undefined;
 /**

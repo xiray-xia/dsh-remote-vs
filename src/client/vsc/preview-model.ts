@@ -62,6 +62,100 @@ export function hasTextSource(kind: PreviewKind): boolean {
   return kind === 'markdown' || kind === 'html' || kind === 'svg' || kind === 'table'
 }
 
+/* ------------------------------------------------- click-to-open gating */
+
+// Extensions whose CONTENTS are archives or compiled artifacts: clicking one
+// in the explorer must not jump into the text editor (the user asked for the
+// entry to stay put; the context menu's "open as text" remains the deliberate
+// force-open). Extensionless files are NOT covered here — they are judged by
+// content probe instead (`needsContentProbe`), so a Makefile or a script
+// without a suffix still opens.
+const ARCHIVE_EXTENSIONS = new Set([
+  'zip', 'tar', 'gz', 'tgz', 'bz2', 'tbz', 'tbz2', 'xz', 'txz', 'lzma', '7z',
+  'rar', 'zst', 'lz4', 'cab', 'cpio', 'ace', 'arc', 'arj',
+  'jar', 'war', 'ear', 'sar', 'apk', 'aab', 'deb', 'rpm', 'dmg', 'iso', 'img',
+  'wim', 'swm', 'esd',
+])
+
+const BINARY_ARTIFACT_EXTENSIONS = new Set([
+  'so', 'o', 'a', 'obj', 'lib', 'exe', 'dll', 'dylib', 'class', 'ko', 'elf',
+  'bin', 'wasm', 'pdb', 'sys', 'drv', 'appimage', 'msi',
+])
+
+/** Archive by extension (zip-based formats like jar/apk included). */
+export function isArchiveFile(path: string): boolean {
+  return ARCHIVE_EXTENSIONS.has(extensionOf(path))
+}
+
+/** Compiled/object artifact by extension — never meaningful as editor text. */
+export function isBinaryArtifactFile(path: string): boolean {
+  return BINARY_ARTIFACT_EXTENSIONS.has(extensionOf(path))
+}
+
+/** Clicking this must not open the text editor (select/menu only). */
+export function isNonTextFile(path: string): boolean {
+  return isArchiveFile(path) || isBinaryArtifactFile(path)
+}
+
+// Extensions that are text by definition but have no preview kind of their
+// own. Deliberately generous and fail-open: a known-text hit only skips the
+// content probe (fast open), and the probe itself is fail-open too — so a
+// miss here costs one round trip, never a blocked text file. Binary-looking
+// extensions are intentionally ABSENT (bin/dat/elf/… probe or block instead).
+const KNOWN_TEXT_EXTENSIONS = new Set([
+  'js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'mts', 'cts', 'json', 'jsonc', 'json5',
+  'md', 'markdown', 'mdown', 'mkd', 'mdx', 'html', 'htm', 'xhtml', 'css', 'scss',
+  'less', 'xml', 'plist', 'java', 'aidl', 'smali', 'gradle', 'kt', 'kts', 'groovy',
+  'py', 'pyi', 'rb', 'php', 'go', 'rs', 'c', 'h', 'cpp', 'hpp', 'cc', 'cxx', 'hh',
+  'cs', 'fs', 'fsx', 'swift', 'm', 'mm', 'sh', 'bash', 'zsh', 'fish', 'ps1', 'psm1',
+  'bat', 'cmd', 'sql', 'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'properties',
+  'env', 'txt', 'text', 'log', 'csv', 'tsv', 'tex', 'diff', 'patch', 'proto',
+  'graphql', 'gql', 'vue', 'svelte', 'astro', 'lua', 'pl', 'pm', 'r', 'jl',
+  'scala', 'clj', 'cljs', 'hs', 'lhs', 'ml', 'mli', 'ex', 'exs', 'erl', 'hrl',
+  'dart', 'zig', 'nim', 'cr', 'd', 'pas', 'f', 'f90', 'for', 'asm', 's', 'sol',
+  'tf', 'tfvars', 'hcl', 'nix', 'ipynb', 'lock', 'sum', 'map',
+])
+
+/**
+ * Whether a click-open must sniff the content first: a would-be text file
+ * whose extension proves nothing (extensionless names like `Makefile`, or an
+ * extension no grammar/preview knows). Preview kinds (image/pdf/office/…)
+ * and never-text files are decided without a round trip.
+ */
+export function needsContentProbe(path: string): boolean {
+  return previewKindOf(path) === 'text'
+    && !isNonTextFile(path)
+    && !KNOWN_TEXT_EXTENSIONS.has(extensionOf(path))
+}
+
+function hasBytesAt(bytes: Uint8Array, signature: readonly number[], offset: number): boolean {
+  if (bytes.length < offset + signature.length) return false
+  return signature.every((byte, index) => bytes[offset + index] === byte)
+}
+
+// Archive signatures at offset 0 (zip & zip-based jar/apk/aab, gzip, xz,
+// bzip2, zstd, 7z, rar, lz4 frame, ar, compress, cpio-newc) plus tar's
+// `ustar` magic at 257 — the one format whose signature is not at offset 0.
+const ARCHIVE_SIGNATURES: readonly (readonly number[])[] = [
+  [0x50, 0x4b, 0x03, 0x04], [0x50, 0x4b, 0x05, 0x06], [0x50, 0x4b, 0x07, 0x08],
+  [0x1f, 0x8b], [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00], [0x42, 0x5a, 0x68],
+  [0x28, 0xb5, 0x2f, 0xfd], [0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c],
+  [0x52, 0x61, 0x72, 0x21, 0x1a, 0x07], [0x04, 0x22, 0x4d, 0x18],
+  [0x21, 0x3c, 0x61, 0x72, 0x63, 0x68, 0x3e, 0x0a], [0x1f, 0x9d],
+  [0x30, 0x37, 0x30, 0x37, 0x30, 0x31], [0x30, 0x37, 0x30, 0x37, 0x30, 0x32],
+]
+
+/** True when the head bytes carry a known archive signature. */
+export function hasArchiveMagic(bytes: Uint8Array): boolean {
+  if (ARCHIVE_SIGNATURES.some(signature => hasBytesAt(bytes, signature, 0))) return true
+  return hasBytesAt(bytes, [0x75, 0x73, 0x74, 0x61, 0x72], 257)
+}
+
+/** True for a UTF-16 BOM — text that merely looks binary (NUL interleaved). */
+export function isUtf16Bom(bytes: Uint8Array): boolean {
+  return hasBytesAt(bytes, [0xff, 0xfe], 0) || hasBytesAt(bytes, [0xfe, 0xff], 0)
+}
+
 export function previewKindLabel(kind: PreviewKind): string | undefined {
   const labels: Record<PreviewKind, string | undefined> = {
     text: undefined,
