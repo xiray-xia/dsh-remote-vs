@@ -46,10 +46,12 @@ import {
   baseName,
   confirmDialog,
   copyText,
+  fullTime,
   gitLetter,
   gitStatusClass,
   isPreviewOnlyFile,
   MiniSpinner,
+  relTime,
   toast,
   useContextMenu,
   type MenuEntry,
@@ -903,6 +905,10 @@ interface ExplorerRowProps {
   /** Precomputed so `t` (whose identity may change with a store publish) is not a prop. */
   referenceTitle: string
   symlinkTitle: string
+  /** Relative modification time for the row's trailing column ('' = unknown mtime, render nothing). Precomputed like the titles above. */
+  mtimeLabel: string
+  /** Absolute modification timestamp for the time column's tooltip. */
+  mtimeTitle: string
   actions: MutableRefObject<ExplorerRowActions>
 }
 
@@ -988,6 +994,9 @@ export const ExplorerRowView = memo(function ExplorerRowView(props: ExplorerRowP
         <span className={`rvs-git-letter rvs-letter-${gitStatusClass(status)}`}>{gitLetter(status)}</span>
       )}
       {entry.isSymlink && <span className="rvs-hit-dir" title={props.symlinkTitle}>↩</span>}
+      {props.mtimeLabel !== '' && (
+        <span className="rvs-node-time" title={props.mtimeTitle}>{props.mtimeLabel}</span>
+      )}
       <span className="rvs-node-actions">
         <button
           type="button"
@@ -1008,7 +1017,7 @@ export const ExplorerRowView = memo(function ExplorerRowView(props: ExplorerRowP
 
 export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () => void; visible: boolean }): ReactNode {
   const store = useExplorer()
-  const { t, alias, root, repoRoot, marks } = store
+  const { t, lang, alias, root, repoRoot, marks } = store
   /** The host link is down: cached rows stay, new listings cannot load. */
   const connection = useConnectionStatus()
   const offline = connection?.state === 'error'
@@ -3666,6 +3675,8 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
               chatEnabled={chatEnabled}
               referenceTitle={referenceTitle}
               symlinkTitle={symlinkTitle}
+              mtimeLabel={row.entry.mtime > 0 ? relTime(Math.floor(row.entry.mtime / 1000), lang) : ''}
+              mtimeTitle={row.entry.mtime > 0 ? fullTime(Math.floor(row.entry.mtime / 1000)) : ''}
               actions={rowActions}
             />
           )

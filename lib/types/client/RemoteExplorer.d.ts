@@ -267,6 +267,10 @@ interface ExplorerRowProps {
     /** Precomputed so `t` (whose identity may change with a store publish) is not a prop. */
     referenceTitle: string;
     symlinkTitle: string;
+    /** Relative modification time for the row's trailing column ('' = unknown mtime, render nothing). Precomputed like the titles above. */
+    mtimeLabel: string;
+    /** Absolute modification timestamp for the time column's tooltip. */
+    mtimeTitle: string;
     actions: MutableRefObject<ExplorerRowActions>;
 }
 /**

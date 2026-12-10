@@ -724,6 +724,13 @@ body:not([data-ds-dark-theme]) .rvs-fi[data-icon='folder-open'] path {
   text-align: center;
 }
 
+.rvs-node-time {
+  flex: none;
+  font-size: 11px;
+  color: var(--rvs-fg2);
+  font-variant-numeric: tabular-nums;
+}
+
 .rvs-git-M, .rvs-letter-M { color: var(--rvs-git-m); }
 .rvs-git-A, .rvs-letter-A { color: var(--rvs-git-a); }
 .rvs-git-D, .rvs-letter-D { color: var(--rvs-git-d); }
