@@ -226,8 +226,15 @@ export declare function useContextMenu(): {
     open: (x: number, y: number, entries: MenuEntry[]) => void;
     close: () => void;
 };
-/** Copy text to the clipboard, falling back to a hidden textarea. */
-export declare function copyText(text: string): Promise<void>;
+/**
+ * Copy text to the clipboard, falling back to a hidden textarea.
+ *
+ * Resolves true only when a path actually landed the text (the clipboard
+ * API resolved, or the textarea `execCommand('copy')` returned true) —
+ * callers that toast a confirmation must look at this, or a denied
+ * clipboard silently leaves the previous clipboard contents in place.
+ */
+export declare function copyText(text: string): Promise<boolean>;
 export interface SegmentedProps<T extends string> {
     value: T;
     options: {

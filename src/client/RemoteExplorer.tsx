@@ -604,7 +604,7 @@ function writeExplorerSort(mode: ExplorerSortMode): void {
  * exact tie falls back to ascending name, so equal mtimes/sizes still order
  * the same way `rowsOf` would have put them.
  */
-function compareExplorerEntries(a: RemoteFileEntry, b: RemoteFileEntry, mode: ExplorerSortMode): number {
+export function compareExplorerEntries(a: RemoteFileEntry, b: RemoteFileEntry, mode: ExplorerSortMode): number {
   if (a.isDir !== b.isDir) return a.isDir ? -1 : 1
   let primary = 0
   if (mode === 'name-desc') primary = NAME_COLLATOR.compare(b.name, a.name)
@@ -2789,11 +2789,22 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       directory: false,
     })
     const status = await waitDownloadSettled(taskId)
-    if (status !== 'done') return
+    if (status === 'done') {
+      try {
+        await api.fileOp.rm(alias, archive, false)
+      } catch (error) {
+        console.warn('[dsh-remote-vs] packed download temp archive cleanup failed:', error)
+      }
+    }
+    // The temp archive sits in the listing while the download runs and stays
+    // there on any non-done outcome: refresh the parent either way, so a
+    // deleted archive leaves no ghost row and a retained one is visible
+    // (and deletable) instead of hiding until a manual refresh.
+    const parent = archive.replace(/\/+$/, '').split('/').slice(0, -1).join('/') || '/'
     try {
-      await api.fileOp.rm(alias, archive, false)
+      await refreshDirs([parent])
     } catch (error) {
-      console.warn('[dsh-remote-vs] packed download temp archive cleanup failed:', error)
+      console.warn('[dsh-remote-vs] packed download listing refresh failed:', error)
     }
   }
 

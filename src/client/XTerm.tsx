@@ -243,11 +243,21 @@ export function XTerm(props: {
     term.loadAddon(fit)
     // Search follows the same lifecycle as fit: created with the terminal,
     // disposed by `term.dispose()` below, results pushed into the find bar.
-    const search = new SearchAddonCtor()
-    term.loadAddon(search)
+    // Construction is guarded: if a future addon-search build changes shape
+    // (its CJS entry already needs the namespace/default dance at the top of
+    // this file), the terminal must degrade to search-less — with a warning
+    // — instead of taking the whole mount down with it.
+    let search: SearchAddonInstance | undefined
+    try {
+      const addon = new SearchAddonCtor()
+      term.loadAddon(addon)
+      search = addon
+    } catch (error) {
+      console.warn('[dsh-remote-vs] terminal search unavailable:', error)
+    }
     termRef.current = term
     searchRef.current = search
-    const searchResults = search.onDidChangeResults((event) => {
+    const searchResults = search?.onDidChangeResults((event) => {
       setFindCount({ index: event.resultIndex, total: event.resultCount })
     })
     term.open(host)
@@ -349,6 +359,9 @@ export function XTerm(props: {
           // A row past the end of a shrinking buffer reads back undefined.
           lines.push(buffer.getLine(row)?.translateToString(true) ?? '')
         }
+        // The buffer runs to the scrollback capacity, so the tail is usually
+        // empty rows: drop them instead of pasting a screenful of blank lines.
+        while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
         return lines.join('\n')
       } catch {
         // Terminal disposed mid-read: nothing honest left to copy.
@@ -662,7 +675,7 @@ export function XTerm(props: {
           if (initial !== '') {
             findQueryRef.current = initial
             setFindQuery(initial)
-            search.findNext(initial, TERM_SEARCH_OPTIONS)
+            search?.findNext(initial, TERM_SEARCH_OPTIONS)
           }
           setFindOpen(true)
           return false
@@ -719,7 +732,7 @@ export function XTerm(props: {
       liveRef.current = undefined
       termRef.current = undefined
       searchRef.current = undefined
-      searchResults.dispose()
+      searchResults?.dispose()
       propsRef.current.onRegisterCopyAll?.(undefined)
       unsubscribeFontSize()
       unflip()

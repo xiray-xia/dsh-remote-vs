@@ -431,14 +431,14 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
    */
   const extrasKeyRef = useRef('')
 
-  const loadExtras = useCallback(async (mode: 'join' | 'fresh' = 'join'): Promise<void> => {
+  const loadExtras = useCallback(async (mode: 'join' | 'fresh' = 'join'): Promise<boolean> => {
     if (alias === '' || repoRoot === undefined) {
       extrasKeyRef.current = ''
       setListedRepoKey('')
       setStashes(NO_STASHES)
       setBranches(NO_BRANCHES)
       setRemotes(NO_REMOTES)
-      return
+      return false
     }
     const repoKey = repoCacheKey(alias, repoRoot)
     extrasKeyRef.current = repoKey
@@ -455,13 +455,17 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
         writeScmExtras(repoKey, answer)
         return answer
       }, mode, gitReadSettleMs())
-      if (extrasKeyRef.current !== repoKey) return
+      if (extrasKeyRef.current !== repoKey) return false
       setListedRepoKey(repoKey)
       setStashes(snapshot.stashes)
       setBranches(snapshot.branches)
       setRemotes(snapshot.remotes)
+      return true
     } catch {
-      // The panel degrades: status stays usable without the extras.
+      // The panel degrades: status stays usable without the extras. The
+      // caller is told it failed (`false`) — swallowing it silently would
+      // let the refresh stamp claim a success that never happened.
+      return false
     }
   }, [alias, repoRoot, head?.branch])
 
@@ -522,13 +526,15 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
     // runs a `fresh` status read and the extras are forced to re-read as well.
     const repoKey = repoRoot === undefined ? '' : repoCacheKey(alias, repoRoot)
     await store.afterWrite()
-    await loadExtras('fresh')
-    // Stamp at the END, and only on success: `afterWrite`/`loadExtras` swallow
-    // read failures into `gitError` (the panel degrades instead of throwing), so
+    const extrasOk = await loadExtras('fresh')
+    // Stamp at the END, and only on success: `afterWrite` swallows read
+    // failures into `gitError` (the panel degrades instead of throwing), so
     // reaching this line is not proof enough — the slice still has to be
     // error-free. It is read back through `gitState()` because the selector
-    // snapshot captured above predates this refresh.
-    if (repoKey !== '' && gitState().gitError === undefined) {
+    // snapshot captured above predates this refresh. The extras reads fail
+    // the same swallowed way (`loadExtras` reports via its boolean), so the
+    // stamp waits for that too.
+    if (repoKey !== '' && extrasOk && gitState().gitError === undefined) {
       setLastRefresh({ key: repoKey, at: Date.now() })
     }
   }, [store, loadExtras, alias, repoRoot])

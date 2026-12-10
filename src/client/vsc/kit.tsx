@@ -983,11 +983,18 @@ export function useContextMenu(): {
 
 // -------------------------------------------------------------- utilities
 
-/** Copy text to the clipboard, falling back to a hidden textarea. */
-export async function copyText(text: string): Promise<void> {
+/**
+ * Copy text to the clipboard, falling back to a hidden textarea.
+ *
+ * Resolves true only when a path actually landed the text (the clipboard
+ * API resolved, or the textarea `execCommand('copy')` returned true) —
+ * callers that toast a confirmation must look at this, or a denied
+ * clipboard silently leaves the previous clipboard contents in place.
+ */
+export async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text)
-    return
+    return true
   } catch {
     // Fall through: the clipboard API is unavailable over plain HTTP origins.
   }
@@ -998,10 +1005,11 @@ export async function copyText(text: string): Promise<void> {
     area.style.opacity = '0'
     document.body.appendChild(area)
     area.select()
-    document.execCommand('copy')
+    const copied = document.execCommand('copy')
     area.remove()
+    return copied
   } catch {
-    // Ignore: nothing else to try.
+    return false
   }
 }
 

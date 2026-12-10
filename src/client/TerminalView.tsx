@@ -434,10 +434,10 @@ export function TerminalView(props: {
    * The text comes from the active tab's registered dump (`XTerm` owns the
    * terminal); with no live terminal behind the tab (never connected, or
    * disconnected) there is nothing to copy and the existing "no terminal"
-   * toast says so. The write itself is kit's `copyText`, whose internal
-   * textarea fallback is the failure path — it resolves either way, so the
-   * confirmation toast follows the same convention as the other copy
-   * actions in the sidebar.
+   * toast says so. The write goes through kit's `copyText`, which resolves
+   * whether the text actually landed (clipboard API or the textarea
+   * fallback's execCommand result) — the confirmation toast is only shown
+   * on a real copy, so a denied clipboard cannot masquerade as success.
    */
   const copyAllOutput = (): void => {
     const dump = active === undefined ? undefined : copyAllRef.current.get(active.id)
@@ -450,7 +450,10 @@ export function TerminalView(props: {
       toast(t('term.copyAllEmpty'), true)
       return
     }
-    void copyText(text).then(() => toast(t('term.copyAllDone')))
+    void copyText(text).then(copied => {
+      if (copied) toast(t('term.copyAllDone'))
+      else toast(t('term.copyAllFailed'), true)
+    })
   }
 
   if (!owner) {

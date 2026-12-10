@@ -2387,11 +2387,13 @@ export function scmTarget(): { alias: string; root: string } | undefined {
 /**
  * Read-only view of the git slice, for callers that do not render.
  *
- * The UI reads the same values through `useExplorer()`; this getter exists for
- * the local gates, which drive this module in node with nothing mounted (they
- * need to observe the switch, the cached flag and what a failed read left
- * behind). It hands out primitives only, so no caller can mutate the store
- * through it.
+ * The UI reads the same values through `useExplorer()`; this getter exists
+ * for callers outside render: the local gates (which drive this module in
+ * node with nothing mounted — they need to observe the switch, the cached
+ * flag and what a failed read left behind) and `ScmPanel`'s refresh stamp
+ * (its selector snapshot predates the refresh it just ran, so only a live
+ * read can say whether that refresh actually succeeded). It hands out
+ * primitives only, so no caller can mutate the store through it.
  */
 export function gitState(): {
   workspaceId: string

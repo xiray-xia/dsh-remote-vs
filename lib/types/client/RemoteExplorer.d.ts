@@ -115,6 +115,15 @@ export declare function drainDeleteMarkers(buffer: string, text: string, onMarke
 }) => void): string;
 /** Row orderings the header cycles through; `server` is the untouched default. */
 export type ExplorerSortMode = 'server' | 'name-asc' | 'name-desc' | 'mtime-desc' | 'mtime-asc' | 'size-desc' | 'size-asc';
+/**
+ * Compare two entries of one directory under a non-`server` sort mode.
+ *
+ * Directories always come before files (the VS Code convention, and the one
+ * `rowsOf` already applies); within each group the mode's key decides and an
+ * exact tie falls back to ascending name, so equal mtimes/sizes still order
+ * the same way `rowsOf` would have put them.
+ */
+export declare function compareExplorerEntries(a: RemoteFileEntry, b: RemoteFileEntry, mode: ExplorerSortMode): number;
 /** The half-open range of flat rows the tree paints, plus the spacers around it. */
 export interface TreeWindow {
     /** First painted row index into the flat row list. */
