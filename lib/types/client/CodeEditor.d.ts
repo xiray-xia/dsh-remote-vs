@@ -141,6 +141,12 @@ export declare const CodeEditor: import("react").ForwardRefExoticComponent<{
         label: (mark: ChangeMark) => string;
         pressedLabel?: (mark: ChangeMark) => string;
     };
+    /**
+     * 哪些 hunk 已被用户「确认保留」：确认的段不再上色（行背景/行内/gutter
+     * 都跳过），但标记数据不动，悬浮栏的撤销与取消确认照常可用。谓词身份
+     * 变化时与语言切换一样重装扩展（高亮器在构造时按它重建装饰）。
+     */
+    confirmedOf?: (hunk: number) => boolean;
     /** 改动点跳转的目标行（1-based），配合 `revealHunkNonce` 重跳同一行。 */
     revealHunkLine?: number;
     /** 改动点跳转的 nonce（同 `revealNonce` 的道理）。 */

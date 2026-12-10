@@ -29,7 +29,7 @@ import { sameLocalDir } from './composer.ts'
 import { editorViewStateOf, pruneEditorViewStates, registerLiveEditor, rememberEditorViewState } from './live-editor.ts'
 import { useRemoteChatTarget } from './use-remote-chat-target.ts'
 import { useExplorer, gotoChange, markChangeStale, repoRelative, undoChange, type EditorTab } from './store.tsx'
-import { blockIdForMark, isStoredBlockConfirmed, toggleStoredBlock, type ConfirmStorage } from './changes/block-confirm.ts'
+import { blockIdForMark, isStoredBlockConfirmed, loadConfirmedBlocks, toggleStoredBlock, type ConfirmStorage, type ConfirmedBlocks } from './changes/block-confirm.ts'
 import { changeOriginForTab } from './changes/undo-target.ts'
 import type { ChangeMark } from './vsc/change-marks.ts'
 import { DiffView } from './scm/DiffView.tsx'
@@ -1215,20 +1215,39 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
    * 读写都走 `localStorage`，**不发任何请求**：这是"我看到哪儿了"的记号，不是远端
    * 事实；状态变化不经过 React（编辑器在 React 之外点它），所以每次现读。
    */
+  /**
+   * 「确认保留」的 React 镜像：存储仍是事实来源（悬浮栏在 React 之外点击、
+   * 每次现读），这里的 state 只为喂给 CodeEditor 的 confirmedOf 谓词——它的
+   * 身份变化是高亮器重建装饰、把已确认段的颜色撤下来的触发点。
+   */
+  const confirmSessionId = activeTab === undefined ? undefined : changeOriginForTab(activeTab.id)?.sessionId
+  const confirmStorage = (): ConfirmStorage | undefined => {
+    try {
+      return window.localStorage
+    } catch {
+      // 隐私模式 / 禁用存储：不提供这一级（而不是给一个点了不生效的按钮）。
+      return undefined
+    }
+  }
+  const [confirmedState, setConfirmedState] = useState<{ sessionId: string; blocks: ConfirmedBlocks }>({ sessionId: '', blocks: {} })
+  useEffect(() => {
+    if (confirmSessionId === undefined || confirmSessionId === '') return
+    const store = confirmStorage()
+    if (store === undefined) return
+    setConfirmedState(prev => (prev.sessionId === confirmSessionId
+      ? prev
+      : { sessionId: confirmSessionId, blocks: loadConfirmedBlocks(store, confirmSessionId) }))
+  }, [confirmSessionId])
+  const confirmedBlocks: ConfirmedBlocks = confirmedState.sessionId === confirmSessionId && confirmSessionId !== undefined
+    ? confirmedState.blocks
+    : {}
   const blockConfirm = (() => {
     const set = activeTab?.changeSet
     if (activeTab === undefined || set === undefined || set === null) return undefined
     const blocks = set.blocks
     const sessionId = changeOriginForTab(activeTab.id)?.sessionId
     if (blocks === undefined || sessionId === undefined || sessionId === '') return undefined
-    const storage = (): ConfirmStorage | undefined => {
-      try {
-        return window.localStorage
-      } catch {
-        // 隐私模式 / 禁用存储：不提供这一级（而不是给一个点了不生效的按钮）。
-        return undefined
-      }
-    }
+    const storage = confirmStorage
     return {
       isConfirmed: (mark: ChangeMark): boolean => {
         const id = blockIdForMark(blocks, mark)
@@ -1240,11 +1259,20 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
         const store = storage()
         if (id === undefined || store === undefined) return
         toggleStoredBlock(store, sessionId, id)
+        // 同步 React 镜像（现读回来而非本地推导）：confirmedOf 的身份随之
+        // 变化，CodeEditor 重装标记扩展，已确认段的颜色当场撤下。
+        setConfirmedState({ sessionId, blocks: loadConfirmedBlocks(store, sessionId) })
       },
       label: (): string => t('changes.confirmBlock'),
       pressedLabel: (): string => t('changes.confirmedBlock'),
     }
   })()
+  /** 喂给 CodeEditor 的谓词（按 hunk 下标查镜像）：确认过的段不再上色。 */
+  const changeBlocks = activeTab?.changeSet?.blocks
+  const confirmedOf = useCallback((hunk: number): boolean => {
+    const id = changeBlocks?.[hunk]
+    return id !== undefined && confirmedBlocks[id] === 1
+  }, [changeBlocks, confirmedBlocks])
   const language = isDiff
     ? 'Diff'
     : activeTab?.image === true
@@ -1790,7 +1818,7 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
                       onUndoChange={(mark) => { void undoChange(activeTab.id, mark) }}
                       undoLabel={(mark) => undoActionLabel(t, mark.kind)}
                       undoTriggerLabel={() => t('changes.actions')}
-                      {...(blockConfirm === undefined ? {} : { blockConfirm })}
+                      {...(blockConfirm === undefined ? {} : { blockConfirm, confirmedOf })}
                       onSave={() => { void saveActive() }}
                       onDirty={(dirty) => store.updateTab(activeTab.id, { dirty })}
                       onBuffer={(tabId, text) => store.updateTab(tabId, { text })}

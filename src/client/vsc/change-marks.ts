@@ -174,6 +174,12 @@ interface Span {
   first: number
   last: number
   kind: ChangeKind
+  /**
+   * 贡献这段的 mark 的 hunk 下标（裁切后一段只来自一条 mark，故至多一个；
+   * 没有 `hunk` 的 mark 留空）。装饰层据此判断"这一段是否已被用户确认保留"：
+   * 全部归属 hunk 都确认时整段不再上色（见 ChangeMarkHighlighter）。
+   */
+  hunks: readonly number[]
 }
 
 /**
@@ -287,6 +293,8 @@ function chipDecoration(chip: RemovedChip, t: Translate): Decoration {
 interface LineInline {
   ranges: InlineRange[]
   chips: RemovedChip[]
+  /** 贡献这些片段的 mark 的 hunk 下标（同 Span.hunks，只增不去重）。 */
+  hunks: number[]
 }
 
 /**
@@ -302,7 +310,7 @@ function inlineIndexOf(set: ChangeSet | null, doc: Text): Map<number, LineInline
   const entryOf = (line: number): LineInline => {
     let entry = index.get(line)
     if (entry === undefined) {
-      entry = { ranges: [], chips: [] }
+      entry = { ranges: [], chips: [], hunks: [] }
       index.set(line, entry)
     }
     return entry
@@ -314,16 +322,20 @@ function inlineIndexOf(set: ChangeSet | null, doc: Text): Map<number, LineInline
       const from = Math.max(0, Math.round(range.from))
       const to = Math.max(from, Math.round(range.to))
       if (to === from) continue
-      entryOf(clampLine(range.line ?? anchor, maxLine)).ranges.push({ from, to })
+      const entry = entryOf(clampLine(range.line ?? anchor, maxLine))
+      entry.ranges.push({ from, to })
+      if (mark.hunk !== undefined) entry.hunks.push(mark.hunk)
     }
     for (const chip of mark.removed ?? []) {
       if (chip.text === '') continue
-      entryOf(clampLine(chip.line ?? anchor, maxLine)).chips.push({
+      const entry = entryOf(clampLine(chip.line ?? anchor, maxLine))
+      entry.chips.push({
         at: Math.max(0, Math.round(chip.at)),
         text: chip.text,
         truncated: chip.truncated === true,
         ...(chip.count === undefined ? {} : { count: chip.count }),
       })
+      if (mark.hunk !== undefined) entry.hunks.push(mark.hunk)
     }
   }
   // 同一行可能被多条 mark 命中：区间排好并合并，避免同一个字符被两条 mark 叠加
@@ -428,7 +440,7 @@ function spansOf(set: ChangeSet | null, doc: Text): Span[] {
     if (kind !== 'add' && kind !== 'mod' && kind !== 'del') continue
     const first = clampLine(mark.from, maxLine)
     const last = Math.min(Math.max(first, clampLine(mark.to, maxLine)), maxLine)
-    sorted.push({ first, last, kind })
+    sorted.push({ first, last, kind, hunks: mark.hunk === undefined ? [] : [mark.hunk] })
   }
   sorted.sort((a, b) => a.first - b.first || KIND_PRIORITY[a.kind] - KIND_PRIORITY[b.kind])
   const spans: Span[] = []
@@ -436,7 +448,7 @@ function spansOf(set: ChangeSet | null, doc: Text): Span[] {
     const previous = spans[spans.length - 1]
     const first = previous === undefined ? span.first : Math.max(span.first, previous.last + 1)
     if (first > span.last) continue
-    spans.push({ first, last: span.last, kind: span.kind })
+    spans.push({ first, last: span.last, kind: span.kind, hunks: span.hunks })
   }
   return spans
 }
@@ -536,11 +548,23 @@ class ChangeMarkHighlighter {
   private readonly view: EditorView
   /** 解析标记文案的翻译函数；由 `changeMarkPlugin(t)` 装进来。 */
   private readonly t: Translate
+  /**
+   * 块级「确认保留」谓词：报告某 hunk 是否已被用户确认。确认的段不再画
+   * 改动色（数据不变，悬浮撤销/取消确认照常可用）。省略 = 不启用该级。
+   */
+  private readonly confirmedOf: ((hunk: number) => boolean) | undefined
 
-  constructor(view: EditorView, t: Translate) {
+  constructor(view: EditorView, t: Translate, confirmedOf?: (hunk: number) => boolean) {
     this.view = view
     this.t = t
+    this.confirmedOf = confirmedOf
     this.rebuild()
+  }
+
+  /** 这一段的全部归属 hunk 都已确认（无归属的不算，保守照画）。 */
+  private allConfirmed(hunks: readonly number[]): boolean {
+    const predicate = this.confirmedOf
+    return predicate !== undefined && hunks.length > 0 && hunks.every(hunk => predicate(hunk))
   }
 
   update(update: ViewUpdate): void {
@@ -578,8 +602,9 @@ class ChangeMarkHighlighter {
         if (span === undefined && detail === undefined) continue
         const pieces: { from: number; to: number; decoration: Decoration }[] = []
         // `Decoration.line` 只能落在行首（from === to === line.from），同一行只挂一个。
-        if (span !== undefined) pieces.push({ from: line.from, to: line.from, decoration: lineDecoration(span.kind) })
-        if (detail !== undefined) {
+        // 已「确认保留」的段/片段不再上色（见 confirmedOf）：数据保留，悬浮栏仍可达。
+        if (span !== undefined && !this.allConfirmed(span.hunks)) pieces.push({ from: line.from, to: line.from, decoration: lineDecoration(span.kind) })
+        if (detail !== undefined && !this.allConfirmed(detail.hunks)) {
           // chip 的 `at` 是列偏移，越过行尾的（基线变了）夹到行尾，绝不越界。
           for (const chip of detail.chips) {
             const at = line.from + Math.min(chip.at, line.length)
@@ -610,10 +635,10 @@ class ChangeMarkHighlighter {
  * "只装饰视口内的行"这件事在 DOM 上看不出来（CodeMirror 本来就让 DOM 只保留可见
  * 行），只有读这份 RangeSet 的条数才有判别力。
  */
-export function changeMarkPlugin(t: Translate): ViewPlugin<ChangeMarkHighlighter> {
+export function changeMarkPlugin(t: Translate, confirmedOf?: (hunk: number) => boolean): ViewPlugin<ChangeMarkHighlighter> {
   return ViewPlugin.fromClass(class extends ChangeMarkHighlighter {
     constructor(view: EditorView) {
-      super(view, t)
+      super(view, t, confirmedOf)
     }
   }, {
     decorations: value => value.decorations,
@@ -638,7 +663,7 @@ let gutterCache: {
   markers: RangeSet<GutterMarker>
 } | undefined
 
-function viewportMarkers(view: EditorView, owner: Record<ChangeKind, GutterMarker>): RangeSet<GutterMarker> {
+function viewportMarkers(view: EditorView, owner: Record<ChangeKind, GutterMarker>, confirmedOf?: (hunk: number) => boolean): RangeSet<GutterMarker> {
   const marks = view.state.field(marksField, false) ?? EMPTY_STATE
   const from = view.viewport.from
   const to = view.viewport.to
@@ -656,6 +681,8 @@ function viewportMarkers(view: EditorView, owner: Record<ChangeKind, GutterMarke
       const span = marks.spans[index]
       // The loop bound keeps the index in range.
       if (span === undefined) continue
+      // 已确认保留的段在 gutter 上也不留色条（与行背景同一谓词）。
+      if (confirmedOf !== undefined && span.hunks.length > 0 && span.hunks.every(hunk => confirmedOf(hunk))) continue
       if (span.first > lastLine) break
       const start = Math.max(span.first, firstLine)
       const end = Math.min(span.last, lastLine)
@@ -680,17 +707,17 @@ function viewportMarkers(view: EditorView, owner: Record<ChangeKind, GutterMarke
  * `CodeEditor` 只在调用方真的传了 `changeSet` 时把它装进编辑器（Compartment），
  * 没传时不装 —— 这样"没有会话改动"的文件连一条 gutter 都不会多出来。
  */
-export function changeMarksExtension(t: Translate): Extension {
+export function changeMarksExtension(t: Translate, confirmedOf?: (hunk: number) => boolean): Extension {
   const markers = markersFor(t)
   return [
     marksField,
     changeStaleField,
     gutter({
       class: 'rvs-change-gutter',
-      markers: view => viewportMarkers(view, markers),
+      markers: view => viewportMarkers(view, markers, confirmedOf),
       initialSpacer: () => SPACER,
       lineMarkerChange: update => update.startState.field(marksField, false) !== update.state.field(marksField, false),
     }),
-    changeMarkPlugin(t),
+    changeMarkPlugin(t, confirmedOf),
   ]
 }

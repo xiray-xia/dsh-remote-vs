@@ -233,6 +233,12 @@ export const CodeEditor = forwardRef<CodeEditorHandle, {
     label: (mark: ChangeMark) => string
     pressedLabel?: (mark: ChangeMark) => string
   }
+  /**
+   * 哪些 hunk 已被用户「确认保留」：确认的段不再上色（行背景/行内/gutter
+   * 都跳过），但标记数据不动，悬浮栏的撤销与取消确认照常可用。谓词身份
+   * 变化时与语言切换一样重装扩展（高亮器在构造时按它重建装饰）。
+   */
+  confirmedOf?: (hunk: number) => boolean
   /** 改动点跳转的目标行（1-based），配合 `revealHunkNonce` 重跳同一行。 */
   revealHunkLine?: number
   /** 改动点跳转的 nonce（同 `revealNonce` 的道理）。 */
@@ -416,6 +422,11 @@ export const CodeEditor = forwardRef<CodeEditorHandle, {
    * 要和「能力翻转」一样重装一次 compartment。
    */
   const labelsRef = useRef(t)
+  /**
+   * 确认谓词同理：它的身份随每一次「确认保留」切换而变（见 EditorPane 的
+   * useCallback），不变就不会重装、颜色永远不会更新——和语言切换同一条路。
+   */
+  const confirmedRef = useRef(props.confirmedOf)
   const undoArmed = props.onUndoChange !== undefined
   /**
    * 「确认保留」是否可用也是**能力**的一部分：它随"这批标记有没有块标识"一起到达，
@@ -430,6 +441,10 @@ export const CodeEditor = forwardRef<CodeEditorHandle, {
       labelsRef.current = t
       armedRef.current = ''
     }
+    if (confirmedRef.current !== props.confirmedOf) {
+      confirmedRef.current = props.confirmedOf
+      armedRef.current = ''
+    }
     const set = props.changeSet
     const marks = set !== undefined
     const armed = `${marks ? 'm' : ''}${undoArmed ? 'u' : ''}${confirmArmed ? 'c' : ''}`
@@ -438,7 +453,7 @@ export const CodeEditor = forwardRef<CodeEditorHandle, {
       // 重装扩展会重建字段，之前下发过的数据随之消失，必须再喂一次。
       pushedSetRef.current = undefined
       const extension: Extension = [
-        ...(marks ? [changeMarksExtension(t)] : []),
+        ...(marks ? [changeMarksExtension(t, props.confirmedOf)] : []),
         ...(undoArmed
           ? [undoAffordance({
             onUndo: (mark) => { propsRef.current.onUndoChange?.(mark) },
@@ -473,7 +488,7 @@ export const CodeEditor = forwardRef<CodeEditorHandle, {
     } catch {
       // Disposed.
     }
-  }, [props.changeSet, undoArmed, confirmArmed, view, t])
+  }, [props.changeSet, props.confirmedOf, undoArmed, confirmArmed, view, t])
 
   /**
    * Blame gutter: install/replace it when the pane hands over a new window.

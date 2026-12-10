@@ -175,7 +175,14 @@ declare class ChangeMarkHighlighter {
     private readonly view;
     /** 解析标记文案的翻译函数；由 `changeMarkPlugin(t)` 装进来。 */
     private readonly t;
-    constructor(view: EditorView, t: Translate);
+    /**
+     * 块级「确认保留」谓词：报告某 hunk 是否已被用户确认。确认的段不再画
+     * 改动色（数据不变，悬浮撤销/取消确认照常可用）。省略 = 不启用该级。
+     */
+    private readonly confirmedOf;
+    constructor(view: EditorView, t: Translate, confirmedOf?: (hunk: number) => boolean);
+    /** 这一段的全部归属 hunk 都已确认（无归属的不算，保守照画）。 */
+    private allConfirmed;
     update(update: ViewUpdate): void;
     private rebuild;
 }
@@ -187,12 +194,12 @@ declare class ChangeMarkHighlighter {
  * "只装饰视口内的行"这件事在 DOM 上看不出来（CodeMirror 本来就让 DOM 只保留可见
  * 行），只有读这份 RangeSet 的条数才有判别力。
  */
-export declare function changeMarkPlugin(t: Translate): ViewPlugin<ChangeMarkHighlighter>;
+export declare function changeMarkPlugin(t: Translate, confirmedOf?: (hunk: number) => boolean): ViewPlugin<ChangeMarkHighlighter>;
 /**
  * 编辑器侧的完整扩展：数据字段 + 作废标记 + 左侧 gutter + 行背景。
  *
  * `CodeEditor` 只在调用方真的传了 `changeSet` 时把它装进编辑器（Compartment），
  * 没传时不装 —— 这样"没有会话改动"的文件连一条 gutter 都不会多出来。
  */
-export declare function changeMarksExtension(t: Translate): Extension;
+export declare function changeMarksExtension(t: Translate, confirmedOf?: (hunk: number) => boolean): Extension;
 export {};
