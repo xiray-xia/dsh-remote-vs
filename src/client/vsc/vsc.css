@@ -613,12 +613,21 @@ body:not([data-ds-dark-theme]) .rvs-root:not(.rvs-float-window):not(.rvs-center)
 }
 
 /* Where a file drag will land: a slip must not silently drop a tree into the
-   wrong directory. */
+   wrong directory. Absolute overlay pinned to the list viewport's top (its
+   offset parent is .rvs-history-body): in-flow it pushed the tree down on
+   dragenter and intercepted pointer resolution near the top rows, which
+   read as flicker. pointer-events:none keeps it out of hoverRowOf's way. */
 .rvs-drop-hint {
-  margin: 2px 8px 4px;
+  position: absolute;
+  top: 2px;
+  left: 8px;
+  right: 8px;
+  z-index: 6;
+  pointer-events: none;
   padding: 3px 8px;
   border: 1px dashed var(--rvs-brand);
   border-radius: 3px;
+  background: var(--rvs-hover, var(--rvs-bg));
   font-size: 11px;
   color: var(--rvs-fg);
   overflow: hidden;
@@ -3108,6 +3117,7 @@ body[data-ds-dark-theme] .rvs-find {
  * the editor split, so `.rvs-vsplit-handle` is reused rather than copied).
  */
 .rvs-history-body {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;

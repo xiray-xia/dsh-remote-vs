@@ -4143,22 +4143,27 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
           <div className="rvs-empty" style={{ textAlign: 'left', padding: '2px 8px', direction: 'rtl', unicodeBidi: 'plaintext' }} title={rootLabel}>
             <code style={{ fontSize: 11 }}>{rootLabel}</code>
           </div>
-          {/* A file drag says where it will land, so a slip cannot drop a tree
-              into the wrong directory unnoticed. */}
-          {dropTarget !== undefined && dropHint !== undefined && (
-            <div className="rvs-drop-hint" title={dropTarget}>
-              {`${t('files.dropToUpload')} → ${relativeToRoot(root, dropHint)}`}
-            </div>
-          )}
           {/* Sentinel: every node above this one inside the scroller is HEADER
-              (root label, drop hint, `.rvs-tree`'s top padding). `measureTreeRows`
+              (root label, `.rvs-tree`'s top padding). `measureTreeRows`
               reads its offset, so the slice can never drift from the scrollbar
-              when the label wraps or a drop hint appears. Zero height, no box. */}
+              when the label wraps. Zero height, no box. (The drop hint used to
+              live here too, in-flow; it is an overlay below now.) */}
           <div ref={rowsTopRef} aria-hidden="true" style={{ height: 0 }} />
           {root !== '' && renderDir(root, 0)}
           {root === '' && <div className="rvs-empty">{t('files.selectWorkspace')}</div>}
         </div>
       </div>
+      {/* Drop-landing hint, as an overlay pinned to the list viewport's top.
+          It used to render in-flow inside the scroller: appearing on
+          dragenter pushed the whole tree down ~26px under a stationary
+          pointer (the row under it changed, the hint text flipped, and
+          near the top rows the hint box itself intercepted the pointer
+          resolution) — the visible flicker while dragging files in. */}
+      {dropTarget !== undefined && dropHint !== undefined && (
+        <div className="rvs-drop-hint" title={dropTarget}>
+          {`${t('files.dropToUpload')} → ${relativeToRoot(root, dropHint)}`}
+        </div>
+      )}
       {menu.menu !== undefined && (
         <ContextMenu x={menu.menu.x} y={menu.menu.y} entries={menu.menu.entries} onClose={menu.close} />
       )}
