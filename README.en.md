@@ -550,7 +550,6 @@ Upstream never published helper binaries (all Release assets are empty), so this
 - Checks: stock `verify-ssh-helper-artifact.ts --archive=<tarball> --sandbox=required`, all 8 green
 - Size and cache: the linux-x64 archive is **47 MB** (47,497,147 B); cache `$DSH_HOME/dsh-remote-helpers/`
   (`*.tar.gz` + `.sha256` + `.helper.json` with binarySha256, feeding P2's helperHash)
-- Full rebuild procedure for upgrades: the local-only `docs/MAINTENANCE.md` §4 (gitignored, not distributed)
 
 ## Security model
 

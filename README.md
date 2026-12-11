@@ -434,7 +434,6 @@ helper RPC（fs）/ ssh2（进程），本地一切不变；两者同 Host、共
 - 校验：官方 `verify-ssh-helper-artifact.ts --archive=<tarball> --sandbox=required` 8 项全绿
 - 体积与缓存：linux-x64 包 **47 MB**（47,497,147 B）；缓存 `$DSH_HOME/dsh-remote-helpers/`
   （`*.tar.gz` + `.sha256` + `.helper.json` 含 binarySha256，供 P2 的 helperHash）
-- 升级重编全流程见本地维护文档 `docs/MAINTENANCE.md` §4（.gitignore，不随仓库分发）
 
 ## 安全模型
 
