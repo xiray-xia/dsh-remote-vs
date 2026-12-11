@@ -41,6 +41,8 @@ import {
   parseRepoRoot,
   parseStashList,
   parseStatusDetail,
+  patchGenerateCommand,
+  type PatchKind,
   pullCommand,
   publishBranchCommand,
   pushCommand,
@@ -65,6 +67,7 @@ import {
   statusPathsCommand,
   unstageCommand,
 } from '../../git-ops.ts'
+export type { PatchKind } from '../../git-ops.ts'
 import { parseBlamePorcelain, parseFileHistory, type BlameLine, type FileHistoryCommit } from '../blame-model.ts'
 import { api, gitTimeoutMs, type ExecLane, type RequestOptions } from '../api.ts'
 import { isRequestAbort } from '../request-gate.ts'
@@ -671,6 +674,51 @@ export async function streamNetworkVerb(
     if (kind === 'sync') output = appendExecOutput(output, '\n')
   }
   return { result: result as RemoteExecResult, output }
+}
+
+/** Normalise a user-typed patch file name, or refuse it. */
+export function patchFileName(input: string): string | undefined {
+  const name = input.trim()
+  if (name === '' || name === '.' || name === '..') return undefined
+  // A plain file name only: the patch lands in the repository root, so any
+  // separator (or a control character that could smuggle a second shell
+  // word past the quoting in patchGenerateCommand) refuses the name.
+  if (/[/\\\u0000-\u001f]/.test(name)) return undefined
+  return name.endsWith('.patch') ? name : `${name}.patch`
+}
+
+/**
+ * Generate a patch file through the STREAMING exec route (the panel shows
+ * the command's own output live, like fetch/pull). Unary fallback for older
+ * Hosts without the stream route goes through `runPatchGenerate`.
+ */
+export async function streamPatchGenerate(
+  alias: string,
+  root: string,
+  kind: PatchKind,
+  fileName: string,
+  handlers: NetworkStreamHandlers = {},
+): Promise<{ result: RemoteExecResult; output: string }> {
+  let output = ''
+  const result = await api.execStream(alias, patchGenerateCommand(root, kind, fileName), longTimeoutMs(), {
+    ...(handlers.signal === undefined ? {} : { signal: handlers.signal }),
+    onData: (stream, text) => {
+      output = appendExecOutput(output, text)
+      handlers.onData?.(stream, text)
+    },
+  })
+  return { result, output }
+}
+
+/** Unary patch generation (older Hosts without the streaming route). */
+export async function runPatchGenerate(
+  alias: string,
+  root: string,
+  kind: PatchKind,
+  fileName: string,
+): Promise<string> {
+  const out = await run(alias, patchGenerateCommand(root, kind, fileName), longTimeoutMs())
+  return `${out.stdout}\n${out.stderr}`.trim()
 }
 
 /** Branch verbs. */

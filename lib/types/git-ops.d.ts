@@ -113,6 +113,20 @@ export interface DiffRequest {
 }
 /** Unified diff (or a diffstat) for one side of the working tree. */
 export declare function diffCommand(workdir: string, request?: DiffRequest): string;
+/** Which change set a generated patch file captures. */
+export type PatchKind = 'unstaged' | 'staged' | 'all';
+/**
+ * Write a patch file into the repository root (`git diff` redirected to a
+ * plain file name — the caller has already refused separators, so the name
+ * cannot escape the root). Deliberately NOT `capped()`: the read-only
+ * builders cap their captured stdout for the sidebar, and a capped patch
+ * file would be silently truncated. `--binary` embeds binary blobs as
+ * base85 instead of a "Binary files differ" stub, so the patch stays
+ * APPLYABLE for binaries too. The trailing `wc -c` gives the output
+ * panel one honest line (the byte count that landed) and propagates the
+ * diff's own exit code through `&&`.
+ */
+export declare function patchGenerateCommand(workdir: string, kind: PatchKind, fileName: string): string;
 /**
  * Files touched by one commit (`--name-status`, no patch body).
  *

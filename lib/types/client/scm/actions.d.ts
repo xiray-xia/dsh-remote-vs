@@ -9,6 +9,8 @@
  */
 import { REMOTE_API } from '../../protocol.ts';
 import type { GitBranch, GitCommit, GitCommitFile, GitRemote, GitStash, GitStatusDetail, RemoteExecResult, RemoteRead } from '../../protocol.ts';
+import { type PatchKind } from '../../git-ops.ts';
+export type { PatchKind } from '../../git-ops.ts';
 import { type BlameLine, type FileHistoryCommit } from '../blame-model.ts';
 import { type ExecLane } from '../api.ts';
 import { type PushTarget } from '../exec-output.ts';
@@ -249,6 +251,19 @@ export declare function streamNetworkVerb(alias: string, root: string, kind: 'fe
     result: RemoteExecResult;
     output: string;
 }>;
+/** Normalise a user-typed patch file name, or refuse it. */
+export declare function patchFileName(input: string): string | undefined;
+/**
+ * Generate a patch file through the STREAMING exec route (the panel shows
+ * the command's own output live, like fetch/pull). Unary fallback for older
+ * Hosts without the stream route goes through `runPatchGenerate`.
+ */
+export declare function streamPatchGenerate(alias: string, root: string, kind: PatchKind, fileName: string, handlers?: NetworkStreamHandlers): Promise<{
+    result: RemoteExecResult;
+    output: string;
+}>;
+/** Unary patch generation (older Hosts without the streaming route). */
+export declare function runPatchGenerate(alias: string, root: string, kind: PatchKind, fileName: string): Promise<string>;
 /** Branch verbs. */
 export declare function branchOp(alias: string, root: string, op: {
     kind: 'checkout';

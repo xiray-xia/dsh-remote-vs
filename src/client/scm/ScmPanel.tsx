@@ -11,7 +11,7 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type ReactNode } from 'react'
 import type { GitBranch, GitRemote, GitStash, RemoteExecResult } from '../../protocol.ts'
 import { gitReadSettleMs, gitState, shallowEqual, useExplorerSelector, type ExplorerValue } from '../store.tsx'
-import { RemoteApiError, gitTimeoutMs } from '../api.ts'
+import { RemoteApiError, api, gitTimeoutMs } from '../api.ts'
 import {
   branchOp,
   commitAll,
@@ -22,11 +22,15 @@ import {
   loadRemotes,
   loadStashes,
   lastCommitMessage,
+  patchFileName,
   pushWithRefspec,
   remoteOp,
+  runPatchGenerate,
   stashOp,
   streamNetworkVerb,
+  streamPatchGenerate,
   syncRepo,
+  type PatchKind,
 } from './actions.ts'
 import { appendExecOutput, formatElapsed, networkBudgetMs, type PushTarget } from '../exec-output.ts'
 import { ExecPanel, type ExecPanelState } from './ExecPanel.tsx'
@@ -42,6 +46,7 @@ import {
   IconCheck,
   IconChevronRight,
   IconClose,
+  IconDiff,
   IconFolder,
   IconPlus,
   IconRefresh,
@@ -967,6 +972,122 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
     }
   }
 
+  /**
+   * Generate a patch file for one change set into the repository root, with
+   * the live output panel (the same ExecPanel lifecycle as the network verbs:
+   * streamed route first, unary fallback only when the route is absent and
+   * nothing ran yet). The name prompt and the overwrite confirm happen
+   * before anything runs; the patch itself is written by one remote shell
+   * redirection, so a cancel mid-run leaves at most the side file behind,
+   * which the next refresh surfaces as an ordinary untracked file.
+   */
+  const generatePatch = async (kind: PatchKind): Promise<void> => {
+    if (repoRoot === undefined || busy !== undefined) return
+    const answer = await promptDialog({
+      title: t('scm.patchTitle'),
+      text: t('scm.patchHint'),
+      initial: kind === 'staged' ? 'staged.patch' : kind === 'all' ? 'all-changes.patch' : 'unstaged.patch',
+      okText: t('scm.patchGenerate'),
+    })
+    if (answer === undefined) return
+    const fileName = patchFileName(answer)
+    if (fileName === undefined) {
+      toast(t('scm.patchBadName'), true)
+      return
+    }
+    const rootBase = repoRoot.replace(/\/+$/, '')
+    const exists = await api.fileOp.stat(alias, `${rootBase}/${fileName}`).then(() => true, () => false)
+    if (exists) {
+      const ok = await confirmDialog({
+        title: t('scm.patchExistsTitle'),
+        text: t('scm.patchExistsText').replace('{name}', fileName),
+        danger: true,
+        okText: t('scm.patchOverwrite'),
+      })
+      if (!ok) return
+    }
+    const startedAt = Date.now()
+    const controller = new AbortController()
+    execAbort.current = controller
+    execLog.current = ''
+    setExecPanel({ title: t('scm.patchTitle'), output: '', status: 'running', startedAt, elapsedMs: 0 })
+    setBusy('patch')
+    let fallbackUsed = false
+    let cancelledByUser = false
+    try {
+      let result: RemoteExecResult
+      let output = ''
+      try {
+        const streamed = await streamPatchGenerate(alias, repoRoot, kind, fileName, {
+          signal: controller.signal,
+          onData: (_stream, text) => {
+            execLog.current = appendExecOutput(execLog.current, text)
+          },
+        })
+        result = streamed.result
+        output = streamed.output
+        execLog.current = output
+      } catch (error) {
+        if (controller.signal.aborted) throw error
+        const routeMissing = error instanceof RemoteApiError
+          && (error.status === 404 || error.status === 405)
+          && execLog.current === ''
+        if (!routeMissing) throw error
+        fallbackUsed = true
+        output = await runPatchGenerate(alias, repoRoot, kind, fileName)
+        execLog.current = appendExecOutput('', output)
+        result = {
+          success: true,
+          exitCode: null,
+          timedOut: false,
+          stdout: output,
+          stderr: '',
+          durationMs: Date.now() - startedAt,
+        }
+      }
+      const doneLabel = result.success ? t('scm.patchDone').replace('{name}', fileName) : ''
+      const exitText = fallbackUsed
+        ? `${t('scm.patchDone').replace('{name}', fileName)} · ${t('exec.unaryResult')} · ${formatElapsed(result.durationMs)}`
+        : result.timedOut
+          ? `${t('exec.timedOut')} · ${formatElapsed(result.durationMs)}`
+          : `${doneLabel === '' ? '' : `${doneLabel} · `}${t('exec.exitCode')} ${result.exitCode ?? '?'} · ${formatElapsed(result.durationMs)}${
+            result.error === undefined ? '' : ` · ${result.error}`
+          }`
+      setExecPanel(prev => (prev === undefined
+        ? prev
+        : {
+          ...prev,
+          output: execLog.current,
+          elapsedMs: Date.now() - startedAt,
+          status: result.success ? 'done' : 'error',
+          exitText,
+        }))
+      if (!result.success) toast(result.timedOut ? t('exec.timedOut') : t('exec.failed'), true)
+    } catch (error) {
+      if (controller.signal.aborted) {
+        cancelledByUser = true
+        setExecPanel(prev => (prev === undefined
+          ? prev
+          : { ...prev, output: execLog.current, status: 'cancelled', elapsedMs: Date.now() - startedAt }))
+        return
+      }
+      setExecPanel(prev => (prev === undefined
+        ? prev
+        : {
+          ...prev,
+          output: execLog.current,
+          status: 'error',
+          elapsedMs: Date.now() - startedAt,
+          exitText: `${t('exec.unknownResult')} · ${messageOf(error)}`,
+        }))
+      toast(t('exec.unknownResult'), true)
+    } finally {
+      execAbort.current = undefined
+      setBusy(undefined)
+      if (!cancelledByUser) await refreshAll()
+    }
+  }
+
   const saveStash = async (): Promise<void> => {
     if (repoRoot === undefined) return
     const text = await promptDialog({
@@ -1339,6 +1460,24 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
               changes.length,
               <>
                 {changes.length > 0 && (
+                  <>
+                    <IconButton
+                      title={t('scm.patchAll')}
+                      disabled={busy !== undefined}
+                      onClick={() => { void generatePatch('all') }}
+                    >
+                      <IconDiff size={13} />
+                    </IconButton>
+                    <IconButton
+                      title={t('scm.patchUnstaged')}
+                      disabled={busy !== undefined}
+                      onClick={() => { void generatePatch('unstaged') }}
+                    >
+                      <IconDiff size={13} />
+                    </IconButton>
+                  </>
+                )}
+                {changes.length > 0 && (
                   <IconButton
                     title={t('scm.stageAll')}
                     disabled={busy !== undefined}
@@ -1383,13 +1522,22 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
               'staged',
               t('scm.staged'),
               staged.length,
-              <IconButton
-                title={t('scm.unstageAll')}
-                disabled={busy !== undefined}
-                onClick={() => { void applyStage(staged.map(item => item.path), 'unstage') }}
-              >
-                <IconClose size={12} />
-              </IconButton>,
+              <>
+                <IconButton
+                  title={t('scm.patchStaged')}
+                  disabled={busy !== undefined}
+                  onClick={() => { void generatePatch('staged') }}
+                >
+                  <IconDiff size={13} />
+                </IconButton>
+                <IconButton
+                  title={t('scm.unstageAll')}
+                  disabled={busy !== undefined}
+                  onClick={() => { void applyStage(staged.map(item => item.path), 'unstage') }}
+                >
+                  <IconClose size={12} />
+                </IconButton>
+              </>,
               () => <div>{staged.map(entry => changeRow(entry, true))}</div>,
             )}
 
