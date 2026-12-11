@@ -564,10 +564,6 @@ Upstream never published helper binaries (all Release assets are empty), so this
 - **Port forwards bind `127.0.0.1` only**: another local process can reach one, which is exactly the `ssh -L` trust boundary (the local user account). The target is dialed **from the remote host**, so it can reach that host's private network; "open in browser" always builds an `http://` URL — a forwarded HTTPS service needs the scheme edited by hand.
 
 
-## Development
-
-Project structure, build/activation, gates and the release process are maintained in a local-only `AGENTS.md` (not distributed with the repository); a public clone can run `pnpm typecheck` and `pnpm build` directly — commit `lib/` together with source changes and restart `dsh web`.
-
 ## License
 
 MIT © 2026 xiray-xia — see [LICENSE](./LICENSE).
