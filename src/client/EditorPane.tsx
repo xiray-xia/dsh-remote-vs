@@ -28,8 +28,8 @@ import { isConnectionFailure, useConnectionStatus } from './connection.ts'
 import { sameLocalDir } from './composer.ts'
 import { editorViewStateOf, pruneEditorViewStates, registerLiveEditor, rememberEditorViewState } from './live-editor.ts'
 import { useRemoteChatTarget } from './use-remote-chat-target.ts'
-import { useExplorer, gotoChange, markChangeStale, repoRelative, undoChange, type EditorTab } from './store.tsx'
-import { blockIdForMark, isStoredBlockConfirmed, loadConfirmedBlocks, toggleStoredBlock, type ConfirmStorage, type ConfirmedBlocks } from './changes/block-confirm.ts'
+import { useExplorer, gotoChange, markChangeStale, repoRelative, revertActiveTabFile, undoChange, type EditorTab } from './store.tsx'
+import { blockIdForMark, confirmAllStoredBlocks, isStoredBlockConfirmed, loadConfirmedBlocks, toggleStoredBlock, type ConfirmStorage, type ConfirmedBlocks } from './changes/block-confirm.ts'
 import { changeOriginForTab } from './changes/undo-target.ts'
 import type { ChangeMark } from './vsc/change-marks.ts'
 import { DiffView } from './scm/DiffView.tsx'
@@ -1187,6 +1187,11 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
     const id = changeBlocks?.[hunk]
     return id !== undefined && confirmedBlocks[id] === 1
   }, [changeBlocks, confirmedBlocks])
+  /** 本页每一块是否都已确认（「全部保留」按钮的禁用判据）。 */
+  const allBlocksConfirmed = changeBlocks !== undefined && changeBlocks.length > 0
+    && changeBlocks.every(id => confirmedBlocks[id] === 1)
+  /** 本页改动标记的来源（「全部撤销」按钮的可用性与 store 侧目标解析共用）。 */
+  const activeOrigin = activeTab === undefined ? undefined : changeOriginForTab(activeTab.id)
 
   if (tabs.length === 0) {
     if (center) {
@@ -1272,6 +1277,14 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
         // 同步 React 镜像（现读回来而非本地推导）：confirmedOf 的身份随之
         // 变化，CodeEditor 重装标记扩展，已确认段的颜色当场撤下。
         setConfirmedState({ sessionId, blocks: loadConfirmedBlocks(store, sessionId) })
+      },
+      // 整文件「全部保留」：把本页每一块都置为已确认（已确认的保持，不翻转），
+      // 落盘后同步镜像——confirmedOf 随之全真，颜色整片撤下，与逐块点同一个结果。
+      confirmAll: (): void => {
+        const store = storage()
+        if (store === undefined || blocks.length === 0) return
+        const next = confirmAllStoredBlocks(store, sessionId, blocks)
+        setConfirmedState({ sessionId, blocks: next })
       },
       label: (): string => t('changes.confirmBlock'),
       pressedLabel: (): string => t('changes.confirmedBlock'),
@@ -1694,6 +1707,25 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
             */}
             {activeTab.kind === 'file' && changeHunks.length > 0 && activeTab.changeStale !== true && (
               <div className="rvs-change-nav" role="group" aria-label={t('changes.navLabel')}>
+                {blockConfirm !== undefined && (
+                  <button
+                    type="button"
+                    className="rvs-change-nav-btn"
+                    title={t('changes.keepAll')}
+                    aria-label={t('changes.keepAll')}
+                    disabled={allBlocksConfirmed}
+                    onClick={() => { blockConfirm.confirmAll?.() }}
+                  >✓</button>
+                )}
+                {activeOrigin !== undefined && (
+                  <button
+                    type="button"
+                    className="rvs-change-nav-btn"
+                    title={t('changes.revertFile')}
+                    aria-label={t('changes.revertFile')}
+                    onClick={() => { void revertActiveTabFile(activeTab.id) }}
+                  >↩</button>
+                )}
                 <span className="rvs-change-nav-count" title={t('changes.navLabel')}>
                   {Math.min((activeTab.activeHunk ?? 0) + 1, changeHunks.length)}/{changeHunks.length}
                 </span>

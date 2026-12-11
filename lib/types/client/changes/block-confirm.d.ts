@@ -95,3 +95,12 @@ export declare function saveConfirmedBlocks(storage: ConfirmStorage, sessionId: 
 export declare function toggleStoredBlock(storage: ConfirmStorage, sessionId: string, id: string): boolean;
 /** 读一块的当前状态（每次现读：切换发生在 React 之外）。 */
 export declare function isStoredBlockConfirmed(storage: ConfirmStorage, sessionId: string, id: string): boolean;
+/**
+ * 把一批块全部置为已确认（整文件「全部保留」用；输入不被修改）。
+ *
+ * 与 toggle 不同：已确认的保持确认（不会被误翻回去）。超过上限时照
+ * toggle 的规则丢掉最早的那条，直到表回到上限以内。
+ */
+export declare function confirmAllBlocks(blocks: ConfirmedBlocks, ids: readonly string[]): Record<string, 1>;
+/** 批量确认并落盘，返回落盘后的表（镜像状态从返回值同步）。 */
+export declare function confirmAllStoredBlocks(storage: ConfirmStorage, sessionId: string, ids: readonly string[]): Record<string, 1>;

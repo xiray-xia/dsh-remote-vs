@@ -1124,6 +1124,17 @@ export interface RevertFileTarget {
  *
  * @returns whether the remote was actually written.
  */
+/**
+ * Whole-file revert for the tab on screen (the editor info bar's
+ * "undo all changes in this file" button).
+ *
+ * The dock's row action knows its target (`RevertFileTarget` with the mode
+ * read off the ledger row); an editor tab only knows its provenance, so the
+ * mode is looked up from the SAME ledger list the dock renders — never
+ * guessed from the marks (a creation and a heavily edited file look alike
+ * in marks alone). Any missing link refuses through the existing toasts.
+ */
+export declare function revertActiveTabFile(tabId: string): Promise<boolean>;
 export declare function revertFileChanges(target: RevertFileTarget): Promise<boolean>;
 /** Mount-time hook: boot the store for a given ctx. */
 export declare function useBootstrap(ctx: Context): void;

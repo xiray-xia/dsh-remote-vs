@@ -178,3 +178,35 @@ export function isStoredBlockConfirmed(storage: ConfirmStorage, sessionId: strin
   if (sessionId === '' || id === '') return false
   return isBlockConfirmed(loadConfirmedBlocks(storage, sessionId), id)
 }
+
+/**
+ * 把一批块全部置为已确认（整文件「全部保留」用；输入不被修改）。
+ *
+ * 与 toggle 不同：已确认的保持确认（不会被误翻回去）。超过上限时照
+ * toggle 的规则丢掉最早的那条，直到表回到上限以内。
+ */
+export function confirmAllBlocks(blocks: ConfirmedBlocks, ids: readonly string[]): Record<string, 1> {
+  const next: Record<string, 1> = { ...blocks }
+  for (const id of ids) {
+    if (id !== '') next[id] = 1
+  }
+  let keys = Object.keys(next)
+  while (keys.length > BLOCK_CONFIRM_CAP) {
+    const oldest = keys[0]
+    if (oldest === undefined) break
+    delete next[oldest]
+    keys = Object.keys(next)
+  }
+  return next
+}
+
+/** 批量确认并落盘，返回落盘后的表（镜像状态从返回值同步）。 */
+export function confirmAllStoredBlocks(
+  storage: ConfirmStorage,
+  sessionId: string,
+  ids: readonly string[],
+): Record<string, 1> {
+  const next = confirmAllBlocks(loadConfirmedBlocks(storage, sessionId), ids)
+  saveConfirmedBlocks(storage, sessionId, next)
+  return next
+}

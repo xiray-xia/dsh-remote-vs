@@ -1006,6 +1006,7 @@ const zh: Record<string, string> = {
   // -- 悬浮栏的第二个动作：块级「确认保留」（纯本地笔记）
   'changes.actions': '改动操作',
   'changes.confirmBlock': '确认保留',
+  'changes.keepAll': '全部保留',
   'changes.confirmedBlock': '已确认保留',
   'changes.redoBlock': '重做这处改动',
   'changes.redone': '已重做这处改动',
@@ -2189,6 +2190,7 @@ const en: Record<string, string> = {
   // -- the hover bar's second action: a block-level local "keep" note
   'changes.actions': 'Change actions',
   'changes.confirmBlock': 'Keep this change',
+  'changes.keepAll': 'Keep all',
   'changes.confirmedBlock': 'Kept',
   'changes.redoBlock': 'Redo this change',
   'changes.redone': 'Change re-applied',

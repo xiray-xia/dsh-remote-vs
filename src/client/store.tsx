@@ -4368,6 +4368,48 @@ export interface RevertFileTarget {
  *
  * @returns whether the remote was actually written.
  */
+/**
+ * Whole-file revert for the tab on screen (the editor info bar's
+ * "undo all changes in this file" button).
+ *
+ * The dock's row action knows its target (`RevertFileTarget` with the mode
+ * read off the ledger row); an editor tab only knows its provenance, so the
+ * mode is looked up from the SAME ledger list the dock renders — never
+ * guessed from the marks (a creation and a heavily edited file look alike
+ * in marks alone). Any missing link refuses through the existing toasts.
+ */
+export async function revertActiveTabFile(tabId: string): Promise<boolean> {
+  const tab = state.tabs.find(item => item.id === tabId)
+  const origin = tab === undefined ? undefined : changeOriginForTab(tabId)
+  if (tab === undefined || origin === undefined) {
+    info(t('changes.undoNoContext'))
+    return false
+  }
+  let row: NonNullable<Awaited<ReturnType<typeof api.changes.list>>>['files'][number] | undefined
+  try {
+    const summary = await api.changes.list(origin.sessionId, false, state.repoSubdir)
+    row = summary?.files.find(file => file.path === tab.fullPath)
+  } catch (error) {
+    info(isConnectionFailure(error) ? t('connection.actionFailed') : t('changes.undoMissing'))
+    return false
+  }
+  if (row?.revert === undefined) {
+    info(t('changes.undoMissing'))
+    return false
+  }
+  return revertFileChanges({
+    sessionId: origin.sessionId,
+    bindingId: origin.bindingId,
+    alias: origin.alias,
+    root: origin.root,
+    path: tab.fullPath,
+    display: row.display,
+    mode: row.revert,
+    ...(origin.scope === 'turn' ? { scope: 'turn' as const } : {}),
+    ...(origin.turn === undefined ? {} : { turn: origin.turn }),
+  })
+}
+
 export async function revertFileChanges(target: RevertFileTarget): Promise<boolean> {
   const tab = state.tabs.find(item => item.kind === 'file' && item.fullPath === target.path)
   if (tab?.dirty === true) {
