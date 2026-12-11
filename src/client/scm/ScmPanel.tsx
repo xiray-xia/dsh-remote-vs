@@ -1187,7 +1187,7 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
           </span>
         )}
         <select
-          className="rvs-input"
+          className="rvs-select"
           style={{ flex: 'none', width: 62, padding: '2px 4px' }}
           title={t('scm.autoRefresh')}
           aria-label={t('scm.autoRefresh')}

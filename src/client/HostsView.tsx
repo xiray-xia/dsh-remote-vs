@@ -962,7 +962,7 @@ export function HostsView(props: {
           ))}
           <span style={{ flex: 1 }} />
           <select
-            className="rvs-input"
+            className="rvs-select"
             style={{ flex: 'none', width: 122 }}
             aria-label={t('hosts.sort')}
             value={sortMode}
