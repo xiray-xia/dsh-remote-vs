@@ -308,7 +308,11 @@ export type PatchKind = 'unstaged' | 'staged' | 'all'
 export function patchGenerateCommand(workdir: string, kind: PatchKind, fileName: string): string {
   const selector = kind === 'staged' ? ' --cached' : kind === 'all' ? ' HEAD' : ''
   const quoted = shQuote(fileName)
-  return `${git(workdir)} diff --no-color --no-ext-diff --binary${selector} > ${quoted} && wc -c < ${quoted}`
+  // The `cd` is load-bearing: `git -C <dir>` moves GIT's directory, not the
+  // shell's, so a bare `> file` would land in the exec session's home
+  // directory while `wc -c` happily counted it there — the panel reported
+  // success and the patch was simply not in the repository root.
+  return `cd ${shQuote(assertRemoteDir(workdir))} && ${git(workdir)} diff --no-color --no-ext-diff --binary${selector} > ${quoted} && wc -c < ${quoted}`
 }
 
 /**
