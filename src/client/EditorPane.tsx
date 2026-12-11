@@ -1152,6 +1152,42 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
     return () => window.removeEventListener('keydown', onKey)
   }, [props.visible])
 
+  /**
+   * 「确认保留」的 React 镜像：存储仍是事实来源（悬浮栏在 React 之外点击、
+   * 每次现读），这里的 state 只为喂给 CodeEditor 的 confirmedOf 谓词——它的
+   * 身份变化是高亮器重建装饰、把已确认段的颜色撤下来的触发点。
+   *
+   * 全部 hooks 必须留在下面 tabs.length===0 早退**之上**：早退之后的 hooks
+   * 会随空/非空切换改变数量，React 直接抛错并卸载整个面板（0.37.0 实测事故）。
+   */
+  const confirmSessionId = activeTab === undefined ? undefined : changeOriginForTab(activeTab.id)?.sessionId
+  const confirmStorage = (): ConfirmStorage | undefined => {
+    try {
+      return window.localStorage
+    } catch {
+      // 隐私模式 / 禁用存储：不提供这一级（而不是给一个点了不生效的按钮）。
+      return undefined
+    }
+  }
+  const [confirmedState, setConfirmedState] = useState<{ sessionId: string; blocks: ConfirmedBlocks }>({ sessionId: '', blocks: {} })
+  useEffect(() => {
+    if (confirmSessionId === undefined || confirmSessionId === '') return
+    const store = confirmStorage()
+    if (store === undefined) return
+    setConfirmedState(prev => (prev.sessionId === confirmSessionId
+      ? prev
+      : { sessionId: confirmSessionId, blocks: loadConfirmedBlocks(store, confirmSessionId) }))
+  }, [confirmSessionId])
+  const confirmedBlocks: ConfirmedBlocks = confirmedState.sessionId === confirmSessionId && confirmSessionId !== undefined
+    ? confirmedState.blocks
+    : {}
+  /** 喂给 CodeEditor 的谓词（按 hunk 下标查镜像）：确认过的段不再上色。 */
+  const changeBlocks = activeTab?.changeSet?.blocks
+  const confirmedOf = useCallback((hunk: number): boolean => {
+    const id = changeBlocks?.[hunk]
+    return id !== undefined && confirmedBlocks[id] === 1
+  }, [changeBlocks, confirmedBlocks])
+
   if (tabs.length === 0) {
     if (center) {
       return (
@@ -1215,32 +1251,6 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
    * 读写都走 `localStorage`，**不发任何请求**：这是"我看到哪儿了"的记号，不是远端
    * 事实；状态变化不经过 React（编辑器在 React 之外点它），所以每次现读。
    */
-  /**
-   * 「确认保留」的 React 镜像：存储仍是事实来源（悬浮栏在 React 之外点击、
-   * 每次现读），这里的 state 只为喂给 CodeEditor 的 confirmedOf 谓词——它的
-   * 身份变化是高亮器重建装饰、把已确认段的颜色撤下来的触发点。
-   */
-  const confirmSessionId = activeTab === undefined ? undefined : changeOriginForTab(activeTab.id)?.sessionId
-  const confirmStorage = (): ConfirmStorage | undefined => {
-    try {
-      return window.localStorage
-    } catch {
-      // 隐私模式 / 禁用存储：不提供这一级（而不是给一个点了不生效的按钮）。
-      return undefined
-    }
-  }
-  const [confirmedState, setConfirmedState] = useState<{ sessionId: string; blocks: ConfirmedBlocks }>({ sessionId: '', blocks: {} })
-  useEffect(() => {
-    if (confirmSessionId === undefined || confirmSessionId === '') return
-    const store = confirmStorage()
-    if (store === undefined) return
-    setConfirmedState(prev => (prev.sessionId === confirmSessionId
-      ? prev
-      : { sessionId: confirmSessionId, blocks: loadConfirmedBlocks(store, confirmSessionId) }))
-  }, [confirmSessionId])
-  const confirmedBlocks: ConfirmedBlocks = confirmedState.sessionId === confirmSessionId && confirmSessionId !== undefined
-    ? confirmedState.blocks
-    : {}
   const blockConfirm = (() => {
     const set = activeTab?.changeSet
     if (activeTab === undefined || set === undefined || set === null) return undefined
@@ -1267,12 +1277,6 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
       pressedLabel: (): string => t('changes.confirmedBlock'),
     }
   })()
-  /** 喂给 CodeEditor 的谓词（按 hunk 下标查镜像）：确认过的段不再上色。 */
-  const changeBlocks = activeTab?.changeSet?.blocks
-  const confirmedOf = useCallback((hunk: number): boolean => {
-    const id = changeBlocks?.[hunk]
-    return id !== undefined && confirmedBlocks[id] === 1
-  }, [changeBlocks, confirmedBlocks])
   const language = isDiff
     ? 'Diff'
     : activeTab?.image === true
