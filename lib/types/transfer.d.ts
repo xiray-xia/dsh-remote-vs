@@ -169,8 +169,10 @@ export declare class RateMeter {
  *
  * Chunks are read and written in a bounded pipelined window rather than strictly
  * one-by-one: a strict read→write→read loop spends half the time waiting for the
- * far end, which on a cross-region link is most of the transfer. The window is
- * what keeps memory bounded (8 × 256 KiB = 2 MiB).
+ * far end, which on a cross-region link is most of the transfer. Both sides are
+ * pipelined (writes included: each in-flight write hides one target RTT, and
+ * writes carry explicit offsets so out-of-order completion is safe). The window
+ * is what keeps memory bounded (16 × 256 KiB buffered = 4 MiB).
  *
  * @param source - SFTP session on the SOURCE host.
  * @param sourcePath - absolute source file.

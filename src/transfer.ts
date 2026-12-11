@@ -318,8 +318,10 @@ function callSftp<T>(run: (callback: (error: Error | null | undefined, value: T)
   })
 }
 
-/** How many chunks of one file may be in flight at once. */
-const TRANSFER_WINDOW_CHUNKS = 8
+/** How many chunks of one file may be buffered (read or being written) at once. */
+const TRANSFER_WINDOW_CHUNKS = 16
+/** Writes that may be in flight on the target at once (each hides one RTT). */
+const TRANSFER_WRITE_WINDOW_CHUNKS = 8
 /** Bytes per read/write. Kept modest: two hosts, two channel windows. */
 const TRANSFER_CHUNK_BYTES = 256 * 1024
 
@@ -332,8 +334,10 @@ const TRANSFER_CHUNK_BYTES = 256 * 1024
  *
  * Chunks are read and written in a bounded pipelined window rather than strictly
  * one-by-one: a strict read→write→read loop spends half the time waiting for the
- * far end, which on a cross-region link is most of the transfer. The window is
- * what keeps memory bounded (8 × 256 KiB = 2 MiB).
+ * far end, which on a cross-region link is most of the transfer. Both sides are
+ * pipelined (writes included: each in-flight write hides one target RTT, and
+ * writes carry explicit offsets so out-of-order completion is safe). The window
+ * is what keeps memory bounded (16 × 256 KiB buffered = 4 MiB).
  *
  * @param source - SFTP session on the SOURCE host.
  * @param sourcePath - absolute source file.
@@ -429,7 +433,7 @@ export async function copyRemoteFile(
       ready.set(index, buffer)
       signal(index)
     }
-    const writeChunk = async (index: number): Promise<void> => {
+    const waitReady = async (index: number): Promise<Buffer> => {
       while (!ready.has(index)) {
         if (failure !== undefined) throw failure
         await new Promise<void>((resolve) => {
@@ -446,7 +450,10 @@ export async function copyRemoteFile(
         })
       }
       if (failure !== undefined) throw failure
-      const buffer = ready.get(index) as Buffer
+      return ready.get(index) as Buffer
+    }
+    const writeOne = async (index: number): Promise<void> => {
+      const buffer = await waitReady(index)
       ready.delete(index)
       await callSftp<void>(callback => {
         target.write(targetHandle, buffer, 0, buffer.length, index * TRANSFER_CHUNK_BYTES, callback)
@@ -455,8 +462,17 @@ export async function copyRemoteFile(
       onBytes(copied)
     }
     // Read-ahead and write-behind share one loop so neither side runs away.
+    // Writes are pipelined too: up to TRANSFER_WRITE_WINDOW_CHUNKS of them may
+    // be in flight, and completions may land out of order (offsets are explicit).
+    const writes = new Map<number, Promise<void>>()
+    const drainWrites = async (): Promise<void> => {
+      await Promise.allSettled([...writes.values()])
+    }
     while (nextWrite < totalChunks) {
-      if (cancelled()) throw new TransferCancelled()
+      if (cancelled()) {
+        await drainWrites()
+        throw new TransferCancelled()
+      }
       while (nextRead < totalChunks && nextRead - nextWrite < TRANSFER_WINDOW_CHUNKS) {
         const index = nextRead
         nextRead += 1
@@ -465,9 +481,26 @@ export async function copyRemoteFile(
           signal(index)
         })
       }
-      await writeChunk(nextWrite)
-      nextWrite += 1
+      while (nextWrite < totalChunks && writes.size < TRANSFER_WRITE_WINDOW_CHUNKS && ready.has(nextWrite)) {
+        const index = nextWrite
+        nextWrite += 1
+        const pending = writeOne(index).catch((error: unknown) => { fail(error) })
+        writes.set(index, pending)
+        void pending.finally(() => { writes.delete(index) })
+      }
+      if (failure !== undefined) {
+        await drainWrites()
+        throw failure
+      }
+      if (writes.size > 0) {
+        await Promise.race(writes.values())
+      } else if (nextWrite < totalChunks) {
+        // Nothing in flight and the next chunk has not landed: park on it
+        // (waitReady throws the shared failure, if any).
+        await waitReady(nextWrite)
+      }
     }
+    await drainWrites()
     // The loop's check runs BEFORE a chunk, so a cancel that arrives DURING the
     // last chunk would never be seen and the copy would report success. A
     // cancelled transfer must not land (the caller renames the side file into
