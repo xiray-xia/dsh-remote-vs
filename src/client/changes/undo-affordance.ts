@@ -56,6 +56,15 @@ const DEFAULT_HOVER_MS = 300
  */
 const LEAVE_GRACE_MS = 150
 
+/**
+ * 指针停在 `⋯` 上多久后自动展开菜单（毫秒）。
+ *
+ * 取 180ms：短到"移过去停一下就开"的手感成立，又不至于指针扫过按钮（顺路经过
+ * 行尾）时就误弹——误弹开的菜单靠离开宽限收起，但闪一下总是烦。点击仍然
+ * 可用（展开时点击 = 收起，与原来一致）。
+ */
+const TRIGGER_HOVER_OPEN_MS = 180
+
 /** 默认按钮文案。真实调用方（`CodeEditor`）总会传自己 i18n 的那一条。 */
 export const DEFAULT_UNDO_LABEL = '撤销这处改动'
 
@@ -213,6 +222,8 @@ class UndoAffordanceView {
    * 指针真的进了按钮/菜单就撤销这次收起。
    */
   private leaveTimer: number | undefined
+  /** 指针停在 `⋯` 上等待自动展开的意向计时（离开即作废）。 */
+  private openIntentTimer: number | undefined
   /** 指针当前停在的改动（可能还在等计时）。 */
   private hovered: Hovered | undefined
   /** 正在屏幕上显示的那一处改动。 */
@@ -354,9 +365,21 @@ class UndoAffordanceView {
     button.style.zIndex = LAYER_Z
     // 按下时不抢焦点、不打断编辑器里的选区：与旁边那个「添加到对话」按钮同一套处理。
     button.addEventListener('mousedown', (event) => { event.preventDefault() })
-    // 指针真的进了按钮：撤销上面那次"离开了"的收起。
-    button.addEventListener('mouseenter', () => { this.cancelLeave() })
-    button.addEventListener('mouseleave', () => { this.scheduleLeave() })
+    // 指针真的进了按钮：撤销上面那次"离开了"的收起，并在停留一小会儿后自动展开
+    // 菜单（悬停即展开，不必再点一次）；扫过按钮不停留则不会误弹。
+    button.addEventListener('mouseenter', () => {
+      this.cancelLeave()
+      this.armOpenIntent()
+    })
+    button.addEventListener('mouseleave', () => {
+      this.cancelOpenIntent()
+      this.scheduleLeave()
+    })
+    // 键盘路径：Tab 落到按钮上即展开（点击本身被 mousedown 的 preventDefault
+    // 挡住不会产生这次 focus，鼠标用户不受影响）。
+    button.addEventListener('focus', () => {
+      if (this.shown !== undefined && !this.menuOpen) this.openMenu()
+    })
     button.addEventListener('click', () => {
       if (this.shown === undefined) return
       if (this.menuOpen) this.closeMenu()
@@ -462,6 +485,23 @@ class UndoAffordanceView {
       if (this.menuHasFocus()) return
       this.reset()
     }, LEAVE_GRACE_MS)
+  }
+
+  /** 指针停在 `⋯` 上的自动展开计时（到点时菜单已开则不重复动作）。 */
+  private armOpenIntent(): void {
+    if (this.menuOpen || this.shown === undefined) return
+    this.cancelOpenIntent()
+    this.openIntentTimer = window.setTimeout(() => {
+      this.openIntentTimer = undefined
+      if (this.shown !== undefined && !this.menuOpen) this.openMenu()
+    }, TRIGGER_HOVER_OPEN_MS)
+  }
+
+  /** 作废自动展开的意向计时（指针离开按钮、收起浮层时）。 */
+  private cancelOpenIntent(): void {
+    if (this.openIntentTimer === undefined) return
+    window.clearTimeout(this.openIntentTimer)
+    this.openIntentTimer = undefined
   }
 
   /** 焦点是否在展开的菜单里（键盘用户正在菜单项之间移动）。 */
@@ -593,6 +633,7 @@ class UndoAffordanceView {
       this.timer = undefined
     }
     this.cancelLeave()
+    this.cancelOpenIntent()
     this.hovered = undefined
     this.shown = undefined
     this.closeMenu()
