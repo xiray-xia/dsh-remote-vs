@@ -26,6 +26,10 @@ scripts/
 docs/*
 !docs/media/
 !docs/media/**
+# Local-only agent/developer guidance (project structure + development notes
+# moved out of the README; never push — it describes the maintainer machine's
+# gates and release flow).
+AGENTS.md
 # Review reports are local artifacts: they describe defects as they were
 # BEFORE the fixes, i.e. a map of weaknesses for anyone reading a public
 # repository. Keep them on disk, never in the tree.
