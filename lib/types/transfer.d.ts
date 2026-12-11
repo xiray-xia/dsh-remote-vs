@@ -160,30 +160,21 @@ export declare class RateMeter {
     /** The current rate, from the samples inside the window. */
     rate(): number;
 }
-/**
- * Copy one remote file to another remote host.
- *
- * Both ends are read/written CHUNK-WISE over their own SFTP session: the bytes
- * never touch the Host's disk and never materialise as one whole buffer (a
- * multi-GB file would otherwise have to fit in memory before it is sent).
- *
- * Chunks are read and written in a bounded pipelined window rather than strictly
- * one-by-one: a strict read→write→read loop spends half the time waiting for the
- * far end, which on a cross-region link is most of the transfer. Both sides are
- * pipelined (writes included: each in-flight write hides one target RTT, and
- * writes carry explicit offsets so out-of-order completion is safe). The window
- * is what keeps memory bounded (16 × 256 KiB buffered = 4 MiB).
- *
- * @param source - SFTP session on the SOURCE host.
- * @param sourcePath - absolute source file.
- * @param target - SFTP session on the DESTINATION host.
- * @param targetPath - absolute destination file (parents must already exist).
- * @param size - the file's length, from the same lstat that selected it.
- * @param onBytes - byte progress.
- * @param cancelled - polled between chunks; a cancel stops the copy.
- * @throws when the target write fails (the caller reports which file).
- */
+/** Copy one whole remote file to another remote host (see `copyChunks`). */
 export declare function copyRemoteFile(source: TransferSourceSftp, sourcePath: string, target: TransferTargetSftp, targetPath: string, size: number, onBytes: (bytes: number) => void, cancelled: () => boolean): Promise<number>;
+/**
+ * Copy one RANGE `[start, start+length)` of a remote file.
+ *
+ * This is the parallel half of a big-file transfer: each range rides its own
+ * SOURCE SFTP session (one session's 2 MiB channel window caps a single
+ * stream's read rate at window/RTT, whatever the client-side concurrency —
+ * the same reason downloads spread over two channels), while both ranges
+ * write the SAME side file through the target session at explicit offsets.
+ *
+ * The caller pre-creates the side file and passes `targetOpenMode: 'r+'` for
+ * every range: no range may truncate after another has written.
+ */
+export declare function copyRemoteRange(source: TransferSourceSftp, sourcePath: string, target: TransferTargetSftp, targetPath: string, start: number, length: number, onBytes: (bytes: number) => void, cancelled: () => boolean, targetOpenMode?: string): Promise<number>;
 /** A cancel that arrived mid-copy (distinct from a real failure). */
 export declare class TransferCancelled extends Error {
     constructor();

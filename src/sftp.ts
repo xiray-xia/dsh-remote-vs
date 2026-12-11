@@ -12,6 +12,7 @@ import { DeadlineError } from './timeouts.ts'
 import {
   TransferCancelled,
   copyRemoteFile,
+  copyRemoteRange,
   orderTransferDirs,
   planTransfer,
   walkTransferEntry,
@@ -758,7 +759,7 @@ export class RemoteFiles {
     }
     if (base.targets.length === 0) return result
 
-    await this.pool.withTransferSftp(sourceAlias, async (sourceSftp) => {
+    await this.pool.withTransferSftp(sourceAlias, async (sourceSftp, addSourceChannel) => {
       await this.pool.withTransferSftp(targetAlias, async (targetSftp) => {
         // 1. Walk every selected entry into the flat work list FIRST. Doing this
         //    before any write means a selection that cannot be read is reported
@@ -838,24 +839,71 @@ export class RemoteFiles {
             const partial = partialPathOf(item.to)
             this.trackPartial(targetAlias, partial)
             try {
-              const copied = await copyRemoteFile(
-                sourceSftp as unknown as Parameters<typeof copyRemoteFile>[0],
-                item.from,
-                targetSftp as unknown as Parameters<typeof copyRemoteFile>[2],
-                partial,
-                item.size,
-                (bytes) => {
-                  opts.onProgress?.({
-                    files: result.files,
-                    filesPlanned: result.filesPlanned,
-                    dirs: result.dirs,
-                    bytes: result.bytes + bytes,
-                    bytesPlanned: result.bytesPlanned,
-                    current: item.to,
-                  })
-                },
-                cancelled,
-              )
+              const reportProgress = (bytes: number): void => {
+                opts.onProgress?.({
+                  files: result.files,
+                  filesPlanned: result.filesPlanned,
+                  dirs: result.dirs,
+                  bytes: result.bytes + bytes,
+                  bytesPlanned: result.bytesPlanned,
+                  current: item.to,
+                })
+              }
+              let copied = 0
+              // A large file rides TWO source sessions over disjoint ranges
+              // (the download path's trick): one SFTP session's channel window
+              // (2 MiB) caps a single stream's read rate at window/RTT however
+              // pipelined the writes are, so the second channel is what lifts
+              // the ceiling. Best-effort: no second channel, no parallel copy.
+              const extraSource = item.size >= MULTI_CHANNEL_MIN_BYTES
+                ? await addSourceChannel().catch(() => undefined)
+                : undefined
+              if (extraSource !== undefined) {
+                // Pre-create the side file so both ranges can open it 'r+':
+                // neither range may truncate under the other.
+                const side = await openAsync(targetSftp, partial, 'w')
+                await closeAsync(targetSftp, side)
+                const half = Math.floor(item.size / 2)
+                let firstBytes = 0
+                let secondBytes = 0
+                const settled = await Promise.allSettled([
+                  copyRemoteRange(
+                    sourceSftp as unknown as Parameters<typeof copyRemoteRange>[0],
+                    item.from,
+                    targetSftp as unknown as Parameters<typeof copyRemoteRange>[2],
+                    partial,
+                    0,
+                    half,
+                    (bytes) => { firstBytes = bytes; reportProgress(firstBytes + secondBytes) },
+                    cancelled,
+                    'r+',
+                  ),
+                  copyRemoteRange(
+                    extraSource as unknown as Parameters<typeof copyRemoteRange>[0],
+                    item.from,
+                    targetSftp as unknown as Parameters<typeof copyRemoteRange>[2],
+                    partial,
+                    half,
+                    item.size - half,
+                    (bytes) => { secondBytes = bytes; reportProgress(firstBytes + secondBytes) },
+                    cancelled,
+                    'r+',
+                  ),
+                ])
+                const failed = settled.find(settledResult => settledResult.status === 'rejected')
+                if (failed !== undefined && failed.status === 'rejected') throw failed.reason
+                copied = firstBytes + secondBytes
+              } else {
+                copied = await copyRemoteFile(
+                  sourceSftp as unknown as Parameters<typeof copyRemoteFile>[0],
+                  item.from,
+                  targetSftp as unknown as Parameters<typeof copyRemoteFile>[2],
+                  partial,
+                  item.size,
+                  reportProgress,
+                  cancelled,
+                )
+              }
               // Move into place only once the whole file arrived: a half copy
               // must never be visible at the real name.
               await replaceFile(targetSftp, partial, item.to)

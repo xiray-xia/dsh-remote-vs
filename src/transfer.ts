@@ -343,27 +343,35 @@ const TRANSFER_CHUNK_BYTES = 256 * 1024
  * @param sourcePath - absolute source file.
  * @param target - SFTP session on the DESTINATION host.
  * @param targetPath - absolute destination file (parents must already exist).
- * @param size - the file's length, from the same lstat that selected it.
- * @param onBytes - byte progress.
+ * @param base - absolute offset of this copy's first byte in BOTH files (0 for a
+ *   whole-file copy; the range start for a parallel-range copy).
+ * @param rangeLength - bytes to copy from `base` (the whole file, or one range).
+ * @param targetOpenMode - how the target side file is opened: `'w'` truncates/
+ *   creates (whole-file copy, and the coordinator's pre-create); `'r+'` must be
+ *   used when another range owns the truncation, or the side file would be
+ *   wiped under a range that already wrote part of it.
+ * @param onBytes - byte progress, cumulative within this range.
  * @param cancelled - polled between chunks; a cancel stops the copy.
  * @throws when the target write fails (the caller reports which file).
  */
-export async function copyRemoteFile(
+async function copyChunks(
   source: TransferSourceSftp,
   sourcePath: string,
   target: TransferTargetSftp,
   targetPath: string,
-  size: number,
+  base: number,
+  rangeLength: number,
+  targetOpenMode: string,
   onBytes: (bytes: number) => void,
   cancelled: () => boolean,
 ): Promise<number> {
-  if (size === 0) {
+  if (rangeLength === 0) {
     // The cancel is honoured even for an empty file: a batch cancelled before
     // this entry must not leave a zero-byte artifact on the destination.
     if (cancelled()) throw new TransferCancelled()
     // An empty file still has to exist: open+close produces it, and skipping it
     // would silently drop zero-byte files from a folder copy.
-    const handle = await callSftp<Buffer>(callback => { target.open(targetPath, 'w', callback) })
+    const handle = await callSftp<Buffer>(callback => { target.open(targetPath, targetOpenMode, callback) })
     await callSftp<void>(callback => { target.close(handle, () => callback(undefined, undefined)) })
     return 0
   }
@@ -380,7 +388,7 @@ export async function copyRemoteFile(
    */
   let targetHandle: Buffer
   try {
-    targetHandle = await callSftp<Buffer>(callback => { target.open(targetPath, 'w', callback) })
+    targetHandle = await callSftp<Buffer>(callback => { target.open(targetPath, targetOpenMode, callback) })
   } catch (error) {
     await callSftp<void>(callback => { source.close(sourceHandle, () => callback(undefined, undefined)) }).catch(() => undefined)
     throw error
@@ -394,7 +402,7 @@ export async function copyRemoteFile(
     let nextRead = 0
     let nextWrite = 0
     let failure: Error | undefined
-    const totalChunks = Math.ceil(size / TRANSFER_CHUNK_BYTES)
+    const totalChunks = Math.ceil(rangeLength / TRANSFER_CHUNK_BYTES)
     const signal = (index: number): void => {
       const wake = waiters.get(index)
       if (wake !== undefined) {
@@ -417,8 +425,8 @@ export async function copyRemoteFile(
       waiters.clear()
     }
     const readChunk = async (index: number): Promise<void> => {
-      const position = index * TRANSFER_CHUNK_BYTES
-      const length = Math.min(TRANSFER_CHUNK_BYTES, size - position)
+      const position = base + index * TRANSFER_CHUNK_BYTES
+      const length = Math.min(TRANSFER_CHUNK_BYTES, rangeLength - index * TRANSFER_CHUNK_BYTES)
       const buffer = Buffer.alloc(length)
       let filled = 0
       while (filled < length) {
@@ -456,7 +464,7 @@ export async function copyRemoteFile(
       const buffer = await waitReady(index)
       ready.delete(index)
       await callSftp<void>(callback => {
-        target.write(targetHandle, buffer, 0, buffer.length, index * TRANSFER_CHUNK_BYTES, callback)
+        target.write(targetHandle, buffer, 0, buffer.length, base + index * TRANSFER_CHUNK_BYTES, callback)
       })
       copied += buffer.length
       onBytes(copied)
@@ -512,6 +520,45 @@ export async function copyRemoteFile(
     await callSftp<void>(callback => { source.close(sourceHandle, () => callback(undefined, undefined)) }).catch(() => undefined)
     await callSftp<void>(callback => { target.close(targetHandle, () => callback(undefined, undefined)) }).catch(() => undefined)
   }
+}
+
+/** Copy one whole remote file to another remote host (see `copyChunks`). */
+export async function copyRemoteFile(
+  source: TransferSourceSftp,
+  sourcePath: string,
+  target: TransferTargetSftp,
+  targetPath: string,
+  size: number,
+  onBytes: (bytes: number) => void,
+  cancelled: () => boolean,
+): Promise<number> {
+  return copyChunks(source, sourcePath, target, targetPath, 0, size, 'w', onBytes, cancelled)
+}
+
+/**
+ * Copy one RANGE `[start, start+length)` of a remote file.
+ *
+ * This is the parallel half of a big-file transfer: each range rides its own
+ * SOURCE SFTP session (one session's 2 MiB channel window caps a single
+ * stream's read rate at window/RTT, whatever the client-side concurrency —
+ * the same reason downloads spread over two channels), while both ranges
+ * write the SAME side file through the target session at explicit offsets.
+ *
+ * The caller pre-creates the side file and passes `targetOpenMode: 'r+'` for
+ * every range: no range may truncate after another has written.
+ */
+export async function copyRemoteRange(
+  source: TransferSourceSftp,
+  sourcePath: string,
+  target: TransferTargetSftp,
+  targetPath: string,
+  start: number,
+  length: number,
+  onBytes: (bytes: number) => void,
+  cancelled: () => boolean,
+  targetOpenMode: string = 'r+',
+): Promise<number> {
+  return copyChunks(source, sourcePath, target, targetPath, start, length, targetOpenMode, onBytes, cancelled)
 }
 
 /** A cancel that arrived mid-copy (distinct from a real failure). */
