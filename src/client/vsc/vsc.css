@@ -1887,7 +1887,7 @@ body[data-ds-dark-theme] .rvs-select {
 .rvs-markdown a { color: var(--dsw-alias-link, #58a6ff); text-decoration: none; }
 .rvs-markdown a:hover { text-decoration: underline; }
 .rvs-markdown table { border-collapse: collapse; margin: 8px 0; font-size: 12px; }
-.rvs-markdown th, .rvs-markdown td { border: 1px solid var(--rvs-border2); padding: 4px 8px; }
+.rvs-markdown th, .rvs-markdown td { border: 1px solid var(--rvs-border2); padding: 4px 8px; vertical-align: top; }
 .rvs-markdown hr { border: none; border-top: 1px solid var(--rvs-border); margin: 12px 0; }
 
 .rvs-html-frame {
