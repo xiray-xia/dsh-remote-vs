@@ -1,6 +1,14 @@
-# dsh-remote-vs · VSCode-style remote development for DSH
-
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
+<div align="center">
+  <img src="./icon.svg" width="88" alt="dsh-remote-vs icon">
+  <h1>dsh-remote-vs</h1>
+  <p><strong>One DSH, every dev box within reach: files, terminals, Git, session-change review and cross-host transfers in a single VS Code-style workbench</strong></p>
+  <p>
+    <a href="https://www.npmjs.com/package/dsh-remote-vs"><img src="https://img.shields.io/npm/v/dsh-remote-vs" alt="npm version"></a>
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
+    <img src="https://img.shields.io/badge/DSH-%3E%3D0.2.3--alpha.4%20%3C0.3.0-informational" alt="Requires DSH >=0.2.3-alpha.4 <0.3.0">
+  </p>
+  <p>Multi-tab editor · Floating window · Session-change review · Side-by-side diff · Multiple terminals · Port forwarding · Cross-host send · Transparent remote execution (P2)</p>
+</div>
 
 [中文](./README.md) | English
 

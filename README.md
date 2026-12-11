@@ -1,6 +1,14 @@
-# dsh-remote-vs · DSH 远程开发（VSCode 式）
-
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
+<div align="center">
+  <img src="./icon.svg" width="88" alt="dsh-remote-vs 图标">
+  <h1>dsh-remote-vs</h1>
+  <p><strong>一台 DSH，远程所有开发机：文件、终端、Git、会话改动审阅与跨主机传输，都在一个 VS Code 式工作台里</strong></p>
+  <p>
+    <a href="https://www.npmjs.com/package/dsh-remote-vs"><img src="https://img.shields.io/npm/v/dsh-remote-vs" alt="npm 版本"></a>
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
+    <img src="https://img.shields.io/badge/DSH-%3E%3D0.2.3--alpha.4%20%3C0.3.0-informational" alt="需要 DSH >=0.2.3-alpha.4 <0.3.0">
+  </p>
+  <p>多标签编辑器 · 悬浮窗 · 会话改动审阅 · 并排 Diff · 多终端 · 端口转发 · 跨主机发送 · 透明远端执行（P2）</p>
+</div>
 
 中文 | [English](./README.en.md)
 
