@@ -28,6 +28,8 @@ tools inside remote workspaces transparently run remotely (see below).
 └────────────────────────────────────────────┘
 ```
 
+![Tour of the remote workbench: file tree and context menu, editor preview, source control and history, session-change marks, terminal, port forwarding and monitoring](docs/media/tour.gif)
+
 ## Install
 
 ```sh
@@ -206,8 +208,6 @@ it (see above). For an independent check, look at three machines:
 
 ## Remote workbench (VS Code style)
 
-![The sidebar's four views: files, search, source control, history](docs/media/sidebar-views.gif)
-
 Both surfaces share one state module (`store.tsx`): **the sidebar "Remote Workspace" editor page** (the default
 seat — a standalone tab when `dsh-better-sidebar` is installed, otherwise the native right-Sidebar page; it owns
 the whole column) and **the conversation-view "remote editor" tab** (the optional full-width seat next to
@@ -304,8 +304,6 @@ when the seat changes.
       (404) leaves the header plus one muted line and is not asked again.
 
 ## Session change review (Cursor style)
-
-![Session change review: the panel lists the files this session changed, opening one paints whole-line and intra-line differences, the top-right control steps through the changes, and hovering reverts a single change](docs/media/session-change-review.gif)
 
 The **collapsible** panel above the composer (titled "本次改动") answers, per **session**, "what did this turn
 change?". Its data comes from the plugin's own change ledger (`/api/dsh-remote/changes`), not from DSH's
