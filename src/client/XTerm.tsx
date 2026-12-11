@@ -207,10 +207,29 @@ export function XTerm(props: {
     }
   }
 
+  /**
+   * Run one addon search without ever letting it throw into the caller.
+   *
+   * A decorated findNext used to throw on every call (proposed API disabled),
+   * and because the throw sat BEFORE `setFindOpen(true)` in the Ctrl+F handler,
+   * the bar could never open again once a query existed. The flag is fixed at
+   * construction now; this guard is the belt to that suspenders — a search
+   * failure degrades to "no results", never to a dead bar or a crashed handler.
+   */
+  const runFind = (run: () => void): void => {
+    try {
+      run()
+    } catch {
+      // Addon unavailable/degraded: the bar stays usable, counts read as none.
+    }
+  }
+
   const seekFind = (next: boolean): void => {
     if (findQuery === '') return
-    if (next) searchRef.current?.findNext(findQuery, TERM_SEARCH_OPTIONS)
-    else searchRef.current?.findPrevious(findQuery, TERM_SEARCH_OPTIONS)
+    runFind(() => {
+      if (next) searchRef.current?.findNext(findQuery, TERM_SEARCH_OPTIONS)
+      else searchRef.current?.findPrevious(findQuery, TERM_SEARCH_OPTIONS)
+    })
   }
 
   // Shown again after being hidden: refit and push the size.
@@ -224,6 +243,10 @@ export function XTerm(props: {
     if (host === null) return
     const term = new Terminal({
       cursorBlink: true,
+      // SearchAddon decorations call `registerDecoration`, a proposed API:
+      // without this flag every decorated findNext THREW (and, sitting before
+      // setFindOpen in the Ctrl+F handler, wedged the find bar shut forever).
+      allowProposedApi: true,
       // Read once at mount: later changes arrive through the store subscription
       // below (this effect is mount-once, a re-mount would reconnect the PTY).
       fontSize: terminalSettingsSnapshot().fontSize,
@@ -670,14 +693,16 @@ export function XTerm(props: {
           && (e.key === 'f' || e.key === 'F')
         ) {
           e.preventDefault()
+          // Open FIRST, search second: a throwing findNext must never be able
+          // to wedge the bar shut (it did exactly that before runFind existed).
+          setFindOpen(true)
           const picked = term.getSelection().split('\n')[0]?.trim() ?? ''
           const initial = picked !== '' ? picked : findQueryRef.current
           if (initial !== '') {
             findQueryRef.current = initial
             setFindQuery(initial)
-            search?.findNext(initial, TERM_SEARCH_OPTIONS)
+            runFind(() => { search?.findNext(initial, TERM_SEARCH_OPTIONS) })
           }
-          setFindOpen(true)
           return false
         }
         return true
@@ -778,7 +803,7 @@ export function XTerm(props: {
                 }
                 return
               }
-              searchRef.current?.findNext(query, TERM_SEARCH_OPTIONS)
+              runFind(() => { searchRef.current?.findNext(query, TERM_SEARCH_OPTIONS) })
             }}
             onKeyDown={(event) => {
               // Same IME guard as the editor's FindWidget: an IME candidate
