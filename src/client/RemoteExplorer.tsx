@@ -1055,7 +1055,6 @@ interface ExplorerRowProps {
  */
 export const ExplorerRowView = memo(function ExplorerRowView(props: ExplorerRowProps): ReactNode {
   const { entry, depth, posinset, setsize, status, ignored, isSelected, isOpen, isCut, isDropTarget, isRenaming, isFocused, chatEnabled, actions } = props
-  const { openMenu } = actions.current
   return (
     <div
       role="treeitem"
@@ -1094,8 +1093,11 @@ export const ExplorerRowView = memo(function ExplorerRowView(props: ExplorerRowP
       // event of the same click (a platform may replay mousedown, and
       // a background git refresh may scroll) can close it. The
       // contextmenu fallback covers surfaces that only send that
-      // (touch long-press).
-      onPointerDown={(e) => { if (e.button === 2) openMenu(e, entry) }}
+      // (touch long-press). Read via actions.current AT EVENT TIME like
+      // every sibling handler: rows are memoed, so an openMenu destructured
+      // at render time keeps serving the selection it was rendered with
+      // (the multi-select Delete count once froze at an older selection).
+      onPointerDown={(e) => { if (e.button === 2) actions.current.openMenu(e, entry) }}
       onContextMenu={(e) => { actions.current.contextMenu(e, entry) }}
       onDragStart={(e) => {
         actions.current.startDrag(entry)
