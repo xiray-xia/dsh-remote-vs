@@ -5,7 +5,7 @@
   <p>
     <a href="https://www.npmjs.com/package/dsh-remote-vs"><img src="https://img.shields.io/npm/v/dsh-remote-vs" alt="npm 版本"></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
-    <img src="https://img.shields.io/badge/DSH-%3E%3D0.2.3--alpha.4%20%3C0.3.0-informational" alt="需要 DSH >=0.2.3-alpha.4 <0.3.0">
+    <img src="https://img.shields.io/badge/DSH-%3E%3D0.3.0--alpha.1%20%3C0.4.0-informational" alt="需要 DSH >=0.3.0-alpha.1 <0.4.0">
   </p>
   <p>多标签编辑器 · 悬浮窗 · 会话改动审阅 · 并排 Diff · 多终端 · 端口转发 · 跨主机发送 · 透明远端执行（P2）</p>
 </div>
@@ -44,19 +44,19 @@ dsh plugin --profile web add dsh-remote-vs
 
 （从 npm 装，推荐；也可以直接跟仓库装：`dsh plugin --profile web add github:xiray-xia/dsh-remote-vs`。）
 
-**需要 DSH `0.2.3-alpha.4` 及以上、`0.3.0` 以下**（`engines.dsh` 门到底；已按 alpha.4 适配并通过类型检查与本地全量门禁）。
-注意 alpha.4 宿主自身要求 **Node `^24.22.3 || >=26.13.1`**，Node 更旧时先升级 Node 再升 DSH。
-Host 仍是 `0.2.3-alpha.3` 的请用插件 `0.33.0`；`0.2.2-rc.5` 的请用插件 `0.30.0`；`0.2.2-rc.4` 的请用插件 `0.23.0`；`0.2.2-rc.2` / `0.2.2-rc.3` 的请用插件 `0.22.0`；`0.2.2-alpha.3` / `0.2.2-rc.1` 的请用 `0.20.1`；`0.2.2-alpha.2` 一代请用 `0.17.0`。
+**需要 DSH `0.3.0-alpha.1` 及以上、`0.4.0` 以下**（`engines.dsh` 门到底；已按 0.3.0-alpha.1 适配并通过类型检查与本地全量门禁）。
+注意新宿主自身要求 **Node `^24.22.3 || >=26.13.1`**，Node 更旧时先升级 Node 再升 DSH。
+Host 仍是 `0.2.3-alpha.4` 的请用插件 `0.39.0`；`0.2.3-alpha.3` 的请用插件 `0.33.0`；`0.2.2-rc.5` 的请用插件 `0.30.0`；`0.2.2-rc.4` 的请用插件 `0.23.0`；`0.2.2-rc.2` / `0.2.2-rc.3` 的请用插件 `0.22.0`；`0.2.2-alpha.3` / `0.2.2-rc.1` 的请用 `0.20.1`；`0.2.2-alpha.2` 一代请用 `0.17.0`。
 `--profile web` 指明装进哪个 profile，
 要装进 Web GUI 所用的那个（`web` 是常见命名，以你自己的 profile 名为准）；
 桌面端用的是保留 profile `desktop`，见下面「桌面端」。
 
-> **从 `0.33.0`（DSH `0.2.3-alpha.3`）升到本版要注意**：本版要求宿主升到 **`0.2.3-alpha.4`**——请先用
-> `npm i -g @deepseek-ai/dsh@0.2.3-alpha.4` 升级宿主并**重启 `dsh web`**；宿主仍是 alpha.3 时本插件会被
-> `engines.dsh` 判为不兼容而禁用。**helper 不用重推**（alpha.4 的 `dsh-ssh` / `dsh-fs-ssh` 与 alpha.3
-> 逐字节相同，wire 协议仍是 3）。另外本版起，远端与本地工作区里的 `bash` 在「工作区内修改 / 仅可查看」
-> 模式下会被沙箱约束：目标机缺少可用沙箱运行器（Linux 上是 bubblewrap 或内核 Landlock）时命令会被
-> **拒绝执行**而不是无约束执行；「完全权限」模式下行为与以前一致。
+> **从 `0.39.0`（DSH `0.2.3-alpha.4`）升到本版要注意**：本版要求宿主升到 **`0.3.0-alpha.1`**——请先用
+> `npm i -g @deepseek-ai/dsh@0.3.0-alpha.1` 升级宿主并**重启 `dsh web`**；宿主仍是 alpha.4 时本插件会被
+> `engines.dsh` 判为不兼容而禁用。**helper 不用重推**（wire 协议仍是 3，本版的 `dsh-fs-ssh` 与 alpha.4
+> 逐字节相同，`dsh-ssh` 仅服务端变化）。bash 沙箱行为与 `0.39.0` 一致：「工作区内修改 / 仅可查看」
+> 模式下受沙箱约束，目标机缺少可用沙箱运行器（Linux 上是 bubblewrap 或内核 Landlock）时命令会被
+> **拒绝执行**而不是无约束执行；「完全权限」模式下行为不变。
 >
 > **从 `0.30.0`（DSH `0.2.2-rc.5`）升到本版要注意**：alpha.3 的 helper 能力代从 **G2 升到 G3**
 > （新增 `fs.writeBytes`，单次 ≤8 MiB），但 **wire 协议号仍是 3**。所以：
@@ -87,7 +87,7 @@ Host 仍是 `0.2.3-alpha.3` 的请用插件 `0.33.0`；`0.2.2-rc.5` 的请用插
 注意：`desktop` 是桌面端独占的保留 profile，**npm 全局安装的 `dsh` 不能管理它**
 （会报 `profile "desktop" is managed exclusively by the Electron application`），
 只能走上面两条路径。桌面端的版本号等于它捆绑的 DSH 运行时版本，同样要满足
-`engines.dsh` 要求（`>=0.2.3-alpha.4`，关于面板可看）；低于该版本时插件页会直接拒绝
+`engines.dsh` 要求（`>=0.3.0-alpha.1`，关于面板可看）；低于该版本时插件页会直接拒绝
 安装。桌面端没有可见的 Web 端口，但本插件的 HTTP 路由与终端 socket 都经桌面端的
 Host 转发（终端按 `__DSH_TRANSPORT__.streamBaseUrl` 解析地址），无需额外设置。
 

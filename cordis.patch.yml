@@ -78,6 +78,11 @@
     # blocks with it.
     # alpha.4 note: stock added `tool-plugin-market` (disabled: true in every
     # preset) right after `tool-plugin-manager`.
+    # 0.3.0-alpha.1 note: stock standard.patch.yml is byte-identical to
+    # alpha.4 (sha256 verified), so this mirror is unchanged. The base bundle
+    # absorbed the agent-loop declarative-agents removal and the new
+    # working-directory-context row itself; no stock row this patch replaces
+    # (subprocess/fs-sandbox/spill-local/file-reference-local) moved.
     # 0.2.2-alpha.2 note: stock dropped `tool-subagent-list-agents` (the
     # `dsh-tool-subagent-control/list-agents` subpath is gone from the package),
     # renamed `modelSelectionSettings` to `modelSelection` + `modelDiscovery`,

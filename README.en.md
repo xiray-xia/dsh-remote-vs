@@ -5,7 +5,7 @@
   <p>
     <a href="https://www.npmjs.com/package/dsh-remote-vs"><img src="https://img.shields.io/npm/v/dsh-remote-vs" alt="npm version"></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
-    <img src="https://img.shields.io/badge/DSH-%3E%3D0.2.3--alpha.4%20%3C0.3.0-informational" alt="Requires DSH >=0.2.3-alpha.4 <0.3.0">
+    <img src="https://img.shields.io/badge/DSH-%3E%3D0.3.0--alpha.1%20%3C0.4.0-informational" alt="Requires DSH >=0.3.0-alpha.1 <0.4.0">
   </p>
   <p>Multi-tab editor · Floating window · Session-change review · Side-by-side diff · Multiple terminals · Port forwarding · Cross-host send · Transparent remote execution (P2)</p>
 </div>
@@ -47,21 +47,22 @@ dsh plugin --profile web add dsh-remote-vs
 (From npm, recommended; installing straight from the repository also works:
 `dsh plugin --profile web add github:xiray-xia/dsh-remote-vs`.)
 
-**Requires DSH `0.2.3-alpha.4` or newer and below `0.3.0`** (`engines.dsh` enforces the range;
-**adapted to and typechecked against `0.2.3-alpha.4`**). Note that the alpha.4 Host itself requires
-**Node `^24.22.3 || >=26.13.1`** — upgrade Node before DSH when Node is older. On Host `0.2.3-alpha.3` use plugin `0.33.0`; on `0.2.2-rc.5`
+**Requires DSH `0.3.0-alpha.1` or newer and below `0.4.0`** (`engines.dsh` enforces the range;
+**adapted to and typechecked against `0.3.0-alpha.1`**). Note that the new Host itself requires
+**Node `^24.22.3 || >=26.13.1`** — upgrade Node before DSH when Node is older. On Host `0.2.3-alpha.4` use plugin `0.39.0`; on `0.2.3-alpha.3` use plugin `0.33.0`; on `0.2.2-rc.5`
 use plugin `0.30.0`; on `0.2.2-rc.4` use plugin `0.23.0`; `0.2.2-rc.2` / `0.2.2-rc.3` use plugin `0.22.0`; on `0.2.2-alpha.3` / `0.2.2-rc.1` use `0.20.1`; the
 `0.2.2-alpha.2` generation needs `0.17.0`. `--profile web` selects which profile to install, so it has to go into the profile your Web GUI runs from (`web` is
 the common name; use your own profile's name). Desktop uses the reserved `desktop`
 profile instead — see [Desktop](#desktop-dsh-desktop) below.
 
-> **Upgrading from `0.33.0` (DSH `0.2.3-alpha.3`) to this release**: this version requires Host
-> **`0.2.3-alpha.4`** — run `npm i -g @deepseek-ai/dsh@0.2.3-alpha.4` first and **restart `dsh web`**;
-> on an alpha.3 Host `engines.dsh` disables this plugin. **No helper re-push needed** (alpha.4's
-> `dsh-ssh` / `dsh-fs-ssh` are byte-identical to alpha.3 and the wire protocol is still 3). Also, from
-> this release on, `bash` in local and remote workspaces is sandboxed under workspace-write/read-only:
-> a host without an available sandbox runner (bubblewrap or kernel Landlock on Linux) **refuses the
-> command** instead of running it unconstrained. Danger-full-access behaves as before.
+> **Upgrading from `0.39.0` (DSH `0.2.3-alpha.4`) to this release**: this version requires Host
+> **`0.3.0-alpha.1`** — run `npm i -g @deepseek-ai/dsh@0.3.0-alpha.1` first and **restart `dsh web`**;
+> on an alpha.4 Host `engines.dsh` disables this plugin. **No helper re-push needed** (the wire
+> protocol is still 3; this release's `dsh-fs-ssh` is byte-identical to alpha.4 and `dsh-ssh`
+> changed only on the server side). The `bash` sandbox behaviour is unchanged from `0.39.0`:
+> sandboxed under workspace-write/read-only, and a host without an available sandbox runner
+> (bubblewrap or kernel Landlock on Linux) **refuses the command** instead of running it
+> unconstrained. Danger-full-access behaves as before.
 >
 > **Upgrading from `0.30.0` (DSH `0.2.2-rc.5`) to this release**: the alpha.3 helper moves from
 > **G2 to G3** (adds `fs.writeBytes`, up to 8 MiB per call) while the **wire protocol stays 3**.
@@ -104,7 +105,7 @@ Install either way:
 `desktop` is reserved for the Electron application: an **npm-installed `dsh` cannot manage
 it** (it answers `profile "desktop" is managed exclusively by the Electron application`),
 so one of the two routes above is required. The Desktop release version equals the DSH
-runtime it bundles, and it must satisfy `engines.dsh` (`>=0.2.3-alpha.4`; check About);
+runtime it bundles, and it must satisfy `engines.dsh` (`>=0.3.0-alpha.1`; check About);
 older releases make the Plugins page refuse the install. Desktop opens no visible Web
 port, but the plugin's HTTP routes and terminal socket are forwarded through Desktop's
 Host (the terminal resolves its address from `__DSH_TRANSPORT__.streamBaseUrl`), so no

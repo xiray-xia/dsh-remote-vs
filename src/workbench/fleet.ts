@@ -9,14 +9,14 @@
  * solved with a models.dev catalogue is deliberately out of scope here),
  * so `cost`/`currency` stay unset on every row and the panels render no figure.
  *
- * DATA SOURCES (dsh 0.2.3-alpha.3, verified against the shipped sources):
+ * DATA SOURCES (dsh 0.3.0-alpha.1, verified against the shipped sources):
  *
  * - `ctx.sessions.get(id)` (`SessionStore`): the live `Session` object, or
  *   `undefined` for a session that is no longer attached. `snapshot()` and
  *   `measure()` both need that object, so a cold family member is read through
  *   `ctx.sessionQuery.observeSession(id, {projectionMode:'all'})` exactly once.
  *
- * - `ctx.sessionProjections.snapshot(session, keys)` — synchronous, incremental
+ * - `ctx.sessionProjections.getProjections(session, keys)` — synchronous, incremental
  *   per-session folds: `tokenUsage` (four disjoint buckets), `contextPressure`
  *   (`pressureTokens`/`projectedTokens`/`contextWindow`), `contextBreakdown`
  *   (system/tools/message tokens), `sessionStats` (turns, steps, llmMs, toolMs),
@@ -153,8 +153,14 @@ interface SubagentsServiceLike {
   listDescendants?: (rootSessionId: string, signal?: AbortSignal) => Promise<unknown>
 }
 
-/** `ctx.sessionProjections` face. */
+/**
+ * `ctx.sessionProjections` face. `getProjections` is the 0.3.0 read face;
+ * `snapshot` is its deprecated predecessor, kept as a fallback. A stopped
+ * unit reports through the snapshot's `meta`/`error` instead of throwing
+ * (0.3.0), so the prefix values here simply degrade like an absent key.
+ */
 interface ProjectionsServiceLike {
+  getProjections?: (session: unknown, keys?: readonly string[]) => unknown
   snapshot?: (session: unknown, keys?: readonly string[]) => unknown
 }
 
@@ -1175,7 +1181,8 @@ export class FleetService {
     session: LiveSessionLike,
   ): MemberRead & { teamEnabled: boolean; tasks: FleetTaskInfo[]; teamFailure?: string } {
     const projections = readService<ProjectionsServiceLike>(this.ctx, 'sessionProjections')
-    const snapshot = projections?.snapshot?.(session, PROJECTION_KEYS)
+    const snapshot = projections?.getProjections?.(session, PROJECTION_KEYS)
+      ?? projections?.snapshot?.(session, PROJECTION_KEYS)
     const usage = usageOf(projectionValue(snapshot, 'tokenUsage'))
     const stats = statsOf(projectionValue(snapshot, 'sessionStats'))
     const selection = selectionOf(projectionValue(snapshot, 'modelSelection'))
