@@ -2897,7 +2897,10 @@ body:not([data-ds-dark-theme]) .rvs-change-actions-menu .rvs-change-actions-conf
   position: absolute;
   top: 6px;
   right: 18px;
-  z-index: 30;
+  /* 与其它 body portal 同层（2100）：本元素在根 stacking context 里和宿主侧栏
+     pane 竞争，而 pane 全屏展开时 z-index 升到 40——30 会被压在 pane 下面
+     （DOM 与处理器都正常，只是看不见、点不到，2026-12-14 实测）。 */
+  z-index: 2100;
   display: flex;
   align-items: center;
   gap: 3px;
