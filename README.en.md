@@ -48,7 +48,7 @@ dsh plugin --profile web add dsh-remote-vs
 `dsh plugin --profile web add github:xiray-xia/dsh-remote-vs`.)
 
 **Requires DSH `0.3.0-alpha.1` or newer and below `0.4.0`** (`engines.dsh` enforces the range;
-**adapted to and typechecked against `0.3.0-alpha.1`**). Note that the new Host itself requires
+**adapted to `0.3.0-alpha.1` and compatibility-checked, typechecked and gate-tested against `0.3.0-rc.1`**). Note that the Host itself requires
 **Node `^24.22.3 || >=26.13.1`** — upgrade Node before DSH when Node is older. On Host `0.2.3-alpha.4` use plugin `0.39.0`; on `0.2.3-alpha.3` use plugin `0.33.0`; on `0.2.2-rc.5`
 use plugin `0.30.0`; on `0.2.2-rc.4` use plugin `0.23.0`; `0.2.2-rc.2` / `0.2.2-rc.3` use plugin `0.22.0`; on `0.2.2-alpha.3` / `0.2.2-rc.1` use `0.20.1`; the
 `0.2.2-alpha.2` generation needs `0.17.0`. `--profile web` selects which profile to install, so it has to go into the profile your Web GUI runs from (`web` is

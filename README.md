@@ -44,8 +44,8 @@ dsh plugin --profile web add dsh-remote-vs
 
 （从 npm 装，推荐；也可以直接跟仓库装：`dsh plugin --profile web add github:xiray-xia/dsh-remote-vs`。）
 
-**需要 DSH `0.3.0-alpha.1` 及以上、`0.4.0` 以下**（`engines.dsh` 门到底；已按 0.3.0-alpha.1 适配并通过类型检查与本地全量门禁）。
-注意新宿主自身要求 **Node `^24.22.3 || >=26.13.1`**，Node 更旧时先升级 Node 再升 DSH。
+**需要 DSH `0.3.0-alpha.1` 及以上、`0.4.0` 以下**（`engines.dsh` 门到底；已按 0.3.0-alpha.1 适配，并在 `0.3.0-rc.1` 上通过兼容性核对、类型检查与本地全量门禁）。
+注意宿主自身要求 **Node `^24.22.3 || >=26.13.1`**，Node 更旧时先升级 Node 再升 DSH。
 Host 仍是 `0.2.3-alpha.4` 的请用插件 `0.39.0`；`0.2.3-alpha.3` 的请用插件 `0.33.0`；`0.2.2-rc.5` 的请用插件 `0.30.0`；`0.2.2-rc.4` 的请用插件 `0.23.0`；`0.2.2-rc.2` / `0.2.2-rc.3` 的请用插件 `0.22.0`；`0.2.2-alpha.3` / `0.2.2-rc.1` 的请用 `0.20.1`；`0.2.2-alpha.2` 一代请用 `0.17.0`。
 `--profile web` 指明装进哪个 profile，
 要装进 Web GUI 所用的那个（`web` 是常见命名，以你自己的 profile 名为准）；
