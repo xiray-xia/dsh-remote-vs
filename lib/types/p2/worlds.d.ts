@@ -280,7 +280,43 @@ export declare class RemoteWorlds {
     private createFsView;
     /** Shared helper RPC connection for one host alias (auto-deploys). */
     rpcFor(alias: string): Promise<RpcConnection>;
+    /**
+     * Resolve the cached connection for one alias, or join its single-flight dial.
+     *
+     * Exactly one caller owns the cached entry: it starts the dial and, if the
+     * cached connection has since died (helper invalidate, idle lease, a failed
+     * heartbeat), it is the ONLY one that tears that connection down and replaces
+     * the entry. Everyone else concurrently awaiting the same entry loops and
+     * joins the replacement. The pre-fix branch deleted `rpcs[alias]` without
+     * checking it still held its own Promise, so each late waiter removed the
+     * replacement the previous caller had just installed and dialed again:
+     * N concurrent callers could produce N SSH connections, all but one of them
+     * orphaned and alive, and a new fs view per attempt.
+     */
     private dial;
+    /**
+     * One dial chain: dial, and when the helper connection is closed right after
+     * hello retry a bounded number of times before recording the failure.
+     *
+     * The retries live inside this single promise on purpose: every caller that
+     * awaits the chain sees the same outcome, and once the budget is spent the
+     * whole chain rejects, so no waiter can start an extra dial cycle (which the
+     * old recursive `dial()` let each concurrent caller do).
+     *
+     * Retry BEFORE recording a failure. Recording one here sets a cooldown that
+     * the very next line then trips, so this branch could never actually retry:
+     * a blip that used to heal itself (v0.4.0 redialed with no delay until it
+     * either worked or spun) became a guaranteed failed turn. Only when the
+     * attempts are spent does the cooldown engage, which is what keeps a
+     * PERMANENT condition from storming — the guard belongs on the persistent
+     * case, not the first hiccup.
+     *
+     * `diagnostics` is read first because teardown clears `stderrTail`, and the
+     * failure message must keep the helper's own words. The dispose is not
+     * awaited — it completes synchronously (no transport I/O) and retry pacing
+     * must not change.
+     */
+    private openRpc;
     /** Fail fast while an alias is inside its cooldown; the cooldown never dials. */
     private assertDialAllowed;
     private noteDialFailure;

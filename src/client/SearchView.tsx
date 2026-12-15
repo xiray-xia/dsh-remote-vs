@@ -165,6 +165,31 @@ export function stderrWarning(stderr: string, maxChars = 200): string | undefine
 }
 
 /**
+ * The error text of a failed CONTENT search answer, or `undefined` when the
+ * answer is a result (hits, or simply no matches).
+ *
+ * The command wrapper now exits with the search tool's OWN status and forwards
+ * its stderr, so this is what keeps the two non-zero exits apart: `grep`/`rg`
+ * exit 1 for "no match" with an empty stderr (a result), while an invalid regex
+ * or a missing scope exits 2 with a diagnosis. Partial hits alongside a warning
+ * stay results (`stderrWarning` renders the warning above them).
+ */
+export function contentSearchError(
+  result: Pick<RemoteExecResult, 'success' | 'stdout' | 'stderr'> & { timedOut?: boolean; error?: string },
+): string | undefined {
+  if (result.success) return undefined
+  if (result.stdout.trim() !== '') return undefined
+  const clean = stripSearchToolMarker(result.stderr).trim()
+  if (clean !== '') return clean
+  // No tool diagnosis but the round trip itself failed (timeout / channel):
+  // previously that fell through to "no results" just like the swallowed exit
+  // status did. Surface it when the exec result carries the reason.
+  const transport = result.error?.trim() ?? ''
+  if (transport !== '') return transport
+  return result.timedOut === true ? 'search timed out' : undefined
+}
+
+/**
  * What clicking one NAME result should do.
  *
  * `find` can report a DIRECTORY, and `store.openFile()` has no type guard: a
@@ -416,13 +441,15 @@ export function SearchView(): ReactNode {
         // all, so record it (and keep the marker out of the prose below).
         setSearchTool(searchToolFromStderr(result.stderr))
         const cleanStderr = stripSearchToolMarker(result.stderr)
-        if (!result.success && result.stdout.trim() === '' && cleanStderr.trim() !== '') {
-          // grep exits 1 when nothing matched — that is a result, not a failure,
-          // so only a non-empty stderr with no output counts as an error.
+        const failure = contentSearchError(result)
+        if (failure !== undefined) {
+          // grep/rg exit 1 when nothing matched — that is a result, not a
+          // failure, so only a non-empty stderr with no output counts as an
+          // error. The command wrapper exits with the tool's real status.
           setContentHits([])
           setContentTruncated(false)
           setLinesClipped(false)
-          setError(cleanStderr.trim())
+          setError(failure)
         } else {
           // Pass the same caps the command above was built with, so the
           // "line clipped" flag reflects the real `cut` width.

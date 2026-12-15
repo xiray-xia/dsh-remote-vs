@@ -300,7 +300,7 @@ export function pulseEventGroupOf(item: PulseTimelineItem): Exclude<CommsKindFil
 /** Searchable texts of one event (its labels, not the resolved agent names). */
 export function pulseEventMatchesOf(item: PulseTimelineItem): readonly (string | undefined)[] {
   if (item.kind === 'delegation') return [item.delegation?.label]
-  return [item.row?.text, item.row?.summary, item.row?.report]
+  return [item.row?.text, item.row?.summary, item.row?.report, item.row?.structured, item.row?.diagnostic]
 }
 
 function pulseEventRowsOf(items: readonly PulseTimelineItem[]): CommsRow[] {
@@ -335,6 +335,25 @@ function detailIdOf(key: string): string {
 /** Row summary of a settled report (`summary`, then its text). */
 function settledSummaryOf(row: CommsRow): string | undefined {
   return row.kind === 'settled' ? row.summary ?? row.text : undefined
+}
+
+/**
+ * Body text of one settled notice.
+ *
+ * A current host splits the runtime notice into `report` (the closing message,
+ * or the "no closing message"/"omitted" sentence), `structured` and `diagnostic`.
+ * An older host only ships the whole `text`; fall back to that text with the
+ * already-displayed summary line removed. A short notice used to get an EMPTY
+ * body because the mere presence of `summary` blanked it — only clipped
+ * (`text > 800`) notices got their full text back through the reader.
+ */
+export function settledBodyOf(row: CommsRow, summary: string | undefined): string {
+  if (row.kind !== 'settled') return row.text
+  if (row.report !== undefined && row.report !== '') return row.report
+  const text = row.text
+  if (summary === undefined || summary === '' || !text.startsWith(summary)) return text
+  const rest = text.slice(summary.length).trim()
+  return rest !== '' ? rest : text
 }
 
 // -------------------------------------------------------------------- the row
@@ -514,10 +533,7 @@ export function CommsEventDetail(props: CommsEventDetailProps): ReactElement {
   const resolvedSummary = row.summary
   const resolvedVariant = resolvedSummary !== undefined ? settledVariantOf(resolvedSummary) : null
   const resolvedTone = settledToneOf(resolvedVariant)
-  const settledBody = row.report ?? ''
-  const body = row.kind === 'settled'
-    ? settledBody !== '' ? settledBody : resolvedSummary === undefined ? row.text : ''
-    : row.text
+  const body = settledBodyOf(row, resolvedSummary)
   const structured = row.structured
   const diagnostic = row.diagnostic
   const excerptOnly = row.clipped === true
@@ -944,12 +960,10 @@ export function FleetEvents(props: FleetEventsProps): ReactElement {
 
   const scopedMessages = pulseEventRowsOf(scopedEvents)
   const clipped = scopedMessages.filter(row => row.clipped === true).length
-  // The reference summed `messagesTotal - messages.length` per session; the host
-  // exposes the family total next to the loaded rows, so the same difference is
-  // the ported signal. Zero whenever nothing was left out of the snapshot.
-  const hidden = props.selectedAgentId === null
-    ? Math.max(0, props.model.totals.messages - props.model.messages.length)
-    : 0
+  // The host reports the family total next to the loaded rows (see
+  // `FleetModel.totals`), so the model owns the difference; the agent filter
+  // scopes the list, so a filtered view does not claim family-wide hidden rows.
+  const hidden = props.selectedAgentId === null ? props.model.totals.hiddenMessages : 0
 
   const selectedItem = props.selectedKey === null
     ? undefined

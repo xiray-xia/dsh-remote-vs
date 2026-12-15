@@ -826,46 +826,53 @@ export class RemoteWorlds {
 
   /** Shared helper RPC connection for one host alias (auto-deploys). */
   async rpcFor(alias: string): Promise<RpcConnection> {
-    return this.dial(alias, 0)
+    return this.dial(alias)
   }
 
-  private async dial(alias: string, attempt: number): Promise<RpcConnection> {
-    this.assertDialAllowed(alias)
-    let pending = this.rpcs.get(alias)
-    if (pending === undefined) {
-      pending = this.createRpc(alias)
-      this.rpcs.set(alias, pending)
-      this.dialingRpc.set(alias, pending)
-      void pending.then(
-        () => {
-          // Identity guard: a host edit (`dropHost`) can start a SECOND dial while
-          // this one settles, and an unconditional delete would clear the new
-          // dial's mark — `helperLane` would then wait out that dial and the
-          // monitor would freeze for it, the exact thing this set prevents.
-          if (this.dialingRpc.get(alias) === pending) this.dialingRpc.delete(alias)
-          this.dialFailures.delete(alias)
-        },
-        (error: unknown) => {
-          if (this.dialingRpc.get(alias) === pending) this.dialingRpc.delete(alias)
-          if (this.rpcs.get(alias) === pending) this.rpcs.delete(alias)
-          this.noteDialFailure(alias, error)
-        },
-      )
-    }
-    const conn = await pending
-    if (!conn.alive) {
-      // Dialed, then closed before the caller could use it — a helper that dies
-      // right after hello.
-      //
-      // Retry a bounded number of times BEFORE recording a failure. Recording
-      // one here sets a cooldown that the very next line then trips, so this
-      // branch could never actually retry: a blip that used to heal itself
-      // (v0.4.0 redialed with no delay until it either worked or spun) became a
-      // guaranteed failed turn. Only when the attempts are spent does the
-      // cooldown engage, which is what keeps a PERMANENT condition from
-      // storming — the guard belongs on the persistent case, not the first
-      // hiccup.
-      //
+  /**
+   * Resolve the cached connection for one alias, or join its single-flight dial.
+   *
+   * Exactly one caller owns the cached entry: it starts the dial and, if the
+   * cached connection has since died (helper invalidate, idle lease, a failed
+   * heartbeat), it is the ONLY one that tears that connection down and replaces
+   * the entry. Everyone else concurrently awaiting the same entry loops and
+   * joins the replacement. The pre-fix branch deleted `rpcs[alias]` without
+   * checking it still held its own Promise, so each late waiter removed the
+   * replacement the previous caller had just installed and dialed again:
+   * N concurrent callers could produce N SSH connections, all but one of them
+   * orphaned and alive, and a new fs view per attempt.
+   */
+  private async dial(alias: string): Promise<RpcConnection> {
+    for (;;) {
+      this.assertDialAllowed(alias)
+      let pending = this.rpcs.get(alias)
+      if (pending === undefined) {
+        pending = this.openRpc(alias)
+        this.rpcs.set(alias, pending)
+        this.dialingRpc.set(alias, pending)
+        void pending.then(
+          () => {
+            // Identity guard: a host edit (`dropHost`) can start a SECOND dial while
+            // this one settles, and an unconditional delete would clear the new
+            // dial's mark — `helperLane` would then wait out that dial and the
+            // monitor would freeze for it, the exact thing this set prevents.
+            if (this.dialingRpc.get(alias) === pending) this.dialingRpc.delete(alias)
+            this.dialFailures.delete(alias)
+          },
+          (error: unknown) => {
+            if (this.dialingRpc.get(alias) === pending) this.dialingRpc.delete(alias)
+            if (this.rpcs.get(alias) === pending) this.rpcs.delete(alias)
+            this.noteDialFailure(alias, error)
+          },
+        )
+      }
+      const conn = await pending
+      if (conn.alive) return conn
+      // Still the current entry: this caller owns the eviction. Delete and
+      // install the replacement synchronously before yielding, so every waiter
+      // that woke on the same dead promise sees the new entry and joins it
+      // instead of racing to dial its own connection.
+      if (this.rpcs.get(alias) !== pending) continue
       // Discarding the connection must RELEASE its transport first. `alive` goes
       // false as soon as the helper channel dies, but the ssh2 `Client` under it
       // is still an open socket: an invalidated connection closes only its RPC
@@ -873,24 +880,47 @@ export class RemoteWorlds {
       // cache entry alone left one Client (with its 30s keepalive) alive per
       // failed dial, accumulating until the plugin unloaded. `dispose()` is the
       // one path that reaches `teardownTransport()` (peer → channel → Client).
-      // `diagnostics` is read first because that teardown clears `stderrTail`,
-      // and the failure message below must keep the helper's own words. The
-      // dispose is not awaited — it completes synchronously (no transport I/O)
-      // and retry pacing must not change.
-      const detail = conn.diagnostics
       void conn.dispose().catch(() => undefined)
       this.rpcs.delete(alias)
-      if (attempt < DIAL_IMMEDIATE_RETRIES) return this.dial(alias, attempt + 1)
+      // Loop to install (or join) the replacement chain. The retry budget is
+      // spent inside `openRpc`, so a rejection shared by every waiter ends the
+      // call rather than starting another dial chain behind its back.
+    }
+  }
+
+  /**
+   * One dial chain: dial, and when the helper connection is closed right after
+   * hello retry a bounded number of times before recording the failure.
+   *
+   * The retries live inside this single promise on purpose: every caller that
+   * awaits the chain sees the same outcome, and once the budget is spent the
+   * whole chain rejects, so no waiter can start an extra dial cycle (which the
+   * old recursive `dial()` let each concurrent caller do).
+   *
+   * Retry BEFORE recording a failure. Recording one here sets a cooldown that
+   * the very next line then trips, so this branch could never actually retry:
+   * a blip that used to heal itself (v0.4.0 redialed with no delay until it
+   * either worked or spun) became a guaranteed failed turn. Only when the
+   * attempts are spent does the cooldown engage, which is what keeps a
+   * PERMANENT condition from storming — the guard belongs on the persistent
+   * case, not the first hiccup.
+   *
+   * `diagnostics` is read first because teardown clears `stderrTail`, and the
+   * failure message must keep the helper's own words. The dispose is not
+   * awaited — it completes synchronously (no transport I/O) and retry pacing
+   * must not change.
+   */
+  private async openRpc(alias: string): Promise<RpcConnection> {
+    for (let attempt = 0; ; attempt += 1) {
+      const conn = await this.createRpc(alias)
+      if (conn.alive) return conn
+      const detail = conn.diagnostics
+      void conn.dispose().catch(() => undefined)
+      if (attempt < DIAL_IMMEDIATE_RETRIES) continue
       const reason = 'helper connection closed right after dialing'
         + (detail === '' ? ' (the helper wrote nothing to stderr)' : ` — helper stderr: ${detail}`)
-      // Recorded so the NEXT call backs off, and thrown here rather than
-      // recursed: the first recorded failure no longer blocks (see
-      // noteDialFailure), so recursing would spend another full round of dials
-      // before it could ever give up.
-      this.noteDialFailure(alias, new Error(reason))
       throw new Error(`helper RPC for ${alias} is unavailable after ${attempt + 1} attempt(s): ${reason}`)
     }
-    return conn
   }
 
   /** Fail fast while an alias is inside its cooldown; the cooldown never dials. */

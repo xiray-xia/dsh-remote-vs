@@ -482,7 +482,10 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
   const { store, pool, worlds, ctx } = deps
   /** Timeouts for this request (a volatile config edit must apply live). */
   const timeouts = (): RemoteTimeouts => deps.timeouts?.() ?? DEFAULT_TIMEOUTS
-  const files = new RemoteFiles(pool)
+  // S-13: the Host's effective `readTimeoutMs` is the SFTP read budget. Read
+  // per call (a getter, not a snapshot) so a volatile settings edit applies to
+  // the next read; old call sites that pass no budget keep the 60 s default.
+  const files = new RemoteFiles(pool, { readTimeoutMs: () => timeouts().readMs })
   const terminalSessions = new TerminalSessionRegistry(pool)
   /**
    * Session-domain workbench services (the「Agent 看板」/「事件检查」/「后台任务」

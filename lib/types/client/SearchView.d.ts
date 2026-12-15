@@ -43,6 +43,20 @@ export declare function visibleSearchBanners(input: {
 /** First non-empty warning line from a finished search, or undefined. */
 export declare function stderrWarning(stderr: string, maxChars?: number): string | undefined;
 /**
+ * The error text of a failed CONTENT search answer, or `undefined` when the
+ * answer is a result (hits, or simply no matches).
+ *
+ * The command wrapper now exits with the search tool's OWN status and forwards
+ * its stderr, so this is what keeps the two non-zero exits apart: `grep`/`rg`
+ * exit 1 for "no match" with an empty stderr (a result), while an invalid regex
+ * or a missing scope exits 2 with a diagnosis. Partial hits alongside a warning
+ * stay results (`stderrWarning` renders the warning above them).
+ */
+export declare function contentSearchError(result: Pick<RemoteExecResult, 'success' | 'stdout' | 'stderr'> & {
+    timedOut?: boolean;
+    error?: string;
+}): string | undefined;
+/**
  * What clicking one NAME result should do.
  *
  * `find` can report a DIRECTORY, and `store.openFile()` has no type guard: a

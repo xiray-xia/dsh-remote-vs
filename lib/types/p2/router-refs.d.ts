@@ -15,7 +15,13 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 export default class TransparentFileReferences extends FileReferenceService {
     static inject: string[];
-    /** Agent-scoped remote searchers (auto-released with their agents). */
+    /**
+     * Agent-scoped remote searchers (auto-released with their agents), keyed by
+     * binding AND the fs view they captured. `worlds.fsFor` hands out a NEW view
+     * after a helper reconnect while the routeId stays the same; comparing the
+     * view here replaces the searcher whose captured view died instead of
+     * letting its directory listings fail into an empty answer forever.
+     */
     private readonly remoteSearches;
     /** `session + call id` -> tool name, for calls whose result is still to come. */
     private readonly pendingCalls;
@@ -40,6 +46,14 @@ export default class TransparentFileReferences extends FileReferenceService {
     private get remote();
     private effective;
     list(agent: Agent, query: string, signal: AbortSignal): Promise<FileReferenceCandidate[]>;
-    /** Per-agent remote searcher, rebuilt when the binding changes. */
+    /**
+     * Per-agent remote searcher, rebuilt when the binding changes OR when the
+     * cached fs view has been replaced (helper reconnect).
+     *
+     * `worlds.fsFor` verifies the cached view's connection on every call and
+     * builds a new view after a reconnect; its instance identity is therefore the
+     * connection generation this cache is keyed on. Directory queries pay that
+     * liveness check, bare queries stay on the cached searcher (see list()).
+     */
     private searchFor;
 }

@@ -67,14 +67,60 @@ export interface RequestOptions {
    *
      * Bounds the fetch itself, combined with `signal` (either one cancels).
      * Call sites whose SERVER budget is known and long (git commands, file
-     * reads, archive runs, a helper push) pass their budget + margin here via
-     * `clientDeadlineFor`, so the default foreground tier below never SHORTENS
-     * them. Absent means: foreground requests get the path-tier default, while
-     * background requests (the long git walks) keep waiting on the caller's
-     * signal alone — their bound is the caller's own settle deadline.
+     * reads, archive runs, a helper push) pass their server budget PLUS the
+     * pre-budget allowance here via `clientDeadlineForServerBudget`, so the
+     * default foreground tier below never SHORTENS them. Absent means:
+     * foreground requests get the path-tier default, while background requests
+     * (the long git walks) keep waiting on the caller's signal alone — their
+     * bound is the caller's own settle deadline.
      */
     timeoutMs?: number;
 }
+/**
+ * Client deadline for a server-side budget that begins only after the pool
+ * queued for a slot and (on a cold host) dialed. Exported so a client call
+ * site that wraps a server budget itself uses the same arithmetic.
+ *
+ * @param serverBudgetMs - the budget the Host starts once the operation runs.
+ * @param extraPreBudgetMs - operation-specific setup (setsid probe, SFTP open).
+ */
+export declare function clientDeadlineForServerBudget(serverBudgetMs: number, extraPreBudgetMs?: number): number;
+/**
+ * Client deadline for one exec: slot queue + cold dial + the one-time setsid
+ * probe. Exported so the client's outer `withDeadline` guards (store /
+ * EditorPane) use the same arithmetic as the `api.exec` call they wrap.
+ */
+export declare function execClientDeadlineMs(timeoutMs: number): number;
+/**
+ * Client deadline for one SFTP operation: slot queue + cold dial + session
+ * open. Exported for the outer `withDeadline` guards around file reads.
+ */
+export declare function sftpClientDeadlineMs(timeoutMs: number): number;
+/**
+ * Default client-side wait for one FOREGROUND request with no explicit budget
+ * (audit S-10; arithmetic re-derived for S-14).
+ *
+ * The client deadline is a backstop, never the primary limit: the server's
+ * own (better-classified) error must win, so each tier is the server budget
+ * plus the pre-budget allowance above. Before this, a foreground fetch could
+ * sit in `request-gate`'s foreground count for the whole SERVER budget and
+ * starve every background git walk behind it — background work only pumps
+ * while `foregroundCount === 0` — so a tier must still exist, just one that
+ * cannot pre-empt a legitimate server budget:
+ *
+ * - exec without a caller budget: pool exec default 60 s → 180 s here;
+ * - files: SFTP callback 60 s after its session open → 225 s
+ *   (the editor READ path and file WRITE pass their own explicit budgets);
+ * - changes: a diff can read worktree and then the HEAD side (2 × 60 s plus
+ *   the 5 s watchdog) → 130 s base → 235 s here;
+ * - everything else (status/hosts polls, local reads, bounded 15–50 s
+ *   probes such as keygen/deployProbe): 180 s backstop for a cold dial + queue.
+ *
+ * Long user-initiated operations that are not on these paths (archive
+ * compress/extract at a 600 s server budget, a helper push) pass an explicit
+ * `timeoutMs` at their call sites below instead of inheriting a tier.
+ */
+export declare function foregroundDeadlineMs(path: string): number;
 /** Query for one remote terminal socket. */
 export interface TerminalSocketQuery {
     alias?: string;
@@ -305,10 +351,12 @@ export declare const api: {
      * must not spend the slots every other command waits on. Omitted means the
      * shared exec budget, i.e. what all existing callers get.
      *
-     * The same `timeoutMs` also bounds the CLIENT wait at that budget + margin
-     * (audit S-10), unless `opts.timeoutMs` already says otherwise — a caller
+     * The same `timeoutMs` also bounds the CLIENT wait at that budget + the
+     * pre-budget allowance (slot queue, cold dial, setsid probe) + margin (audit
+     * S-10/S-14), unless `opts.timeoutMs` already says otherwise — a caller
      * that asked the Host for a long budget (a 300 s git walk, a 20-minute
-     * network verb) must not be cut short by the default foreground tier.
+     * network verb) must not be cut short by the default foreground tier, and a
+     * unary abort must never group-kill a command the Host still budgets.
      * Background execs are exempt from the conversion: their client deadline
      * would start counting at ENQUEUE time, before the gate sends them, so a
      * busy foreground could get a queued walk killed by a budget it never

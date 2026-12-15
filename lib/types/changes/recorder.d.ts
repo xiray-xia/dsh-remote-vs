@@ -425,6 +425,17 @@ export declare class SessionChanges {
      */
     private kickUntracked;
     /**
+     * The slow walk is dead: a turn delta still waiting for it can never be
+     * corrected by it. Declare the gap (`truncated`) so the panel stops saying
+     * "still filling in" forever (review S-27).
+     *
+     * `turnProvisional` is deliberately KEPT: a later manual refresh clears
+     * `untrackedGivenUp`, and a successful walk may still rebuild the same turn.
+     * Until then, `summary()` hides `pending` because the walk is written off and
+     * a new turn closing in between still sees `previousUncorrected`.
+     */
+    private finalizeProvisional;
+    /**
      * Turn the fast walk's collapsed directories back into files, within bounds.
      *
      * Bounded THREE ways, because every expansion is another `git ls-files` on the

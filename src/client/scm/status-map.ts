@@ -237,6 +237,10 @@ function localStageEntry(entry: GitPathStatus, staged: boolean): GitPathStatus[]
       const letter = x === 'D' && y === 'D' ? 'D' : (x === 'A' || y === 'A' ? 'A' : 'M')
       return [{ path, x: letter, y: ' ', ...keep }]
     }
+    // `git add` on an untracked path (`??`) makes a staged ADDITION (`A `), not
+    // a modification: the old final `'M'` fallback painted every just-staged new
+    // file — and an untracked directory row — as modified until a full status.
+    if (x === '?' && y === '?') return [{ path, x: 'A', y: ' ', ...keep }]
     // The index half takes the most descriptive letter it can keep: what is
     // already staged, else what the worktree showed, else a plain add.
     const letter = x !== ' ' && x !== '?' ? x : (y !== ' ' && y !== '?' ? y : 'M')

@@ -952,6 +952,15 @@ export function ContextMenu(props: {
               className={entry.danger === true ? 'rvs-menu-item danger' : 'rvs-menu-item'}
               disabled={entry.disabled === true}
               onClick={() => {
+                // A menu entry can open confirmDialog/promptDialog. ModalCard
+                // captures `document.activeElement` when it first renders;
+                // while the menu is still mounted that is this item, which
+                // unmounts with the menu — so the dialog later restored focus
+                // to <body>. Hand focus back to the menu's opener BEFORE
+                // onClose()/onSelect() run, so the dialog captures the same
+                // trigger that the menu's own cleanup returns to (audit S-30).
+                const opener = openerRef.current
+                if (opener !== null && document.body.contains(opener)) opener.focus()
                 props.onClose()
                 entry.onSelect()
               }}

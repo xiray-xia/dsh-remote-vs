@@ -33,6 +33,29 @@ export declare function statCommand(workdir: string, ref: string): string;
 /** True when stderr reports a non-repository / missing git. */
 export declare function gitFailed(stderr: string): string | undefined;
 /**
+ * Parse the `-b` header line of `status --porcelain=v1`.
+ *
+ * The branch name runs up to the first whitespace or the `...` upstream
+ * separator — NOT through a character class that excludes dots. `release.1.2026`,
+ * `v1.2.3` and `feature/x.y` are ordinary branch names, and stopping at the
+ * first `.` also left the `...upstream` part and the `[ahead/behind]` block
+ * unmatched, so ahead/behind silently stayed 0 for those branches.
+ *
+ * Shapes git emits (all of them are covered here):
+ *   ## main
+ *   ## main...origin/main
+ *   ## main...origin/main [ahead 1, behind 2]
+ *   ## main...origin/main [gone]
+ *   ## HEAD (no branch)          (detached HEAD)
+ *   ## No commits yet on master  (empty repository)
+ */
+export declare function parseStatusHead(head: string): {
+    branch: string;
+    detached: boolean;
+    ahead: number;
+    behind: number;
+};
+/**
  * Reverse git's C-style quoting of one porcelain path.
  *
  * `git status --porcelain` (without `-z`) quotes any path containing whitespace,

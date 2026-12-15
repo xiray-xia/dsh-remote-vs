@@ -2882,7 +2882,12 @@ body:not([data-ds-dark-theme]) .rvs-change-actions-menu .rvs-change-actions-conf
  *
  * It is PORTALLED to <body>, i.e. OUTSIDE `.rvs-root` where the editor tokens
  * are declared, so it carries that subset itself (same rule as the other
- * portalled panels): the dark block right below flips it back.
+ * portalled panels): the dark block right below flips it back. The subset must
+ * include every `--rvs-*` the widget's own controls read (`.rvs-toggle*` /
+ * `.rvs-toggles` / `.rvs-hbtn`): without them Aa/ab_/.* had no pressed or hover
+ * state and their border/box-shadow declarations were dropped (audit S-29).
+ * The shared values below are copied verbatim from `.rvs-root` so light/dark
+ * and skins match SearchView's identical controls.
  */
 .rvs-find {
   --rvs-editor-panel-bg: #f3f3f3;
@@ -2894,13 +2899,29 @@ body:not([data-ds-dark-theme]) .rvs-change-actions-menu .rvs-change-actions-conf
      panel fg instead of turning red. This local pair makes the state real and
      readable on the editor plate (7.1:1 light / 6.8:1 dark). */
   --rvs-danger-text: #a52a2a;
+  --rvs-fg: var(--dsw-alias-label-primary, #e6e6e6);
+  --rvs-fg2: var(--dsw-alias-label-secondary, #b9b9b9);
+  --rvs-fg3: var(--dsw-alias-label-tertiary, #8b8b8b);
+  --rvs-hover: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, .14));
+  --rvs-active: var(--dsw-alias-interactive-bg-active, rgba(77, 107, 254, .22));
+  --rvs-border: var(--dsw-alias-border-l1, rgba(127, 127, 127, .25));
+  --rvs-border2: var(--dsw-alias-border-l2, rgba(127, 127, 127, .38));
+  --rvs-brand: var(--dsw-alias-brand-primary, #4d6bfe);
+  --rvs-danger: var(--dsw-alias-state-error-primary, #e05555);
+  --rvs-mono: 'Cascadia Code', 'Fira Code', 'JetBrains Mono', Consolas, 'Courier New', monospace;
   position: absolute;
   top: 6px;
   right: 18px;
-  /* 与其它 body portal 同层（2100）：本元素在根 stacking context 里和宿主侧栏
-     pane 竞争，而 pane 全屏展开时 z-index 升到 40——30 会被压在 pane 下面
-     （DOM 与处理器都正常，只是看不见、点不到，2026-12-14 实测）。 */
-  z-index: 2100;
+  /* Host layer evidence from the installed 0.3.0-rc.2 CSS (2026-12-15):
+     - fullscreen sidebar pane 40 — z-index 30 was hidden beneath it (1f14ac6);
+     - host float/drop/popup/hover chrome 65–100 (AppFrame, dockkit, DropZone,
+       HoverCard, MenuView/PopupSelectView), plugin `.rvs-snips-panel` 60;
+     - host Onboarding/Recovery 900, Modal/Settings 1000, Menu/Toast/Approval
+       1100; plugin `.rvs-menu` 1000.
+     `1f14ac6` then used 2100 and covered those modal/menu tiers (audit S-28).
+     500 clears every transient layer the editor floats over (<=100) while
+     staying strictly below host dialogs (>=900) and both menus (1000). */
+  z-index: 500;
   display: flex;
   align-items: center;
   gap: 3px;
@@ -2934,10 +2955,9 @@ body[data-ds-dark-theme] .rvs-find {
 }
 
 .rvs-find-input:focus {
-  /* `.rvs-find` is portalled away from `.rvs-root`, so `--rvs-brand` never
-     resolved here (the declaration was invalid and fell back to currentColor):
-     the editor's own fg is the pair that exists in this subtree. 16.5:1 light /
-     6.9:1 dark. */
+  /* Deliberately the editor's own fg pair (16.5:1 light / 6.9:1 dark) rather
+     than the brand accent: it belongs to the find panel's opaque plate. The
+     shared tokens above now resolve in this portalled subtree too. */
   border-color: var(--rvs-editor-panel-fg);
 }
 

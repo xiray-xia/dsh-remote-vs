@@ -49,6 +49,8 @@ export interface CommsAgent {
   hue: string
   initials?: string
   description?: string
+  /** Delegation mode reported by the subagent catalog (`continuable` = team member). */
+  mode?: 'one-shot' | 'continuable' | 'external' | 'unknown'
 }
 
 /** The event panel's single-select kind filter. */
@@ -121,7 +123,12 @@ export interface FleetTeamMember {
   id: string
   name: string
   role: 'lead' | 'teammate'
-  phase: 'provisioning' | 'active' | 'failed'
+  /**
+   * Historical roster lifecycle (DSH 0.3.0-rc.2 no longer emits a phase for a
+   * team member: the board only knows `enabled` + tasks). Absent means the
+   * member's current state is simply not known — never invent one.
+   */
+  phase?: 'provisioning' | 'active' | 'failed'
   error?: string
 }
 
@@ -144,6 +151,18 @@ export interface FleetTeam {
   members: FleetTeamMember[]
   tasks: FleetTeamTask[]
   failure?: string
+}
+
+/**
+ * `tasks.fleet` result as the workbench reads it.
+ *
+ * The host also reports the pre-cap list totals (`messageTotal`, `taskTotal`).
+ * They are optional: an older host omits them and the client falls back to the
+ * loaded lengths. See `FleetSnapshot` in `src/workbench/fleet.ts` (the producer).
+ */
+export interface FleetSnapshot extends TasksFleetResult {
+  messageTotal?: number
+  taskTotal?: number
 }
 
 /** One row of the collaboration work list (task board item or agent state). */
@@ -202,7 +221,7 @@ export interface PulseLaneLink {
 
 /** Everything the fleet panels need, built once per host snapshot. */
 export interface FleetModel {
-  snapshot: TasksFleetResult
+  snapshot: FleetSnapshot
   forest: AgentForest
   team: FleetTeam | null
   agents: Map<string, CommsAgent>
@@ -212,7 +231,13 @@ export interface FleetModel {
   titles: Map<string, string>
   attested: Map<string, string>
   leadId?: string
-  totals: { agents: number; running: number; tasks: number; messages: number }
+  /**
+   * `messages`/`tasks` are the HOST totals (before the snapshot caps), so
+   * `messages - messages.length` is the real number of unloaded older rows;
+   * `hiddenMessages` is that difference. `agents` stays the loaded family size
+   * (the family cap already has its own warning).
+   */
+  totals: { agents: number; running: number; tasks: number; messages: number; hiddenMessages: number }
   warnings: string[]
 }
 

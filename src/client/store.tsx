@@ -25,8 +25,18 @@ import type {
   RemoteWorkspaceBinding,
   RemoteFileEntry,
 } from '../protocol.ts'
-import { api, RemoteApiError, configureTimeouts, fileReadTimeoutMs, gitTimeoutMs } from './api.ts'
-import { DEFAULT_GIT_TIMEOUT_MS, clientDeadlineFor } from '../timeouts.ts'
+import { REMOTE_API } from '../protocol.ts'
+import {
+  api,
+  configureTimeouts,
+  execClientDeadlineMs,
+  fileReadTimeoutMs,
+  foregroundDeadlineMs,
+  gitTimeoutMs,
+  RemoteApiError,
+  sftpClientDeadlineMs,
+} from './api.ts'
+import { DEFAULT_GIT_TIMEOUT_MS } from '../timeouts.ts'
 import { normalizeRepoSubdir, repoSubdirOf, repoWorkdir } from '../git-ops.ts'
 import { buildDiffModel } from './scm/diff-model.ts'
 import type { ChangeMark, ChangeSet } from './vsc/change-marks.ts'
@@ -1302,8 +1312,15 @@ function tabIdOf(alias: string, fullPath: string): string {
  */
 type StoredTabOutcome = 'restored' | 'missing' | 'unknown'
 
-/** How long to watch one restoring read before calling its outcome unknown. */
-const TAB_RESTORE_WAIT_MS = 150_000
+/**
+ * How long to watch one restoring read before calling its outcome unknown.
+ *
+ * The default read deadline is 285 s (120 s `readMs` + the queue/dial/SFTP-open
+ * allowance, see `api.ts`), so this waits past it; a configured longer read
+ * budget may still outlast the watch, and that outcome stays `unknown` (the tab
+ * and its stored path are kept), never `missing`.
+ */
+const TAB_RESTORE_WAIT_MS = 300_000
 /** Poll interval while watching a restoring read. */
 const TAB_RESTORE_POLL_MS = 50
 
@@ -1510,7 +1527,9 @@ export async function jumpToTerminalPath(
       // Bounded: a dead link must not leave the click hanging with no answer.
       entry = await withDeadline(
         api.fileOp.stat(alias, candidate),
-        clientDeadlineFor(fileReadTimeoutMs()),
+        // A `stat` rides the files tier (`api.fileOp.stat` has no explicit
+        // budget), so the outer guard uses that same padded tier.
+        foregroundDeadlineMs(REMOTE_API.files),
         t('editor.readTimeout'),
       )
     } catch {
@@ -2710,10 +2729,13 @@ function enterFloatSurface(): void {
  * Was a fixed 45 s shared with file reads, which made a cold `git status` on a
  * large remote repository look like a dead host ("读取超时（远端无响应）(45s)").
  * Git now follows the configured `gitTimeoutMs` (default 300 s), refreshed from
- * the Host's workspaces answer — see `timeouts.ts`.
+ * the Host's workspaces answer — see `timeouts.ts`. The added allowance is the
+ * same one `api.exec` puts on its own client deadline (slot queue, cold dial,
+ * setsid probe, margin), so this outer guard cannot pre-empt the `api.exec`
+ * deadline it wraps (audit S-14).
  */
 function gitDeadlineMs(): number {
-  return clientDeadlineFor(gitTimeoutMs())
+  return execClientDeadlineMs(gitTimeoutMs())
 }
 
 /**
@@ -2724,8 +2746,9 @@ function gitDeadlineMs(): number {
  * stays up — one hung host call would freeze that key for the rest of the page
  * (the pre-cache code could always re-read, so this is the one regression a
  * shared flight introduces). The bound is generous on purpose: the status read
- * issues its probe and then its two loaders SEQUENTIALLY, so twice the configured
- * git budget plus slack is "stuck", not "slow".
+ * issues its probe and then its two loaders SEQUENTIALLY, so twice the padded
+ * per-round-trip deadline plus slack is "stuck", not "slow". It is derived from
+ * `gitDeadlineMs()` so a change to the S-14 allowance stays consistent.
  *
  * Exported because the panels own their own queues (SCM side lists, history log)
  * and must pass the same bound — a queue without one is a permanent lock waiting
@@ -2735,9 +2758,15 @@ export function gitReadSettleMs(): number {
   return gitDeadlineMs() * 2 + 30_000
 }
 
-/** Deadline for one SFTP file read (editor, diff sides, preview). */
+/**
+ * Deadline for one SFTP file read (editor, diff sides, preview).
+ *
+ * Same padded value as `api.fileOp.read`'s own client deadline (configured
+ * `readMs` + queue/dial/SFTP-open + margin, see `sftpClientDeadlineMs`), so the
+ * outer guard cannot fire before the api-level deadline (audit S-14).
+ */
 function fileReadDeadlineMs(): number {
-  return clientDeadlineFor(fileReadTimeoutMs())
+  return sftpClientDeadlineMs(fileReadTimeoutMs())
 }
 
 /**
@@ -2970,7 +2999,7 @@ export function openDiff(rel: string, staged: boolean, untracked = false): void 
       patchTab(id, {
         loading: false,
         diff: payload,
-        model: payload.unsupported ? undefined : buildDiffModel(payload),
+        model: diffModelOf(payload),
         binary: payload.unsupported,
         // The after pane is a prefix when the working-tree read hit the cap:
         // it must be read-only, or saving it would truncate the real file.
@@ -3039,13 +3068,30 @@ export function openCommitFile(hash: string, rel: string, origPath?: string): vo
       patchTab(id, {
         loading: false,
         diff: payload,
-        model: payload.unsupported ? undefined : buildDiffModel(payload),
+        model: diffModelOf(payload),
         binary: payload.unsupported,
+        // A commit file diff goes through the same capped `git show`: when the
+        // patch hit `GIT_CAP` the tab must be read-only and refuse hunk actions
+        // (hunkBlockReason), exactly like a working-tree diff.
+        truncated: payload.truncated === true,
       })
     } catch (error) {
       patchTab(id, { loading: false, error: error instanceof Error ? error.message : String(error) })
     }
   })()
+}
+
+/**
+ * Build the row model for one `loadDiff` / `loadCommitFileDiff` payload.
+ *
+ * A capped payload (2 MB `git diff` cap or the 8 MiB after-side read) must NOT
+ * go through the positional fallback: after a cut mid-hunk the old/new line
+ * mapping is shifted, which would paint untouched lines as changed. Passing
+ * `truncated` renders only the diff-reported lines (see `buildDiffModel`); for
+ * a complete payload the model is byte-for-byte the previous one.
+ */
+function diffModelOf(payload: DiffPayload): DiffModel | undefined {
+  return payload.unsupported ? undefined : buildDiffModel({ ...payload, truncated: payload.truncated === true })
 }
 
 export function activateTab(id: string): void {
@@ -3460,7 +3506,7 @@ export async function reloadTab(id: string): Promise<void> {
       error: undefined,
       diff: payload,
       binary: payload.unsupported,
-      model: payload.unsupported ? undefined : buildDiffModel(payload),
+      model: diffModelOf(payload),
       truncated: payload.truncated === true,
       dirty: false,
     })
@@ -3987,7 +4033,12 @@ async function refreshChangeSet(
   tabId: string,
   context: UndoContext,
   quietTurnStale = false,
-  repoSubdir = state.repoSubdir,
+  // The panel polls this session's ledger with `sessionRepoSubdir`; a refresh
+  // after undo/redo/save must name the SAME repository. `state.repoSubdir`
+  // belongs to whichever workspace is selected right now, which may be another
+  // binding: sending it re-points the host ledger's root (useRepoSubdir) and
+  // resets observation. Fall back to the session's directory, never the global.
+  repoSubdir = sessionRepoSubdir(context.sessionId),
 ): Promise<void> {
   const tab = state.tabs.find(item => item.id === tabId)
   if (tab === undefined || tab.kind !== 'file') return
@@ -4208,7 +4259,7 @@ export async function undoChange(tabId: string, mark: ChangeMark): Promise<void>
   // old counts (and re-opening the file would paint the OLD hunks against the
   // NEW buffer). Force a scan now: the list is the user's evidence that the
   // revert happened, and it must not lag the editor by a turn.
-  void api.changes.list(context.sessionId, true, state.repoSubdir).catch(() => undefined)
+  void api.changes.list(context.sessionId, true, sessionRepoSubdir(context.sessionId)).catch(() => undefined)
 }
 
 /**
@@ -4304,7 +4355,7 @@ export async function redoChange(tabId: string): Promise<void> {
     revealHunkNonce: (after?.revealHunkNonce ?? 0) + 1,
   })
   info(t('changes.redone'))
-  void api.changes.list(slot.origin.sessionId, true, state.repoSubdir).catch(() => undefined)
+  void api.changes.list(slot.origin.sessionId, true, sessionRepoSubdir(slot.origin.sessionId)).catch(() => undefined)
 }
 
 /**

@@ -42,6 +42,20 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { TasksFleetResult, TasksMessageResult } from '../protocol.ts';
 /**
+ * `tasks.fleet` result plus the pre-cap list totals the workbench UI reads.
+ *
+ * Additive and optional on the wire: an older host omits them and the client
+ * falls back to the loaded lengths. They are declared beside the producer
+ * (instead of `protocol.ts`) so this batch stays inside the workbench files;
+ * fold them into `TasksFleetResult` when the wire contract next changes.
+ */
+export interface FleetSnapshot extends TasksFleetResult {
+    /** Messages across the family BEFORE the `MAX_MESSAGES` slice. */
+    messageTotal?: number;
+    /** Team tasks BEFORE the `MAX_TASKS` slice. */
+    taskTotal?: number;
+}
+/**
  * Fleet snapshot facade (host singleton, created once per plugin mount).
  *
  * The service keeps three caches, each bounded:
@@ -90,7 +104,7 @@ export declare class FleetService {
     /** Drop every cache/subscription on plugin unload. */
     dispose(): void;
     /** The whole family of one session, ready for the formation view. */
-    fleet(sessionId: string | undefined): Promise<TasksFleetResult>;
+    fleet(sessionId: string | undefined): Promise<FleetSnapshot>;
     /**
      * The FULL text of one cross-agent message the family snapshot excerpted.
      *
@@ -106,12 +120,14 @@ export declare class FleetService {
      */
     message(sessionId: string | undefined, key: string): Promise<TasksMessageResult | undefined>;
     /**
-     * Every committed event of one family member, live or cold.
+     * Every committed event OWNED by one family member, live or cold.
      *
      * A live session answers from its in-memory log. A detached one is observed
      * afresh (`projectionMode: 'none'`: the snapshot already carries projections,
      * this read only needs the log) — the cached {@link ColdFacts} keeps the
      * FOLDED result, not the raw events, so it cannot answer this question.
+     * A fork child's inherited prefix is excluded on both paths (it belongs to
+     * the parent): `message()` must only resolve rows of the child's own fold.
      */
     private eventsOf;
     /** Assemble one snapshot (no cache reads; the caller owns them). */

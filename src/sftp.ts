@@ -281,6 +281,21 @@ export function attachmentHeader(fileName: string): string {
   return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`
 }
 
+/**
+ * Host wiring for {@link RemoteFiles} (audit S-13).
+ *
+ * The read budget is a getter, not a number: the Host reads its effective
+ * `readTimeoutMs` per request so a `volatile()` config edit applies to the next
+ * read without remounting the plugin.
+ */
+export interface RemoteFilesOptions {
+  /**
+   * Effective per-read budget in milliseconds. Absent (old call sites and
+   * tests) keeps the pool's 60 s SFTP default instead of silently shortening it.
+   */
+  readTimeoutMs?: () => number
+}
+
 export class RemoteFiles {
   /**
    * `alias + level` pairs confirmed to exist on the remote (insertion order,
@@ -308,7 +323,12 @@ export class RemoteFiles {
   /** alias -> directories that may hold an owned side file (sweep on next write). */
   private readonly orphanDirs = new Map<string, Set<string>>()
 
-  constructor(private readonly pool: RemotePool) {}
+  /**
+   * @param pool - connection pool the file operations ride.
+   * @param options - Host wiring; an old caller that passes nothing keeps the
+   *   pool's own SFTP deadlines (see `withBrowseSftp`'s `timeoutMs` default).
+   */
+  constructor(private readonly pool: RemotePool, private readonly options: RemoteFilesOptions = {}) {}
 
   async list(alias: string, dir: string): Promise<RemoteFileEntry[]> {
     const path = remotePath(dir)
@@ -350,6 +370,10 @@ export class RemoteFiles {
 
   async read(alias: string, file: string): Promise<RemoteRead> {
     const path = remotePath(file)
+    // The Host-side read budget (audit S-13): the configured `readTimeoutMs`,
+    // read per call so a `volatile()` config edit applies live. A caller that
+    // did not wire a budget keeps the old undefined → pool 60 s default.
+    const readTimeoutMs = this.options.readTimeoutMs?.()
     return this.pool.withBrowseSftp(alias, async (sftp) => {
       /**
        * Resolve to the REAL file first, exactly the way `write` does.
@@ -394,7 +418,7 @@ export class RemoteFiles {
         ...(binary ? { base64: buffer.toString('base64') } : { text: buffer.toString('utf8') }),
         truncated: size > READ_CAP,
       }
-    })
+    }, readTimeoutMs === undefined ? undefined : { timeoutMs: readTimeoutMs })
   }
 
   /**
@@ -813,6 +837,23 @@ export class RemoteFiles {
           result.dirs += 1
         }
         // 3. Copy the files, one at a time across the batch (each one pipelined).
+        //
+        // S-11: at most ONE optional second source channel for the whole batch.
+        // Opening one per >= 4 MiB file filled all six sftpSlots and held them
+        // until the batch settled: later big files silently lost the parallel
+        // path, and the same host's browse/read traffic waited 30 s and failed
+        // with "host is busy". The first big file opens it; every later big
+        // file reuses it, and a refused open is remembered (undefined) instead
+        // of retried for every remaining file. The pool still closes the session
+        // and returns its slot when the batch settles.
+        let cachedExtraSource: SFTPWrapper | undefined
+        let extraSourceRequested = false
+        const sharedExtraSource = async (): Promise<SFTPWrapper | undefined> => {
+          if (extraSourceRequested) return cachedExtraSource
+          extraSourceRequested = true
+          cachedExtraSource = await addSourceChannel().catch(() => undefined)
+          return cachedExtraSource
+        }
         for (const item of items) {
           if (cancelled()) throw new TransferCancelled()
           result.current = item.to
@@ -856,7 +897,7 @@ export class RemoteFiles {
               // pipelined the writes are, so the second channel is what lifts
               // the ceiling. Best-effort: no second channel, no parallel copy.
               const extraSource = item.size >= MULTI_CHANNEL_MIN_BYTES
-                ? await addSourceChannel().catch(() => undefined)
+                ? await sharedExtraSource()
                 : undefined
               if (extraSource !== undefined) {
                 // Pre-create the side file so both ranges can open it 'r+':

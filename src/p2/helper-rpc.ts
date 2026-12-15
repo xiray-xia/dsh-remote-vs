@@ -11,7 +11,7 @@ import { helloSchema } from '@deepseek-ai/dsh-ssh/schemas'
 import { z } from 'zod'
 import type { RemoteHostEntry } from '../protocol.ts'
 import type { RoutedDial } from '../pool.ts'
-import { clampTimeout } from '../timeouts.ts'
+import { envTimeoutMs } from '../timeouts.ts'
 import { InFlightGate } from './in-flight-gate.ts'
 import { shq } from './ssh-proc.ts'
 
@@ -77,7 +77,8 @@ export interface RpcHello {
  * clamped to the shared ceiling, like the pool's).
  */
 const CONNECT_READY_TIMEOUT_MS = (() => {
-  return clampTimeout(Number(process.env.DSH_REMOTE_VS_CONNECT_TIMEOUT_MS), 45_000)
+  // Empty/zero/negative means "not configured" → 45 s, never a 1 s clamp.
+  return envTimeoutMs(process.env.DSH_REMOTE_VS_CONNECT_TIMEOUT_MS, 45_000)
 })()
 
 const MAX_FRAME = 64 * 1024 * 1024

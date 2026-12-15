@@ -53,6 +53,21 @@ import type {
 } from '../protocol.ts'
 import { FLEET_MESSAGE_TEXT_MAX } from '../protocol.ts'
 
+/**
+ * `tasks.fleet` result plus the pre-cap list totals the workbench UI reads.
+ *
+ * Additive and optional on the wire: an older host omits them and the client
+ * falls back to the loaded lengths. They are declared beside the producer
+ * (instead of `protocol.ts`) so this batch stays inside the workbench files;
+ * fold them into `TasksFleetResult` when the wire contract next changes.
+ */
+export interface FleetSnapshot extends TasksFleetResult {
+  /** Messages across the family BEFORE the `MAX_MESSAGES` slice. */
+  messageTotal?: number
+  /** Team tasks BEFORE the `MAX_TASKS` slice. */
+  taskTotal?: number
+}
+
 /** How long one assembled snapshot is served from memory. */
 const SNAPSHOT_TTL_MS = 1500
 
@@ -209,7 +224,7 @@ interface FamilyMember {
 
 /** One folded session log: the cross-agent traffic plus identity facts. */
 interface SessionFold {
-  /** Number of events folded so far (index into the log). */
+  /** Number of OWN events folded so far (index into the log after the inherited prefix). */
   count: number
   /** Last folded seq (-1 for an empty log). */
   cursor: number
@@ -317,6 +332,17 @@ function textOfContent(content: unknown): string {
   return out
 }
 
+/** Text blocks of one content array, kept separate (a settled notice has four roles). */
+function textBlocksOfContent(content: unknown): string[] {
+  if (!Array.isArray(content)) return []
+  const blocks: string[] = []
+  for (const block of content) {
+    const text = asRecord(block)?.text
+    if (typeof text === 'string' && text !== '') blocks.push(text)
+  }
+  return blocks
+}
+
 /** Run one cold read under a hard wall-clock deadline. */
 function withDeadline<T>(run: (signal: AbortSignal) => Promise<T>, ms: number): Promise<T> {
   const controller = new AbortController()
@@ -344,6 +370,102 @@ const MAILBOX_PREFIX = /^Team message \S+ from ([^:]{1,64}):\s*/
 /** Clip with an ellipsis, reporting whether it cut. */
 function clip(text: string, max: number): { text: string; cut: boolean } {
   return text.length > max ? { text: text.slice(0, max) + '…', cut: true } : { text, cut: false }
+}
+
+/**
+ * Role markers of the runtime-owned `subagent-settled` notice.
+ *
+ * `dsh-subagent/src/continuation-messages.ts` writes the summary first, then
+ * either `Its closing message:` + the child's final text blocks, or one of two
+ * fixed sentences, then `Structured result: <json>`, then the diagnostic. The
+ * host used to concatenate them into one string, so the closing text was only
+ * visible through the 800-char excerpt path — and not at all for a short notice
+ * (`summary` existed, so the inspector blanked the body).
+ */
+const SETTLED_CLOSING_MARKER = 'Its closing message:'
+const SETTLED_NO_CLOSING = 'It left no closing message.'
+const SETTLED_OMITTED = 'It sent you a message just before finishing, so its closing message is omitted.'
+const SETTLED_STRUCTURED_PREFIX = 'Structured result: '
+
+/** The two diagnostic tails the runtime appends after a settled child's output. */
+function isSettledDiagnostic(text: string): boolean {
+  return text.startsWith('Subagent failure (code:') || text === 'The user stopped this subagent.'
+}
+
+/** The four fields of one settled notice, split back out of its content blocks. */
+interface SettledFields {
+  summary?: string
+  report?: string
+  structured?: string
+  diagnostic?: string
+  text: string
+}
+
+/**
+ * Split one settled notice into summary / closing report / structured / diagnostic.
+ *
+ * `report` is the closing message (or the runtime's "no closing message" /
+ * "closing message is omitted" sentence); it is what the inspector renders as
+ * the body and what the excerpt/full-read path carries. Unrecognised content
+ * (older hosts, hand-built notices) falls back to every non-summary text block
+ * so nothing is lost.
+ */
+function settledFieldsOf(source: Record<string, unknown> | undefined, content: unknown): SettledFields {
+  const summary = typeof source?.summary === 'string' ? source.summary.trim() : ''
+  const blocks = textBlocksOfContent(content)
+  let rest = blocks.slice()
+  // The first block is the one-line summary the runtime wrote. `source.summary`
+  // is the bounded copy (it may end in `…`), so compare on its visible head.
+  if (rest.length > 0 && summary !== '') {
+    const head = summary.endsWith('…') ? summary.slice(0, -1) : summary
+    const first = rest[0]!.trim()
+    if (first === summary || (head !== '' && first.startsWith(head))) rest.shift()
+  }
+  let structured: string | undefined
+  let diagnostic: string | undefined
+  const structuredAt = rest.findIndex(block => block.startsWith(SETTLED_STRUCTURED_PREFIX))
+  if (structuredAt >= 0) {
+    const raw = rest[structuredAt]!.slice(SETTLED_STRUCTURED_PREFIX.length).trim()
+    if (raw !== '') structured = raw
+    const trailing = rest.slice(structuredAt + 1).join('\n').trim()
+    if (trailing !== '') diagnostic = trailing
+    rest = rest.slice(0, structuredAt)
+  }
+  let report: string | undefined
+  if (rest.length > 0) {
+    const first = rest[0]!.trim()
+    if (first === SETTLED_CLOSING_MARKER) {
+      let body = rest.slice(1)
+      // Without a structured block the runtime still appends its diagnosis last.
+      if (structured === undefined && body.length > 1 && isSettledDiagnostic(body[body.length - 1]!.trim())) {
+        diagnostic = body[body.length - 1]!.trim()
+        body = body.slice(0, -1)
+      }
+      const joined = body.join('\n').trim()
+      if (joined !== '') report = joined
+    } else if (first === SETTLED_NO_CLOSING || first === SETTLED_OMITTED) {
+      report = first
+      if (structured === undefined && rest.length > 1) {
+        const trailing = rest.slice(1).join('\n').trim()
+        if (trailing !== '') diagnostic = trailing
+      }
+    } else {
+      const joined = rest.join('\n').trim()
+      if (joined !== '') report = joined
+    }
+  }
+  if (report === undefined) {
+    // Unrecognised/historical content: keep what is not the summary as the body.
+    const fallback = blocks.join('\n').trim()
+    if (fallback !== '') report = fallback
+  }
+  return {
+    ...(summary !== '' ? { summary } : {}),
+    ...(report !== undefined ? { report } : {}),
+    ...(structured !== undefined ? { structured } : {}),
+    ...(diagnostic !== undefined ? { diagnostic } : {}),
+    text: report ?? summary,
+  }
 }
 
 /**
@@ -395,21 +517,22 @@ function messageOf(seq: number, time: number, data: Record<string, unknown>, to:
       : framed?.[1]
     if (fromName !== undefined && fromName !== '') row.fromName = fromName
   } else if (kind === 'subagent-settled') {
-    const summary = typeof source?.summary === 'string' ? source.summary.trim() : ''
-    const content = textOfContent(data.content).trim()
-    const text = summary !== '' && !content.startsWith(summary) ? summary : content !== '' ? content : summary
-    if (text.trim() === '') return null
+    const fields = settledFieldsOf(source, data.content)
+    if (fields.text.trim() === '') return null
     row = {
       key: `${to}:${seq}:${time}:settled`,
       to,
       seq,
       time,
       kind: 'settled',
-      text,
+      text: fields.text,
+      ...(fields.summary !== undefined ? { summary: fields.summary } : {}),
+      ...(fields.report !== undefined ? { report: fields.report } : {}),
+      ...(fields.structured !== undefined ? { structured: fields.structured } : {}),
+      ...(fields.diagnostic !== undefined ? { diagnostic: fields.diagnostic } : {}),
     }
     const from = source?.senderSessionId
     if (typeof from === 'string' && from !== '') row.from = from
-    if (summary !== '') row.summary = summary
   }
   if (row === null) return null
   return row
@@ -471,12 +594,21 @@ function foldEvent(fold: SessionFold, entry: unknown, sessionId: string): void {
     case 'user/message': {
       const row = messageOf(seq, time, data, sessionId)
       if (row !== null) {
-        // The fold carries the EXCERPT only (see FleetMessageRow.clipped); the
+        // The fold carries EXCERPTS only (see FleetMessageRow.clipped); the
         // full body is re-read on demand by `message()`. Keeping the full text
         // in every live fold would hold a family's whole traffic in memory.
         const cut = clip(row.text, FLEET_MESSAGE_TEXT_MAX)
         row.text = cut.text
         if (cut.cut) row.clipped = true
+        // A settled row's closing message, structured result and diagnostic ride
+        // the same poll, so they share the same excerpt ceiling as the body.
+        for (const field of ['report', 'structured', 'diagnostic'] as const) {
+          const value = row[field]
+          if (value === undefined) continue
+          const clipped = clip(value, FLEET_MESSAGE_TEXT_MAX)
+          row[field] = clipped.text
+          if (clipped.cut) row.clipped = true
+        }
         fold.messages.push(row)
         if (fold.messages.length > MAX_MESSAGES_PER_SESSION) fold.messages.shift()
       }
@@ -539,8 +671,9 @@ function foldEvent(fold: SessionFold, entry: unknown, sessionId: string): void {
 
 /** Apply a batch of events to one session's fold. */
 function foldEvents(fold: SessionFold, events: readonly unknown[], sessionId: string, from = 0): void {
-  for (let index = from; index < events.length; index += 1) foldEvent(fold, events[index], sessionId)
-  fold.count = events.length
+  const start = Math.min(Math.max(0, from), events.length)
+  for (let index = start; index < events.length; index += 1) foldEvent(fold, events[index], sessionId)
+  fold.count = events.length - start
 }
 
 // ---------------------------------------------------------------------------
@@ -685,23 +818,72 @@ function partsOfHead(head: TimelineHeadLike | null): Record<FleetCategoryKey, nu
   }
 }
 
+/** The live `Session` face's event readers (dsh 0.3.0-rc.2). */
+interface SessionEventsFace {
+  /** Whole committed log, fork-inherited prefix included. */
+  snapshotEvents?: () => readonly unknown[]
+  /** Only the events this session owns (everything after the inherited prefix). */
+  ownEvents?: () => readonly unknown[]
+  /** Legacy/plain-object log used by the unit harness. */
+  events?: readonly unknown[]
+  /** Number of leading events inherited from the fork parent. */
+  inheritedEventCount?: unknown
+}
+
+/** Validated fork-inherited event count of a live session (0 when unknown). */
+function inheritedEventCountOf(face: SessionEventsFace): number {
+  const value = asFiniteNumber(face.inheritedEventCount)
+  return value !== undefined && value >= 0 ? Math.floor(value) : 0
+}
+
 /**
- * Committed events of one live session.
+ * This session's OWN committed events (the fork-inherited prefix removed).
  *
- * `Session.snapshotEvents()` is the public read face (dsh-session ≥ 0.2.2-rc.2);
- * `.events` is only kept for the unit harness, whose fake sessions are plain
- * objects.
+ * A `subagent_fork` child's log starts with the parent's events (`snapshotEvents()`
+ * includes them, and `SessionObservation.events` is the whole log too). Folding
+ * that prefix under the CHILD's id used to duplicate the parent's cross-agent
+ * messages and catalog events as if the child had sent them. `Session.ownEvents()`
+ * is the host's cut (it delegates to `snapshotEvents(inheritedEventCount)`); when
+ * a host/plain fake has no `ownEvents`, slice by `inheritedEventCount` instead.
  */
 function eventsOfSession(session: unknown): readonly unknown[] | undefined {
-  const face = session as {
-    snapshotEvents?: () => readonly unknown[]
-    ownEvents?: () => readonly unknown[]
-    events?: readonly unknown[]
-  } | null
+  const face = session as SessionEventsFace | null
   if (face === null || face === undefined) return undefined
   try {
-    if (typeof face.snapshotEvents === 'function') return face.snapshotEvents()
-    if (typeof face.ownEvents === 'function') return face.ownEvents()
+    if (typeof face.ownEvents === 'function') {
+      const own = face.ownEvents()
+      if (Array.isArray(own)) return own
+    }
+  } catch {
+    // Fall through to the range read; a failed ownEvents() must not blank the panel.
+  }
+  const inherited = inheritedEventCountOf(face)
+  try {
+    if (typeof face.snapshotEvents === 'function') {
+      const all = face.snapshotEvents()
+      return Array.isArray(all) ? all.slice(inherited) : undefined
+    }
+  } catch {
+    return undefined
+  }
+  return Array.isArray(face.events) ? face.events.slice(inherited) : undefined
+}
+
+/**
+ * The WHOLE committed log of one live session (fork prefix included).
+ *
+ * Only context pricing reads this: a fork child's token-meter surface includes
+ * the inherited events, so their `seq → kind` lookup must see the full log even
+ * though the comms fold only sees own events.
+ */
+function fullEventsOfSession(session: unknown): readonly unknown[] | undefined {
+  const face = session as SessionEventsFace | null
+  if (face === null || face === undefined) return undefined
+  try {
+    if (typeof face.snapshotEvents === 'function') {
+      const all = face.snapshotEvents()
+      if (Array.isArray(all)) return all
+    }
   } catch {
     return undefined
   }
@@ -716,18 +898,29 @@ function eventsOfSession(session: unknown): readonly unknown[] | undefined {
  * so the three readings cannot disagree. A lease without that shape yields
  * `null` instead of a half-filled agent row.
  */
-function distillObservation(
-  value: unknown,
-): { header?: SessionHeaderLike; events: readonly unknown[]; snapshot: unknown } | null {
+interface DistilledObservation {
+  header?: SessionHeaderLike
+  /** The WHOLE observed log; callers cut the inherited prefix with `inheritedEventCount`. */
+  events: readonly unknown[]
+  /** Exact fork-inherited prefix length of {@link events} (clamped to its length). */
+  inheritedEventCount: number
+  snapshot: unknown
+}
+
+function distillObservation(value: unknown): DistilledObservation | null {
   const record = asRecord(value)
   if (record === undefined) return null
   const header = asRecord(record.header)
   const events = Array.isArray(record.events) ? record.events as readonly unknown[] : undefined
   const headerId = asString(header?.id)
   if (header === undefined || headerId === undefined || events === undefined) return null
+  const inheritedRaw = asFiniteNumber(record.inheritedEventCount)
   return {
     header: narrowHeader(header, headerId),
     events,
+    inheritedEventCount: inheritedRaw !== undefined && inheritedRaw >= 0
+      ? Math.min(Math.floor(inheritedRaw), events.length)
+      : 0,
     // `ProjectionSnapshot` ({asOfSeq, values}); absent when the host registered
     // no client-visible unit, which leaves every projection value undefined.
     snapshot: record.projections,
@@ -799,8 +992,8 @@ export class FleetService {
   private readonly coldWarnings = new Map<string, string[]>()
   /** Descendant-catalog reads, every root recent enough to matter. */
   private readonly catalogCache = new Map<string, { at: number; rows: CatalogRow[]; failure?: string }>()
-  private readonly snapshots = new Map<string, { at: number; value: TasksFleetResult }>()
-  private readonly inflight = new Map<string, Promise<TasksFleetResult>>()
+  private readonly snapshots = new Map<string, { at: number; value: FleetSnapshot }>()
+  private readonly inflight = new Map<string, Promise<FleetSnapshot>>()
   /**
    * Per-session seq → event KIND table, for pricing the context-composition bar.
    *
@@ -854,9 +1047,9 @@ export class FleetService {
   }
 
   /** The whole family of one session, ready for the formation view. */
-  async fleet(sessionId: string | undefined): Promise<TasksFleetResult> {
+  async fleet(sessionId: string | undefined): Promise<FleetSnapshot> {
     const started = Date.now()
-    const empty: TasksFleetResult = {
+    const empty: FleetSnapshot = {
       rootId: sessionId ?? '',
       generatedAt: started,
       agents: [],
@@ -920,12 +1113,14 @@ export class FleetService {
   }
 
   /**
-   * Every committed event of one family member, live or cold.
+   * Every committed event OWNED by one family member, live or cold.
    *
    * A live session answers from its in-memory log. A detached one is observed
    * afresh (`projectionMode: 'none'`: the snapshot already carries projections,
    * this read only needs the log) — the cached {@link ColdFacts} keeps the
    * FOLDED result, not the raw events, so it cannot answer this question.
+   * A fork child's inherited prefix is excluded on both paths (it belongs to
+   * the parent): `message()` must only resolve rows of the child's own fold.
    */
   private async eventsOf(sessionId: string): Promise<readonly unknown[] | undefined> {
     const live = this.liveSession(sessionId)
@@ -942,7 +1137,10 @@ export class FleetService {
         signal => observe.call(query, sessionId, { signal, projectionMode: 'none' }),
         COLD_READ_TIMEOUT_MS,
       )
-      return distillObservation(observation)?.events
+      const read = distillObservation(observation)
+      // Only own events: a fork child's log starts with the parent's prefix, and
+      // `message()` must not be able to resolve (or expand) a ghost row from it.
+      return read === null ? undefined : read.events.slice(read.inheritedEventCount)
     } catch {
       return undefined
     } finally {
@@ -951,7 +1149,7 @@ export class FleetService {
   }
 
   /** Assemble one snapshot (no cache reads; the caller owns them). */
-  private async assemble(sessionId: string, started: number): Promise<TasksFleetResult> {
+  private async assemble(sessionId: string, started: number): Promise<FleetSnapshot> {
     const warnings: string[] = []
     const members = await this.familyOf(sessionId, warnings)
     const agents: FleetAgentInfo[] = []
@@ -985,7 +1183,17 @@ export class FleetService {
       if (member.label !== undefined && !descriptions.has(member.id)) descriptions.set(member.id, member.label)
     }
 
-    if (members.length > MAX_AGENTS) warnings.push(`family truncated to ${MAX_AGENTS} agents`)
+    const messageTotal = messages.length
+    const taskTotal = tasks.length
+    const truncatedMessages = messageTotal > MAX_MESSAGES
+    const truncatedTasks = taskTotal > MAX_TASKS
+    const truncatedAgents = members.length > MAX_AGENTS
+    if (truncatedAgents) warnings.push(`family truncated to ${MAX_AGENTS} agents`)
+    // Messages and tasks used to be dropped silently: the client could not tell
+    // a capped list from a complete one. Name the cap (and the real total) in the
+    // warnings; `messageTotal`/`taskTotal` below let the UI say how many are missing.
+    if (truncatedMessages) warnings.push(`messages truncated to ${MAX_MESSAGES} of ${messageTotal}`)
+    if (truncatedTasks) warnings.push(`tasks truncated to ${MAX_TASKS} of ${taskTotal}`)
     if (teamFailure !== undefined) warnings.push(`team board: ${teamFailure}`)
     // Background cold reads from EARLIER polls report here (exactly once): their
     // own request is long gone by the time they finish.
@@ -1004,8 +1212,6 @@ export class FleetService {
 
     messages.sort(compareMessages)
     delegations.sort((a, b) => a.time - b.time)
-    const truncatedMessages = messages.length > MAX_MESSAGES
-    const truncatedTasks = tasks.length > MAX_TASKS
 
     // Per-agent traffic counters (computed once over the merged rows).
     for (const agent of agents) {
@@ -1024,7 +1230,7 @@ export class FleetService {
       agent.counts = { messages: messageCount, delegations: delegationCount, tasks: taskCount }
     }
 
-    const snapshot: TasksFleetResult = {
+    const snapshot: FleetSnapshot = {
       rootId: sessionId,
       generatedAt: Date.now(),
       agents,
@@ -1032,8 +1238,10 @@ export class FleetService {
       delegations,
       tasks: truncatedTasks ? tasks.slice(0, MAX_TASKS) : tasks,
       teamEnabled,
-      truncated: truncatedMessages || truncatedTasks || members.length > MAX_AGENTS,
+      truncated: truncatedMessages || truncatedTasks || truncatedAgents,
       warnings,
+      messageTotal,
+      taskTotal,
       readMs: Date.now() - started,
     }
     this.snapshots.set(sessionId, { at: Date.now(), value: snapshot })
@@ -1267,8 +1475,7 @@ export class FleetService {
       warnings.push(`no session query: ${shortId(member.id)} unreadable`)
       return null
     }
-    interface ColdRead { header?: SessionHeaderLike; events: readonly unknown[]; snapshot: unknown }
-    let read: ColdRead | null = null
+    let read: DistilledObservation | null = null
     let observation: unknown
     try {
       observation = await withDeadline(
@@ -1284,7 +1491,9 @@ export class FleetService {
     }
     if (read === null) return null
     const fold = emptyFold()
-    foldEvents(fold, read.events, member.id)
+    // `SessionObservation.events` is the WHOLE log (inherited fork prefix
+    // included); fold only what this member owns, exactly like the live path.
+    foldEvents(fold, read.events, member.id, read.inheritedEventCount)
     return {
       ...(read.header === undefined ? {} : { header: read.header }),
       snapshot: read.snapshot,
@@ -1498,7 +1707,9 @@ export class FleetService {
    * keeping the events themselves would defeat the point of the cache.
    */
   private eventAt(session: LiveSessionLike, sessionId: string, seq: number): { type: string; data?: unknown } | undefined {
-    const events = eventsOfSession(session)
+    // Context pricing needs the inherited prefix too: a fork child's surface
+    // nodes point at the parent's seqs. Only the comms fold is own-events-only.
+    const events = fullEventsOfSession(session)
     if (!Array.isArray(events)) return undefined
     const cached = this.seqKinds.get(sessionId)
     let kinds: Map<number, { type: string; data?: unknown }>

@@ -44,6 +44,17 @@ export declare function pulseEventItemsOf(rows: readonly CommsRow[], delegations
 export declare function pulseEventGroupOf(item: PulseTimelineItem): Exclude<CommsKindFilter, 'all'>;
 /** Searchable texts of one event (its labels, not the resolved agent names). */
 export declare function pulseEventMatchesOf(item: PulseTimelineItem): readonly (string | undefined)[];
+/**
+ * Body text of one settled notice.
+ *
+ * A current host splits the runtime notice into `report` (the closing message,
+ * or the "no closing message"/"omitted" sentence), `structured` and `diagnostic`.
+ * An older host only ships the whole `text`; fall back to that text with the
+ * already-displayed summary line removed. A short notice used to get an EMPTY
+ * body because the mere presence of `summary` blanked it — only clipped
+ * (`text > 800`) notices got their full text back through the reader.
+ */
+export declare function settledBodyOf(row: CommsRow, summary: string | undefined): string;
 /** One message row of the event stream. */
 export interface CommsEventProps {
     row: CommsRow;

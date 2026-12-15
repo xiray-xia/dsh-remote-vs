@@ -76,6 +76,20 @@ export interface DiffInput {
   oldText: string
   /** Right side (index blob or worktree; '' for a deleted file). */
   newText: string
+  /**
+   * True when the payload was CAPPED (the diff and/or the after-side text is
+   * only a prefix — see `DiffPayload.truncated`, `GIT_CAP`).
+   *
+   * A `git diff | head -c 2 MB` can stop in the middle of a hunk, so the
+   * old→new line mapping no longer holds for everything after the cut. The
+   * positional fallback below would then compare shifted lines and mark
+   * untouched content as changed. With this flag the model renders ONLY the
+   * lines the diff actually mentions (nothing is guessed into alignment); the
+   * view is read-only and hunk actions are blocked by `tab.truncated`.
+   *
+   * Default false: a complete diff builds exactly the model it did before.
+   */
+  truncated?: boolean
 }
 
 /**
@@ -92,64 +106,92 @@ export function buildDiffModel(input: DiffInput): DiffModel {
   const oldLines = splitLines(input.oldText)
   const newLines = splitLines(input.newText)
 
+  const rows: DiffRow[] = []
+  let id = 0
+  if (input.truncated === true) {
+    /**
+     * CAPPED payload: render only what the diff itself states.
+     *
+     * No positional pairing of unmentioned lines (that is the misalignment the
+     * cap creates) and no trailing "everything left is an addition" loop. Each
+     * parsed pair becomes one side's row exactly as git reported it; the
+     * unterminated last hunk contributes what was actually read.
+     */
+    for (const pair of pairs) {
+      const oldDel = pair.oldNum !== null && pair.newNum === null
+      const newAdd = pair.newNum !== null && pair.oldNum === null
+      rows.push({
+        old: pair.old,
+        new: pair.new,
+        oldNum: pair.oldNum,
+        newNum: pair.newNum,
+        inNew: pair.newNum !== null,
+        oldDel,
+        newAdd,
+        id: id++,
+        hunk: -1,
+      })
+    }
+  }
+
   const oldToNew = new Map<number, number | null>()
   for (const pair of pairs) {
     if (pair.oldNum !== null) oldToNew.set(pair.oldNum, pair.newNum)
   }
 
-  const rows: DiffRow[] = []
-  let id = 0
   let j = 1
   const push = (row: Omit<DiffRow, 'id' | 'hunk'>): void => {
     rows.push({ ...row, id: id++, hunk: -1 })
   }
 
-  for (let i = 1; i <= oldLines.length; i++) {
-    const oldText = oldLines[i - 1] as string
-    const paired = oldToNew.has(i) ? oldToNew.get(i) : undefined
-    if (paired === null) {
-      // Deleted line: exists only on the left.
-      push({ old: oldText, new: '', oldNum: i, newNum: null, inNew: false, oldDel: true, newAdd: false })
-      continue
-    }
-    if (paired !== undefined) {
-      // Pure insertions that sit before this anchor line.
-      while (j < paired) {
-        push({ old: '', new: newLines[j - 1] as string, oldNum: null, newNum: j, inNew: true, oldDel: false, newAdd: true })
-        j += 1
+  if (input.truncated !== true) {
+    for (let i = 1; i <= oldLines.length; i++) {
+      const oldText = oldLines[i - 1] as string
+      const paired = oldToNew.has(i) ? oldToNew.get(i) : undefined
+      if (paired === null) {
+        // Deleted line: exists only on the left.
+        push({ old: oldText, new: '', oldNum: i, newNum: null, inNew: false, oldDel: true, newAdd: false })
+        continue
       }
-      const newText = newLines[paired - 1] as string
-      const changed = oldText.replace(/\r$/, '') !== newText.replace(/\r$/, '')
+      if (paired !== undefined) {
+        // Pure insertions that sit before this anchor line.
+        while (j < paired) {
+          push({ old: '', new: newLines[j - 1] as string, oldNum: null, newNum: j, inNew: true, oldDel: false, newAdd: true })
+          j += 1
+        }
+        const newText = newLines[paired - 1] as string
+        const changed = oldText.replace(/\r$/, '') !== newText.replace(/\r$/, '')
+        push({
+          old: oldText,
+          new: newText,
+          oldNum: i,
+          newNum: paired,
+          inNew: true,
+          oldDel: changed,
+          newAdd: changed,
+        })
+        j = paired + 1
+        continue
+      }
+      // A line git did not mention at all: align it positionally.
+      const nextNew = j <= newLines.length ? (newLines[j - 1] as string) : ''
+      const hasNew = j <= newLines.length
+      const changed = hasNew && oldText.replace(/\r$/, '') !== nextNew.replace(/\r$/, '')
       push({
         old: oldText,
-        new: newText,
+        new: nextNew,
         oldNum: i,
-        newNum: paired,
-        inNew: true,
+        newNum: hasNew ? j : null,
+        inNew: hasNew,
         oldDel: changed,
         newAdd: changed,
       })
-      j = paired + 1
-      continue
+      if (hasNew) j += 1
     }
-    // A line git did not mention at all: align it positionally.
-    const nextNew = j <= newLines.length ? (newLines[j - 1] as string) : ''
-    const hasNew = j <= newLines.length
-    const changed = hasNew && oldText.replace(/\r$/, '') !== nextNew.replace(/\r$/, '')
-    push({
-      old: oldText,
-      new: nextNew,
-      oldNum: i,
-      newNum: hasNew ? j : null,
-      inNew: hasNew,
-      oldDel: changed,
-      newAdd: changed,
-    })
-    if (hasNew) j += 1
-  }
-  while (j <= newLines.length) {
-    push({ old: '', new: newLines[j - 1] as string, oldNum: null, newNum: j, inNew: true, oldDel: false, newAdd: true })
-    j += 1
+    while (j <= newLines.length) {
+      push({ old: '', new: newLines[j - 1] as string, oldNum: null, newNum: j, inNew: true, oldDel: false, newAdd: true })
+      j += 1
+    }
   }
 
   // Hunk attribution by line-number range (context rows belong to a hunk too).

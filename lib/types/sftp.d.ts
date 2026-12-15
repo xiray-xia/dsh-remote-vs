@@ -140,8 +140,23 @@ export declare function remotePath(path: string): string;
  * break the header.
  */
 export declare function attachmentHeader(fileName: string): string;
+/**
+ * Host wiring for {@link RemoteFiles} (audit S-13).
+ *
+ * The read budget is a getter, not a number: the Host reads its effective
+ * `readTimeoutMs` per request so a `volatile()` config edit applies to the next
+ * read without remounting the plugin.
+ */
+export interface RemoteFilesOptions {
+    /**
+     * Effective per-read budget in milliseconds. Absent (old call sites and
+     * tests) keeps the pool's 60 s SFTP default instead of silently shortening it.
+     */
+    readTimeoutMs?: () => number;
+}
 export declare class RemoteFiles {
     private readonly pool;
+    private readonly options;
     /**
      * `alias + level` pairs confirmed to exist on the remote (insertion order,
      * oldest evicted first). Only an optimisation: see ensureDir().
@@ -167,7 +182,12 @@ export declare class RemoteFiles {
     private readonly ownedPartials;
     /** alias -> directories that may hold an owned side file (sweep on next write). */
     private readonly orphanDirs;
-    constructor(pool: RemotePool);
+    /**
+     * @param pool - connection pool the file operations ride.
+     * @param options - Host wiring; an old caller that passes nothing keeps the
+     *   pool's own SFTP deadlines (see `withBrowseSftp`'s `timeoutMs` default).
+     */
+    constructor(pool: RemotePool, options?: RemoteFilesOptions);
     list(alias: string, dir: string): Promise<RemoteFileEntry[]>;
     stat(alias: string, file: string): Promise<RemoteFileEntry>;
     read(alias: string, file: string): Promise<RemoteRead>;

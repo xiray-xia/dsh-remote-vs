@@ -318,6 +318,22 @@ export declare class RemotePool {
      * A channel that fell back spends the shared table instead, never both.
      */
     private readonly procSlots;
+    /**
+     * Control (bare) lanes keyed by the connection map they bound (see
+     * `acquireControl`): the shared connection keeps 9 counted + 1 control, the
+     * dedicated subprocess connection 8 + 2. A WeakMap because the connection maps
+     * are stable objects owned by this pool.
+     */
+    private readonly controlGates;
+    /**
+     * Holds that outlived their `Pooled` entry (evicted by `drop` or a link close
+     * while an operation was in flight), keyed by connection map + alias in the
+     * order the entries were evicted. `releaseIn` drains these BEFORE it touches
+     * the current entry, so an old holder's `finally` cannot decrement a successor
+     * connection's hold count (which used to arm a 30-minute idle timer under a
+     * live user). The retired entries are garbage once their count reaches zero.
+     */
+    private readonly retiredHolds;
     /** Per-alias BROWSE SFTP session (see withBrowseSftp). */
     private readonly browsed;
     /** Per-alias connection health for the browser's status chip (see status). */
@@ -345,8 +361,23 @@ export declare class RemotePool {
      * and the alias. One implementation for both transports is the point: the
      * helper dial must not be able to accept a key the pool would refuse (or
      * vice versa) for the same alias.
+     *
+     * The verifier is bound to the endpoint generation it was created for: an
+     * in-flight handshake for the OLD host must not record the old host's key as
+     * the NEW endpoint's pin after the host was edited (`store.update` clears the
+     * pin, `pool.forget` bumps the generation and drops the in-memory copy). Such
+     * a verifier answers `false` (ssh2 aborts the stale handshake) and writes
+     * nothing — neither memory nor store. The endpoint snapshot also catches a
+     * store edit made without `pool.forget` (a sibling process sharing the store).
      */
     hostVerifierFor(alias: string): (key: Buffer) => boolean;
+    /**
+     * The endpoint identity a verifier is created for: the same fields
+     * `store.update` treats as "a new identity claim" (host, port, proxy).
+     */
+    private endpointSnapshot;
+    /** A verifier may only record/judge while its endpoint generation is current. */
+    private verifierStillCurrent;
     /** The store's pinned fingerprint for one alias (undefined when none/unreadable). */
     private storedFingerprint;
     /** Persist a first-seen fingerprint; a failed write degrades to in-memory TOFU. */
@@ -432,15 +463,45 @@ export declare class RemotePool {
      * The command needs a channel slot: a burst of SCM or search calls is exactly
      * how a host runs past `MaxSessions`, where the surplus channels fail instead
      * of queueing. The pool's own housekeeping (`bare`: the setsid probe and the
-     * group kill) is exempt — a kill that waits behind user traffic would be a
-     * worse bug than the one it fixes.
+     * group kill) stays outside the counted budgets — a kill that waits behind
+     * user traffic would be a worse bug than the one it fixes — but takes the
+     * connection's bounded control lane instead (see `runBare`).
      *
      * `opts.lane` picks the budget: network verbs (`git fetch/pull/push/sync`) have
      * their own small one, so a 20-minute push cannot starve the exec slots.
-     * Acquisition and release read the SAME table — a mismatch would leak a slot on
-     * one budget and double-count on the other.
+     * Acquisition and release use the SAME grant object — a mismatch would leak a
+     * slot on one budget and double-count on the other, and (after `drop`) release
+     * a successor generation's row.
      */
     exec(alias: string, command: string, opts?: ExecOptions): Promise<RemoteExecResult>;
+    /**
+     * Run one `bare` control command through the connection's bounded control
+     * lane (see {@link SHARED_CONTROL_LIMIT}).
+     *
+     * Every bare `conn.exec` goes through here: the setsid probe (non-blocking,
+     * `tryAcquireControl`), the group kill, `execControl`, and the caller-supplied
+     * bare probe (`test`). The lane is bounded per connection so a burst of
+     * simultaneous timeouts cannot open more bare channels than the server's
+     * remaining `MaxSessions` allowance; a kill that finds the lane busy queues
+     * (bounded by {@link CONTROL_WAIT_MS}) and a probe simply stands down.
+     *
+     * A lane timeout is returned as a result with `error` (callers decide whether
+     * to retry or report); this method never throws for it — so the kill path can
+     * always observe the failure instead of losing it in a floating promise.
+     */
+    private runBare;
+    /**
+     * Deliver one group signal over the connection's control lane.
+     *
+     * Not `void runExec(...).catch(() => undefined)` any more: a refused channel
+     * open comes back as `result.error` (the promise RESOLVES), so that form
+     * discarded the failure and the remote process group kept running with no
+     * trace. Here a failed attempt is retried once (unless the host was edited
+     * meanwhile — the old pgid belongs to the old host) and, if it still does not
+     * land, reported via console.warn. A plain non-zero exit is reported too: the
+     * signal ran but may not have reached a live group (ESRCH/EPERM).
+     */
+    private signalGroup;
     /** The channel budget an exec spends, by lane (see `ExecOptions.lane`). */
     private execBudget;
     /**
@@ -510,9 +571,17 @@ export declare class RemotePool {
      * happens after `acquire()`/`tryAcquireSlot()` they all pass the check — the
      * exact "four borrowed slots fill the shared table" shape the cap exists to
      * prevent. The caller rolls the reservation back if the channel does not open.
+     *
+     * Returns the host generation it was reserved in (undefined = cap reached).
+     * `drop()` resets the counter for the NEXT host generation, so a release must
+     * present the generation it reserved: an old overflow channel's release must
+     * not decrement the new host's borrow count.
      */
     private reserveBorrow;
-    /** Give one overflow reservation back (idempotent by the caller's own guards). */
+    /**
+     * Give one overflow reservation back, only if it belongs to the current host
+     * generation (idempotent by the caller's own guards).
+     */
     private releaseBorrow;
     /**
      * Open one exec channel. The caller owns the channel lifecycle.
@@ -543,12 +612,16 @@ export declare class RemotePool {
      * kill on cancel).
      *
      * It rides the SAME connection the channel rides — the dedicated subprocess one
-     * when it is open, else the shared one — and stays outside every channel budget.
-     * The dedicated connection deliberately keeps two of its `MaxSessions` slots
-     * free for exactly this (see {@link PROC_CHANNEL_LIMIT}), and on the shared
-     * connection the reserved `bare` slot is the equivalent. A kill that queued
-     * behind a full budget was the original defect: four background shells held
-     * every slot and the TERM never reached the remote process.
+     * when it is open, else the shared one — and stays outside every counted channel
+     * budget. The dedicated connection deliberately keeps two of its `MaxSessions`
+     * slots free for exactly this (see {@link PROC_CHANNEL_LIMIT}), and on the shared
+     * connection the reserved `bare` slot is the equivalent. Both are enforced by
+     * the bounded control lane (`runBare`): a kill that queued behind a full counted
+     * budget was the original defect, and a kill storm must not walk past
+     * `MaxSessions` either. A kill that finds the control lane busy queues for it
+     * instead of being refused; if it still cannot land, `reportControl` says so
+     * (the subprocess runtime ignores this promise's value, so silence would be a
+     * lost cancel).
      *
      * It never dials the DEDICATED connection: if that link is not pooled (the
      * channel fell back, or it was idle-evicted) the control command rides the
@@ -562,13 +635,23 @@ export declare class RemotePool {
      * channels, but "usually fits" is not "always fits" — a stray transient channel
      * or a link blip can make the channel open fail. A cancel that cannot reach the
      * remote process is worse than a cancel that rides the wrong connection, so a
-     * connection-level failure retries ONCE on the shared connection's reserved
-     * `bare` slot. A plain command failure (kill's own non-zero exit) is returned
-     * as-is: retrying it would just send the same signal twice.
+     * connection-level failure retries ONCE on the shared connection's `bare` slot.
+     * A plain command failure (kill's own non-zero exit) is returned as-is:
+     * retrying it would just send the same signal twice.
      */
     execControl(alias: string, command: string, opts?: {
         timeoutMs?: number;
     }): Promise<RemoteExecResult>;
+    /**
+     * Record a control command that did not succeed.
+     *
+     * `execControl`'s caller in `p2/ssh-proc.ts` fires it as `void ...catch(() =>
+     * undefined)` and ignores the resolved value, so a refused channel-open or a
+     * control-lane timeout used to vanish. The result is returned unchanged; this
+     * only makes the failure visible. Transport errors, timeouts and a non-zero
+     * `kill` exit (ESRCH/EPERM) are all reported.
+     */
+    private reportControl;
     /**
      * Open one direct-tcpip channel to a TCP target reachable FROM the remote
      * host (`ssh -L` semantics). The caller owns the channel lifecycle.
@@ -710,6 +793,11 @@ export declare class RemotePool {
      *
      * `slots` defaults to the SHARED connection's exec budget — the table every
      * caller meant before the lanes existed; dedicated-lane callers pass theirs.
+     *
+     * Returns a {@link SlotGrant} bound to the exact `Slots` object the slot came
+     * from; the caller MUST release that grant (not look the row up by alias), so
+     * a `drop()` + redial in between cannot make an old holder decrement or hand a
+     * slot to the successor generation's table.
      */
     private acquireSlot;
     /**
@@ -732,13 +820,48 @@ export declare class RemotePool {
      * one channel the transfer would have used anyway. A queued waiter also blocks
      * the attempt on purpose — it has been waiting longer, and stealing its slot
      * would just move the wait.
+     *
+     * Returns the grant the caller must pass back to `releaseSlot` (undefined when
+     * nothing was taken).
      */
     private tryAcquireSlot;
     /** Reject every queued slot waiter of one alias (called by `drop`). */
     private rejectSlotWaiters;
-    /** Give a slot back to its budget, handing it straight to the longest waiter. */
+    /**
+     * Give a slot back to the budget it was granted from, handing it straight to
+     * that row's longest waiter.
+     *
+     * Identity, not alias lookup: after `drop()` the alias' row has been replaced
+     * (or is absent) and the grant's `state` is the ORPHANED old row. Decrementing
+     * that old row is correct (its in-flight channels are ending with the old
+     * connection) and it must never `shift` a waiter off the successor's row or
+     * delete the successor's row. The map cleanup only fires when the map still
+     * points at the same object — an old row that reaches zero simply disappears
+     * with its last reference.
+     */
     private releaseSlot;
     private slotState;
+    /** The control-lane ceiling for one connection class (see {@link SHARED_CONTROL_LIMIT}). */
+    private controlLimit;
+    /** The control-lane row for (connection map, alias). */
+    private controlState;
+    /**
+     * Take one control-lane slot without waiting; undefined when the lane is busy.
+     * Used by the setsid probe: a probe is an optimization and must not queue a
+     * user operation behind a kill window — when the lane is busy it stands down
+     * (false, not cached) and the command runs unwrapped until the next exec.
+     */
+    private tryAcquireControl;
+    /**
+     * Take one control-lane slot, queueing FIFO for it when the lane is full.
+     * Used by group kills / execControl: these must never be refused, so they wait
+     * up to {@link CONTROL_WAIT_MS} rather than open a channel past `MaxSessions`.
+     */
+    private acquireControl;
+    /** Hand a control-lane slot to the longest-queued kill, or give it back. */
+    private releaseControl;
+    /** Reject every queued control waiter of one alias and forget its lane row (called by `drop`). */
+    private rejectControlWaiters;
     /**
      * Whether this alias offers a util-linux-style `setsid --wait` — the only
      * shape that both detaches the command into its own session AND reports its
@@ -766,6 +889,8 @@ export declare class RemotePool {
      * this codebase retries rather than blacklisting; so does this one now.
      */
     private supportsSetsid;
+    /** The one-shot `setsid` probe, under the control lane (non-blocking). */
+    private probeSetsid;
     /** Hold the connection against idle eviction (balanced by release). */
     private hold;
     private holdIn;
@@ -787,7 +912,27 @@ export declare class RemotePool {
      * still symmetric (one increment, one decrement).
      */
     private countChannel;
+    /**
+     * Give one connection hold back.
+     *
+     * Holds are attributed to the OLDEST outstanding entry of this (map, alias),
+     * not blindly to `map.get(alias)`: `drop()` and a link close evict a `Pooled`
+     * entry while operations still hold it, and a successor entry for the same
+     * alias starts at zero. Retired entries stay on a small ledger until their
+     * holds drain (see `evictFrom`), so an old holder's release decrements the old
+     * entry (or an older one), never the successor's count — a successor's hold
+     * can only be decremented by a release after every older hold is gone, so it
+     * can never be undercounted (and idle-evicted while a user still holds it).
+     */
     private releaseIn;
+    /** Arm the 30-minute idle eviction for an entry with no live holds. */
+    private armIdle;
+    /** Remember an entry evicted while operations still held it (see `releaseIn`). */
+    private rememberRetiredHold;
+    /** The oldest retired entry of this (map, alias) that still has an outstanding hold. */
+    private oldestRetiredHold;
+    /** Remove a drained retired entry from the ledger. */
+    private dropRetiredHold;
     private acquire;
     /** `acquire` for the dedicated PTY connection map. */
     private acquireShell;

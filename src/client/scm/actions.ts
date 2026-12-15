@@ -9,7 +9,7 @@
  */
 import { REMOTE_API } from '../../protocol.ts'
 import type { GitBranch, GitCommit, GitCommitFile, GitRemote, GitStash, GitStatusDetail, RemoteExecResult, RemoteFileEntry, RemoteRead } from '../../protocol.ts'
-import { assertRef, messageCommand, parseLog, parseMessage, shQuote } from '../../git-format.ts'
+import { assertRef, messageCommand, parseLog, parseMessage, parseStatusHead, shQuote } from '../../git-format.ts'
 import {
   addRemoteCommand,
   allBranchesCommand,
@@ -73,6 +73,7 @@ import { api, gitTimeoutMs, type ExecLane, type RequestOptions } from '../api.ts
 import { isRequestAbort } from '../request-gate.ts'
 import { appendExecOutput, networkBudgetMs, networkCommands, type PushTarget } from '../exec-output.ts'
 import { timeoutSeconds } from '../../timeouts.ts'
+import { diffByteLength } from '../ai-review.ts'
 
 /** Error carrying a message already fit for the UI. */
 export class GitOpError extends Error {}
@@ -322,22 +323,12 @@ export async function loadHead(
     background: true,
     ...(signal === undefined ? {} : { signal }),
   })
-  const first = (out.split('\0')[0] ?? out.split('\n')[0] ?? '').replace(/^## /, '').trim()
-  // An empty repository reports `## No commits yet on <branch>`: the branch name
-  // lives AFTER the words, and the generic pattern below would read "No".
-  const unborn = /^No commits yet on (\S+)$/.exec(first)
-  if (unborn !== null) return { branch: unborn[1] as string, detached: false, ahead: 0, behind: 0 }
-  if (first === '' || first.startsWith('HEAD (no branch')) return { branch: 'HEAD', detached: true, ahead: 0, behind: 0 }
-  const match = /^([^\s.]+(?:\.\.\.[^\s[]+)?)(?: \[(?:ahead (\d+))?(?:, )?(?:behind (\d+))?\])?/.exec(first)
-  if (match === null) return { branch: first, detached: false, ahead: 0, behind: 0 }
-  const name = match[1] as string
-  const detached = name === 'HEAD' || name.startsWith('HEAD ')
-  return {
-    branch: detached ? 'HEAD (detached)' : (name.includes('...') ? (name.split('...')[0] as string) : name),
-    detached,
-    ahead: match[2] === undefined ? 0 : Number(match[2]),
-    behind: match[3] === undefined ? 0 : Number(match[3]),
-  }
+  const first = out.split('\0')[0] ?? out.split('\n')[0] ?? ''
+  // One parser for the `## …` header: the old local regex stopped at the first
+  // '.', so `release.1.2026` parsed as `release` and its `[ahead/behind]` block
+  // never matched (`git-format.parseStatusHead` already handled dots/unborn/
+  // detached for `parseStatus`; `loadHead` now shares it instead of drifting).
+  return parseStatusHead(first)
 }
 
 /** Both sides of a diff plus the diff itself. */
@@ -376,6 +367,13 @@ export async function loadDiff(alias: string, root: string, path: string, staged
   }
   const diffOut = await run(alias, diffCommand(root, { staged, path }))
   const diff = diffOut.stdout
+  /**
+   * `diffCommand` caps its stdout with `head -c GIT_CAP` (BYTES) and `run`
+   * sees head's exit 0, so a cut patch would otherwise look complete. Measure
+   * UTF-8 bytes, not string length: a CJK-heavy diff is ~3× shorter in code
+   * units and a `.length` check would report "complete" for a cut patch.
+   */
+  const diffTruncated = diffByteLength(diff) >= GIT_CAP
   if (/^Binary files .* differ$/m.test(diff) || diff.includes('GIT binary patch')) {
     return { diff, oldText: '', newText: '', unsupported: true }
   }
@@ -407,7 +405,10 @@ export async function loadDiff(alias: string, root: string, path: string, staged
     oldText: stripTrailingNewline(oldText),
     newText: stripTrailingNewline(newText),
     unsupported: false,
-    truncated,
+    // `truncated` also covers the after-side 8 MiB read cap (that pane must be
+    // read-only); `diffTruncated` makes the same flag cover a capped PATCH, so
+    // the view refuses hunk writes and the model stops positionally guessing.
+    truncated: truncated || diffTruncated,
     ...(mtime === undefined ? {} : { mtime, size }),
   }
 }
@@ -441,6 +442,9 @@ export async function loadCommitFileDiff(alias: string, root: string, hash: stri
     oldText: stripTrailingNewline(oldText),
     newText: stripTrailingNewline(newText),
     unsupported: /^Binary files .* differ$/m.test(out.stdout),
+    // Same `head -c` cap as the worktree diff: a commit with a huge file
+    // patch arrives cut and must be marked read-only (S-16).
+    truncated: diffByteLength(out.stdout) >= GIT_CAP,
   }
 }
 
@@ -754,6 +758,10 @@ export async function streamPatchGenerate(
 ): Promise<{ result: RemoteExecResult; output: string }> {
   let output = ''
   const result = await api.execStream(alias, patchGenerateCommand(root, kind, fileName), longTimeoutMs(), {
+    // The unary fallback goes through `run`, whose default lane is `git`; the
+    // streamed path must name the same channel or it parks a shared exec slot
+    // for the whole (up to 20-minute) patch budget.
+    lane: 'git',
     ...(handlers.signal === undefined ? {} : { signal: handlers.signal }),
     onData: (stream, text) => {
       output = appendExecOutput(output, text)
@@ -898,7 +906,7 @@ export async function searchFiles(
   const cap = Math.min(Math.max(Math.floor(limit), 1), 400)
   const pattern = `*${clean}*`
   const prunes = NAME_PRUNE_DIRS.map(name => `-g ${shQuote(`!**/${name}/**`)}`).join(' ')
-  const rg = `rg --files --no-ignore --hidden --iglob ${shQuote(pattern)} ${prunes} ${shQuote(root)} 2>/dev/null`
+  const rg = `rg --files --no-ignore --hidden --iglob ${shQuote(pattern)} ${prunes} ${shQuote(root)}`
   // `-printf '%p\t%y'` carries the entry type, because `find -print` never emits
   // a trailing slash for directories — the old `line.endsWith('/')` test could
   // therefore never be true and every hit was reported as a file (so a directory
@@ -907,10 +915,40 @@ export async function searchFiles(
   // prints bare paths (files only), which the parser below already tolerates.
   const find = `find ${shQuote(root)} -maxdepth ${depth} `
     + `\\( ${NAME_PRUNE_DIRS.map(name => `-name ${shQuote(name)}`).join(' -o ')} \\) -prune -o `
-    + `\\( -type f -o -type d \\) -iname ${shQuote(pattern)} -printf '%p\\t%y\\n' 2>/dev/null`
-  const command = `if command -v rg >/dev/null 2>&1; then ${rg}; else ${find}; fi | head -n ${cap + 1}`
-  const out = await tryRun(alias, command, 90_000)
-  const lines = out.split('\n').map(line => line.trim()).filter(line => line !== '')
+    + `\\( -type f -o -type d \\) -iname ${shQuote(pattern)} -printf '%p\\t%y\\n'`
+  /**
+   * The old `… 2>/dev/null | head` reported head's exit 0 for every failure:
+   * an invalid glob or a missing scope read as "no matching files". Keep the
+   * cap (head still stops a huge walk early) but park the tool's own status in
+   * a temp file, forward its stderr, and exit with THAT status — `searchFiles`
+   * can then tell "no match" (rg exit 1, empty stderr) from a real error.
+   */
+  const command = [
+    `d=$(mktemp -d) || exit 1`,
+    `trap 'rm -rf "$d"' 0 1 2 15`,
+    `if command -v rg >/dev/null 2>&1; then`,
+    `  { ${rg} 2>"$d/err"; printf '%s' $? > "$d/st"; } | head -n ${cap + 1}`,
+    `else`,
+    `  { ${find} 2>"$d/err"; printf '%s' $? > "$d/st"; } | head -n ${cap + 1}`,
+    `fi`,
+    `cat "$d/err" >&2`,
+    `st=$(cat "$d/st" 2>/dev/null)`,
+    `[ -n "$st" ] || st=1`,
+    `rm -rf "$d"`,
+    `exit "$st"`,
+  ].join('\n')
+  const result = await api.exec(alias, command, 90_000, {}, 'git')
+  const lines = result.stdout.split('\n').map(line => line.trim()).filter(line => line !== '')
+  if (!result.success && lines.length === 0) {
+    const detail = result.stderr.trim()
+    // `rg` exits 1 when there is simply no match (stderr empty): that is a
+    // result, not an error. A real diagnosis or a transport failure is thrown
+    // so SearchView's catch shows it instead of "no matching files".
+    if (detail !== '') throw new GitOpError(detail)
+    if (result.exitCode !== 1) {
+      throw new GitOpError(result.error ?? (result.timedOut ? 'search timed out' : `search failed [exit code: ${result.exitCode ?? '?'}]`))
+    }
+  }
   const truncated = lines.length > cap
   const base = root.replace(/\/+$/, '')
   const hits: SearchHit[] = []

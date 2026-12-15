@@ -547,18 +547,17 @@ export function ChangesDock(props: ChangesDockProps): React.ReactNode {
     ? loadTurnRevertedPaths(sessionId, turnView.turn)
     : EMPTY_REVERTED_PATHS
   /**
-   * 撤销后文件又有新改动时收回隐藏结论（审核 NIT-1）：该路径同时出现在会话
-   * 累计列表里，就不再按「本轮已撤销」隐藏。只交叉已有列表、不发请求，记账
-   * 本身（localStorage）不动，文件再回到基线时隐藏结论自然恢复。
+   * 隐藏只认**这一轮自己的撤销记账**，不再拿 `sessionFiles` 去解除（审核 S-25）：
+   * 同一文件在更早的轮次也改过时，撤销本轮后它相对会话基线仍然 dirty、累计列表里
+   * 当然还在——旧条件（「累计列表有它就取消隐藏」）会把刚撤掉的本轮行连同旧计数又
+   * 画回来。本轮视图是冻结的，撤销后的新改动属于下一轮，会在下一轮的视图出现，
+   * 不需要在这里反悔。
    */
-  const revertedPaths = recordedRevertedPaths.size === 0
-    ? recordedRevertedPaths
-    : new Set([...recordedRevertedPaths].filter(path => !sessionFiles.some(file => file.path === path)))
   /**
    * 可见行：宿主冻结的行里去掉"本轮已撤销"的那些。文件数、`+a −b`、✓ 的分母、
    * 「下一个未审阅」都必须用这一份，否则会留下"列表只剩一行、合计还是三行"的残影。
    */
-  const turnRows = turnMode ? visibleTurnRows(turnFiles, revertedPaths) : undefined
+  const turnRows = turnMode ? visibleTurnRows(turnFiles, recordedRevertedPaths) : undefined
   const files = turnMode ? (turnRows?.visible ?? []) : sessionFiles
   /** 被隐藏的行数（仅本轮模式；>0 时面板给一句说明）。 */
   const hiddenRows = turnRows?.hidden ?? 0
@@ -1227,6 +1226,7 @@ export function ChangesDock(props: ChangesDockProps): React.ReactNode {
             && summary?.unavailable === undefined
             && summary?.pending !== true
             && turnView?.pending !== true
+            && turnView?.truncated !== true
             && hiddenRows === 0 && (
             <div className="rvs-changes-note">{turnMode ? t('changes.turnEmpty') : t('changes.empty')}</div>
           )}
@@ -1305,7 +1305,17 @@ export function ChangesDock(props: ChangesDockProps): React.ReactNode {
           */}
           {turnMode
             ? (turnView?.truncated === true
-              && <div className="rvs-changes-note rvs-changes-turnnote">{t('changes.turnPartial')}</div>)
+              && (
+                <div className="rvs-changes-note rvs-changes-turnnote" title={turnView.reason}>
+                  {t('changes.turnPartial')}
+                  {/*
+                    A coalesced turn boundary (S-23) carries its own reason: the
+                    shared "partial" sentence cannot say that a whole boundary
+                    was skipped. Any other `reason` here rides along the same way.
+                  */}
+                  {turnView.reason === undefined ? '' : ` · ${turnView.reason}`}
+                </div>
+              ))
             : (summary?.truncated === true
               && <div className="rvs-changes-note">{t('changes.truncated')}</div>)}
           {/*

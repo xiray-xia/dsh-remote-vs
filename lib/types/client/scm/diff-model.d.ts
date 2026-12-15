@@ -31,6 +31,20 @@ export interface DiffInput {
     oldText: string;
     /** Right side (index blob or worktree; '' for a deleted file). */
     newText: string;
+    /**
+     * True when the payload was CAPPED (the diff and/or the after-side text is
+     * only a prefix — see `DiffPayload.truncated`, `GIT_CAP`).
+     *
+     * A `git diff | head -c 2 MB` can stop in the middle of a hunk, so the
+     * old→new line mapping no longer holds for everything after the cut. The
+     * positional fallback below would then compare shifted lines and mark
+     * untouched content as changed. With this flag the model renders ONLY the
+     * lines the diff actually mentions (nothing is guessed into alignment); the
+     * view is read-only and hunk actions are blocked by `tab.truncated`.
+     *
+     * Default false: a complete diff builds exactly the model it did before.
+     */
+    truncated?: boolean;
 }
 /**
  * Build the render model. `rows` always covers both files completely, so a

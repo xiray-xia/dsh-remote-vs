@@ -769,8 +769,9 @@ export declare function toggleUntrackedDir(dirPath: string): Promise<void>;
  * stays up — one hung host call would freeze that key for the rest of the page
  * (the pre-cache code could always re-read, so this is the one regression a
  * shared flight introduces). The bound is generous on purpose: the status read
- * issues its probe and then its two loaders SEQUENTIALLY, so twice the configured
- * git budget plus slack is "stuck", not "slow".
+ * issues its probe and then its two loaders SEQUENTIALLY, so twice the padded
+ * per-round-trip deadline plus slack is "stuck", not "slow". It is derived from
+ * `gitDeadlineMs()` so a change to the S-14 allowance stays consistent.
  *
  * Exported because the panels own their own queues (SCM side lists, history log)
  * and must pass the same bound — a queue without one is a permanent lock waiting

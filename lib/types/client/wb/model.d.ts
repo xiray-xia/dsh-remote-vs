@@ -7,7 +7,7 @@
  * keeps each panel dumb and keeps the derivations in one reviewable place.
  */
 import type { TasksFleetResult } from '../../protocol.ts';
-import { type AgentForest, type AgentNode, type CommsAgent, type CommsRow, type FleetCategoryKey, type FleetModel, type FleetTeam, type Headline, type PartsPart } from './types.ts';
+import { type AgentForest, type AgentNode, type CommsAgent, type CommsRow, type FleetCategoryKey, type FleetModel, type FleetSnapshot, type FleetTeam, type Headline, type PartsPart } from './types.ts';
 import { fromPartyOf } from './format.ts';
 /** Composition buckets in bar order, with the reference's colour palette. */
 export declare const PARTS_ORDER: readonly {
@@ -29,7 +29,7 @@ export declare function commsAgentsOf(snapshot: TasksFleetResult): Map<string, C
 /** Names attested by message envelopes (`from` id → the name it used). */
 export declare function attestedNamesOf(messages: readonly CommsRow[]): Map<string, string>;
 /** Build the whole view model from one host snapshot. */
-export declare function fleetModelOf(snapshot: TasksFleetResult): FleetModel;
+export declare function fleetModelOf(snapshot: FleetSnapshot): FleetModel;
 /** Resolve a participant, with a readable fallback for unknown parties. */
 export declare function agentResolverOf(model: FleetModel, t: (key: string) => string): (party: string) => CommsAgent;
 /** Display label of one node (model + effort if known, else the description). */

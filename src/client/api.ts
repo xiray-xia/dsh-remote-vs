@@ -171,76 +171,150 @@ export interface RequestOptions {
  *
    * Bounds the fetch itself, combined with `signal` (either one cancels).
    * Call sites whose SERVER budget is known and long (git commands, file
-   * reads, archive runs, a helper push) pass their budget + margin here via
-   * `clientDeadlineFor`, so the default foreground tier below never SHORTENS
-   * them. Absent means: foreground requests get the path-tier default, while
-   * background requests (the long git walks) keep waiting on the caller's
-   * signal alone — their bound is the caller's own settle deadline.
+   * reads, archive runs, a helper push) pass their server budget PLUS the
+   * pre-budget allowance here via `clientDeadlineForServerBudget`, so the
+   * default foreground tier below never SHORTENS them. Absent means:
+   * foreground requests get the path-tier default, while background requests
+   * (the long git walks) keep waiting on the caller's signal alone — their
+   * bound is the caller's own settle deadline.
    */
   timeoutMs?: number
 }
 
 /**
+ * How long the Host may spend BEFORE a request's own server budget starts
+ * (audit S-14). `clientDeadlineFor(ms)` adds only the 15 s margin, which is
+ * right only when the budget starts on arrival; every pooled operation starts
+ * it LATER:
+ *
+ * - a channel-slot queue waits up to `CHANNEL_WAIT_MS` = 30 s, then reports
+ *   "host is busy" (pool.ts);
+ * - a cold alias first pays the SSH dial: `READY_TIMEOUT_MS` 45 s + the 5 s
+ *   dial guard;
+ * - the first exec on an alias also runs the one-time setsid probe, itself
+ *   under `CONTROL_TIMEOUT_MS` = 15 s;
+ * - an SFTP operation queues, dials and opens its session
+ *   (`SFTP_OP_TIMEOUT_MS` = 60 s) before the callback's budget starts.
+ *
+ * A client deadline built from `ms` alone therefore fires while the Host is
+ * still inside its own budget. For unary `/exec` that is not a harmless
+ * timeout: the browser abort closes the response, the route reads that as
+ * "the client left" and group-kills the remote command. The client deadline
+ * is only a BACKSTOP, so it must cover the worst pre-budget waits + the
+ * server budget + the usual margin. Each constant mirrors the pool's ceiling;
+ * keep them in step if those change.
+ *
+ * Residual (S-14): the unary route cannot tell a deadline abort from a user
+ * cancel — both are just the response closing — so a request that still
+ * outlives this padded deadline is group-killed exactly as before. The padding
+ * moves that point past the Host's own timeout (which classifies the result);
+ * distinguishing the two properly would need a protocol-level signal, not a
+ * client-only change. Call sites that wrap a server budget in their own
+ * `withDeadline` (store/EditorPane) must use this same helper, or their outer
+ * timer pre-empts the padded api deadline.
+ */
+const SERVER_QUEUE_ALLOWANCE_MS = 30_000
+const SERVER_DIAL_ALLOWANCE_MS = 50_000
+const SERVER_CHANNEL_ALLOWANCE_MS = 10_000
+const EXEC_PROBE_ALLOWANCE_MS = 15_000
+const SFTP_OPEN_ALLOWANCE_MS = 60_000
+
+/**
+ * Client deadline for a server-side budget that begins only after the pool
+ * queued for a slot and (on a cold host) dialed. Exported so a client call
+ * site that wraps a server budget itself uses the same arithmetic.
+ *
+ * @param serverBudgetMs - the budget the Host starts once the operation runs.
+ * @param extraPreBudgetMs - operation-specific setup (setsid probe, SFTP open).
+ */
+export function clientDeadlineForServerBudget(serverBudgetMs: number, extraPreBudgetMs = 0): number {
+  return clientDeadlineFor(
+    serverBudgetMs
+      + SERVER_QUEUE_ALLOWANCE_MS
+      + SERVER_DIAL_ALLOWANCE_MS
+      + SERVER_CHANNEL_ALLOWANCE_MS
+      + extraPreBudgetMs,
+  )
+}
+
+/**
+ * Client deadline for one exec: slot queue + cold dial + the one-time setsid
+ * probe. Exported so the client's outer `withDeadline` guards (store /
+ * EditorPane) use the same arithmetic as the `api.exec` call they wrap.
+ */
+export function execClientDeadlineMs(timeoutMs: number): number {
+  return clientDeadlineForServerBudget(timeoutMs, EXEC_PROBE_ALLOWANCE_MS)
+}
+
+/**
+ * Client deadline for one SFTP operation: slot queue + cold dial + session
+ * open. Exported for the outer `withDeadline` guards around file reads.
+ */
+export function sftpClientDeadlineMs(timeoutMs: number): number {
+  return clientDeadlineForServerBudget(timeoutMs, SFTP_OPEN_ALLOWANCE_MS)
+}
+
+/**
  * Default client-side wait for one FOREGROUND request with no explicit budget
- * (audit S-10).
+ * (audit S-10; arithmetic re-derived for S-14).
  *
- * Before this, a foreground fetch carried only the caller's signal, so one
- * wedged request could sit in `request-gate`'s foreground count for the whole
- * SERVER budget (minutes) and starve every background git walk behind it —
- * background work only pumps while `foregroundCount === 0`. The tiers follow
- * the server budgets on each route, each with the client margin where the
- * server budget is a fixed number, so the server's own (better-classified)
- * error still normally wins and the client deadline is the backstop:
+ * The client deadline is a backstop, never the primary limit: the server's
+ * own (better-classified) error must win, so each tier is the server budget
+ * plus the pre-budget allowance above. Before this, a foreground fetch could
+ * sit in `request-gate`'s foreground count for the whole SERVER budget and
+ * starve every background git walk behind it — background work only pumps
+ * while `foregroundCount === 0` — so a tier must still exist, just one that
+ * cannot pre-empt a legitimate server budget:
  *
- * - exec without a caller budget: the pool's exec default is 60 s → 75 s here;
- * - files: SFTP operations are server-budgeted at 60 s — 120 s backstop
- *   (the editor READ path and file WRITE pass their own longer explicit
- *   budgets at their call sites and are unaffected);
- * - changes: `list` is a ledger-local read, `diff` is one remote git round
- *   trip — 120 s;
- * - everything else (status/hosts polls, local reads, bounded probes whose
- *   server budgets are 8–50 s): 60 s.
+ * - exec without a caller budget: pool exec default 60 s → 180 s here;
+ * - files: SFTP callback 60 s after its session open → 225 s
+ *   (the editor READ path and file WRITE pass their own explicit budgets);
+ * - changes: a diff can read worktree and then the HEAD side (2 × 60 s plus
+ *   the 5 s watchdog) → 130 s base → 235 s here;
+ * - everything else (status/hosts polls, local reads, bounded 15–50 s
+ *   probes such as keygen/deployProbe): 180 s backstop for a cold dial + queue.
  *
  * Long user-initiated operations that are not on these paths (archive
  * compress/extract at a 600 s server budget, a helper push) pass an explicit
  * `timeoutMs` at their call sites below instead of inheriting a tier.
  */
-function foregroundDeadlineMs(path: string): number {
+export function foregroundDeadlineMs(path: string): number {
   const route = path.split('?')[0]
-  if (route === REMOTE_API.exec) return clientDeadlineFor(60_000)
-  if (route === REMOTE_API.files) return 120_000
-  if (route === REMOTE_API.changes) return 120_000
-  return 60_000
+  if (route === REMOTE_API.exec) return execClientDeadlineMs(60_000)
+  if (route === REMOTE_API.files) return sftpClientDeadlineMs(60_000)
+  if (route === REMOTE_API.changes) return clientDeadlineForServerBudget(130_000)
+  return execClientDeadlineMs(60_000)
 }
 
 /**
  * Client wait for an archive compress/extract: the Host wraps `tar` in a
  * 600 s remote-side deadline (`ARCHIVE_TIMEOUT_SECONDS` in routes.ts) and
- * gives the exec the same budget, so the client waits that plus the usual
- * 15 s margin rather than cutting a legitimate large-tree archive at a tier.
+ * gives the exec the same budget. The exec may first queue and dial, so the
+ * client covers that too instead of cutting a legitimate large-tree archive
+ * at the tier.
  */
-const ARCHIVE_CLIENT_DEADLINE_MS = 615_000
+const ARCHIVE_CLIENT_DEADLINE_MS = execClientDeadlineMs(600_000)
 
 /**
  * Client wait for one helper push (`deployPush`): the pipeline's own step
  * budgets (probe 30 s, manifest 15 s, helper install 180 s, rename/cleanup
- * 15 s each — see deploy.ts) sum to ~255 s in the worst case, so a 60–120 s
- * tier would abort pushes the Host is still legitimately working on. The
- * tarball upload itself carries no wall-clock budget server-side (idle
- * watchdog only), so a pathological slow link with every step near its cap
- * can still outwait this bound; the retry's skip-if-same makes that cheap.
+ * 15 s each — see deploy.ts) sum to ~255 s in the worst case. Queue + dial +
+ * the setsid probe are added on top; the tarball upload itself carries no
+ * wall-clock budget server-side (idle watchdog only), so a pathological slow
+ * link with every step near its cap can still outwait this bound; the retry's
+ * skip-if-same makes that cheap.
  */
-const DEPLOY_PUSH_CLIENT_DEADLINE_MS = 300_000
+const DEPLOY_PUSH_CLIENT_DEADLINE_MS = clientDeadlineForServerBudget(300_000, EXEC_PROBE_ALLOWANCE_MS)
 
 /**
  * Client wait for one file WRITE (editor save): server-side the write is
  * only idle-bounded — steady progress keeps it alive indefinitely — so the
- * 120 s `files` tier would cut a legitimate save on a thin link mid-flight.
- * Writes instead get the outer Host bound (+ margin); the side-file +
- * rename protocol means any failure still leaves the original file intact.
- * Metadata ops (mkdir/rm/rename) stay on the tier.
+ * 225 s `files` tier would cut a legitimate save on a thin link mid-flight.
+ * Writes instead get the outer Host bound (+ pre-budget allowance); the
+ * side-file + rename protocol means any failure still leaves the original
+ * file intact. Metadata ops (mkdir/rm/rename) stay on the tier.
  */
-const FILE_WRITE_CLIENT_DEADLINE_MS = clientDeadlineFor(1_800_000)
+const FILE_WRITE_CLIENT_DEADLINE_MS = sftpClientDeadlineMs(1_800_000)
 
 /**
  * Combine a caller signal with a self-imposed deadline.
@@ -702,13 +776,14 @@ export const api = {
       post<{ entries: RemoteFileEntry[] }>(REMOTE_API.files, { op: 'list', alias, path }).then(r => r.entries),
     stat: (alias: string, path: string) =>
       post<{ entry: RemoteFileEntry }>(REMOTE_API.files, { op: 'stat', alias, path }).then(r => r.entry),
-    // The editor read path's client budget (S-10): the SAME `clientDeadlineFor`
-    // the store/EditorPane wrappers use, passed explicitly so the default
-    // foreground tier can never shorten it below the server's read budget.
+    // The editor read path's client budget (S-10, arithmetic in S-14): the
+    // configured read budget PLUS the slot queue, a cold dial and the SFTP
+    // session open, passed explicitly so the default foreground tier can never
+    // shorten it below the server's read budget.
     read: (alias: string, path: string) => post<RemoteRead>(
       REMOTE_API.files,
       { op: 'read', alias, path },
-      { timeoutMs: clientDeadlineFor(fileReadTimeoutMs()) },
+      { timeoutMs: sftpClientDeadlineMs(fileReadTimeoutMs()) },
     ),
     /**
      * Write one file, optionally guarded by the version it was based on.
@@ -870,10 +945,12 @@ export const api = {
    * must not spend the slots every other command waits on. Omitted means the
    * shared exec budget, i.e. what all existing callers get.
    *
-   * The same `timeoutMs` also bounds the CLIENT wait at that budget + margin
-   * (audit S-10), unless `opts.timeoutMs` already says otherwise — a caller
+   * The same `timeoutMs` also bounds the CLIENT wait at that budget + the
+   * pre-budget allowance (slot queue, cold dial, setsid probe) + margin (audit
+   * S-10/S-14), unless `opts.timeoutMs` already says otherwise — a caller
    * that asked the Host for a long budget (a 300 s git walk, a 20-minute
-   * network verb) must not be cut short by the default foreground tier.
+   * network verb) must not be cut short by the default foreground tier, and a
+   * unary abort must never group-kill a command the Host still budgets.
    * Background execs are exempt from the conversion: their client deadline
    * would start counting at ENQUEUE time, before the gate sends them, so a
    * busy foreground could get a queued walk killed by a budget it never
@@ -892,7 +969,7 @@ export const api = {
       },
       opts?.timeoutMs !== undefined || timeoutMs === undefined || opts?.background === true
         ? opts
-        : { ...opts, timeoutMs: clientDeadlineFor(timeoutMs) },
+        : { ...opts, timeoutMs: execClientDeadlineMs(timeoutMs) },
     )
       .then((result) => {
         // A worktree-changing git verb (discard / checkout / stash apply …) runs
@@ -1181,27 +1258,27 @@ export const api = {
   git: {
     async status(alias: string, path: string): Promise<GitStatus> {
       const timeoutMs = gitTimeoutMs()
-      const r = await post<RemoteExecResult>(REMOTE_API.exec, { alias, command: statusCommand(path), timeoutMs }, { timeoutMs: clientDeadlineFor(timeoutMs) })
+      const r = await post<RemoteExecResult>(REMOTE_API.exec, { alias, command: statusCommand(path), timeoutMs }, { timeoutMs: execClientDeadlineMs(timeoutMs) })
       throwIfGitFailed(r, timeoutMs)
       return parseStatus(r.stdout)
     },
     async log(alias: string, path: string, max: number, branch?: string, skip?: number): Promise<GitCommit[]> {
       const timeoutMs = gitTimeoutMs()
-      const r = await post<RemoteExecResult>(REMOTE_API.exec, { alias, command: logCommand(path, max, branch, skip), timeoutMs }, { timeoutMs: clientDeadlineFor(timeoutMs) })
+      const r = await post<RemoteExecResult>(REMOTE_API.exec, { alias, command: logCommand(path, max, branch, skip), timeoutMs }, { timeoutMs: execClientDeadlineMs(timeoutMs) })
       throwIfGitFailed(r, timeoutMs)
       return parseLog(r.stdout)
     },
     async branches(alias: string, path: string, current: string): Promise<GitBranch[]> {
       const timeoutMs = gitTimeoutMs()
-      const r = await post<RemoteExecResult>(REMOTE_API.exec, { alias, command: branchesCommand(path), timeoutMs }, { timeoutMs: clientDeadlineFor(timeoutMs) })
+      const r = await post<RemoteExecResult>(REMOTE_API.exec, { alias, command: branchesCommand(path), timeoutMs }, { timeoutMs: execClientDeadlineMs(timeoutMs) })
       throwIfGitFailed(r, timeoutMs)
       return parseBranches(r.stdout, current)
     },
     async show(alias: string, path: string, ref: string): Promise<GitShow> {
       const timeoutMs = gitTimeoutMs()
       const [message, stat] = await Promise.all([
-        post<RemoteExecResult>(REMOTE_API.exec, { alias, command: messageCommand(path, ref), timeoutMs }, { timeoutMs: clientDeadlineFor(timeoutMs) }),
-        post<RemoteExecResult>(REMOTE_API.exec, { alias, command: statCommand(path, ref), timeoutMs }, { timeoutMs: clientDeadlineFor(timeoutMs) }),
+        post<RemoteExecResult>(REMOTE_API.exec, { alias, command: messageCommand(path, ref), timeoutMs }, { timeoutMs: execClientDeadlineMs(timeoutMs) }),
+        post<RemoteExecResult>(REMOTE_API.exec, { alias, command: statCommand(path, ref), timeoutMs }, { timeoutMs: execClientDeadlineMs(timeoutMs) }),
       ])
       throwIfGitFailed(message, timeoutMs)
       throwIfGitFailed(stat, timeoutMs)

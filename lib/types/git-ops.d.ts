@@ -118,10 +118,13 @@ export type PatchKind = 'unstaged' | 'staged' | 'all';
 /**
  * Assert a patch destination: one plain file name in the repository root.
  *
- * The client's `patchFileName` already normalises what the user typed, but the
- * command builder is the server-side boundary — an old client (or a direct
- * exec call) must never get a separator, `..` or a control character into the
- * shell word for the destination.
+ * The client's `patchFileName` already normalises what the user typed; this
+ * builder is the second check inside the SAME client bundle. It is NOT a
+ * server-side boundary: the command is generated in the browser, `lib/client.js`
+ * is cached by the host snapshot, and `/exec` accepts any command. An old cached
+ * client bundle keeps sending the old command until the page is refreshed, and a
+ * direct exec caller could run anything anyway — so this protects only callers
+ * running this refreshed bundle. Release notes must say "refresh/reload the page".
  */
 export declare function assertPatchFileName(name: string): string;
 /**
@@ -134,8 +137,13 @@ export declare function assertPatchFileName(name: string): string;
  * old `> name` redirect followed symlinks and truncated their target. A
  * checked regular file (or an absent path) is then replaced with `mv`
  * (rename): renaming over a symlink replaces the link itself and never writes
- * through it. Those checks are in the command, not only in the client's stat
- * preflight, so an old client or a direct exec call cannot bypass them.
+ * through it. Those checks repeat in the command, because the client's stat
+ * preflight is a separate round trip and can go stale. Like every command here
+ * they ship inside `lib/client.js`: a browser still holding the previous bundle
+ * (before a refresh) sends the previous command and is NOT covered, and the
+ * generic host `/exec` has no patch-specific check. The builder also asks for
+ * `mv -T` when the remote `mv` supports it (GNU / newer BusyBox), closing the
+ * final check→rename window; the probe and its portable fallback are below.
  *
  * Deliberately NOT `capped()`: the read-only builders cap their captured
  * stdout for the sidebar, and a capped patch file would be silently
@@ -173,6 +181,12 @@ export declare function commitPatchCommand(workdir: string, ref: string): string
  * as an all-added file. Passing both paths to `git show -M` lets git report
  * the rename the commit actually recorded. Restricted to `paths` so a giant
  * commit still ships one file.
+ *
+ * `--first-parent` is required for MERGE commits: without it `git show` prints
+ * a combined diff, which does not match a single path subtree at all (measured:
+ * the same merge that lists `b.txt` in `commitFilesCommand` answers an EMPTY
+ * patch here). The old-side read in `loadCommitFileDiff` already uses `${hash}^`
+ * (the first parent), so both sides agree.
  */
 export declare function commitFileDiffCommand(workdir: string, ref: string, paths: readonly string[]): string;
 /** One file's content at a revision (`rev` may also be `:0` for the index). */

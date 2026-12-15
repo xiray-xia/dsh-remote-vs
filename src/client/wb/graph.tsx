@@ -358,7 +358,10 @@ function teamMemberOf(team: FleetTeam | null, sessionId: string): FleetTeamMembe
 function teammateNameOf(team: FleetTeam | null, node: AgentNode): string | undefined {
   if (node.isCurrent) return undefined
   const member = teamMemberOf(team, node.id)
-  return member !== null && member.role === 'teammate' ? member.name : undefined
+  if (member === null || member.role !== 'teammate') return undefined
+  // The card already prints `node.label`; only add the duty line when the team
+  // name differs, or the same text is rendered twice (once for screen readers).
+  return member.name !== node.label ? member.name : undefined
 }
 
 function memberIdByName(team: FleetTeam | null, name: string | undefined): string | undefined {
@@ -666,7 +669,7 @@ function AgentInspector(props: InspectorProps): ReactElement {
                   ? tOr(t, 'fleet.role.lead', '主控')
                   : tOr(t, 'fleet.role.teammate', '队友')}
               </span>
-              {member.phase !== 'active'
+              {member.phase !== undefined && member.phase !== 'active'
                 ? (
                   <span className={'lc-agents-badge' + (member.phase === 'failed' ? ' lc-agents-badge-err' : '')}>
                     {member.phase === 'failed'
@@ -919,8 +922,9 @@ const inspected: AgentNode | undefined = pinnedNode
     ev.preventDefault()
     select(id)
   }
-  const continuable = inspected !== undefined
-    && (teamMemberOf(team, inspected.id) !== null || model.agents.get(inspected.id)?.role === 'teammate')
+  // Delegation mode is the host's own truth for "can take a follow-up turn"
+  // (`one-shot` children are not continuable, even when they belong to a team).
+  const continuable = inspected !== undefined && model.agents.get(inspected.id)?.mode === 'continuable'
 
   return (
     <div className="lc-card lc-agents lc-agents-compact">

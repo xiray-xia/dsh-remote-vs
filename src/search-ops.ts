@@ -330,14 +330,41 @@ export function contentSearchCommand(dir: string, query: string, options: Conten
     `-e ${shQuote(pattern)}`,
     shQuote(assertRemoteDir(dir)),
   ].filter(part => part !== '')
-  const grep = `${grepParts.join(' ')} 2>/dev/null`
-  const rg = `${rgParts.join(' ')} 2>/dev/null`
-  // The chosen tool is announced on stderr, OUTSIDE each branch's `2>/dev/null`:
-  // the panel has to know whether `rg` actually ran, because some exclusion
-  // patterns are only expressible there. Without this the warning was shown even
-  // on a host with ripgrep — a caveat about a fallback nobody used.
+  const grep = grepParts.join(' ')
+  const rg = rgParts.join(' ')
+  // The chosen tool is announced on stderr, OUTSIDE the tool's own captured
+  // stderr: the panel has to know whether `rg` actually ran, because some
+  // exclusion patterns are only expressible there. Without this the warning was
+  // shown even on a host with ripgrep — a caveat about a fallback nobody used.
   const announce = (tool: string): string => `printf '${SEARCH_TOOL_PREFIX}${tool}\\n' >&2;`
-  return `if command -v rg >/dev/null 2>&1; then ${announce('rg')} ${rg}; else ${announce('grep')} ${grep}; fi | cut -c1-${lineChars} | head -n ${max + 1}`
+  /**
+   * Keep the tool's real exit status AND its diagnostics.
+   *
+   * The old `… 2>/dev/null | cut | head` pipeline reported `head`'s exit 0 for
+   * every failure, so an invalid regex / a missing scope came back as "no
+   * results" with the diagnosis discarded. The tool now writes its stderr to a
+   * temp file and its `$?` to a status file while its stdout still runs through
+   * the `cut`/`head` caps (head can stop a runaway search early). The wrapper
+   * then forwards stderr, exits with the tool's OWN status, and the client can
+   * tell "no match" (rg/grep exit 1, stderr empty) from a real error (exit 2 +
+   * stderr). `trap` removes the temp directory when the search is aborted.
+   */
+  return [
+    `d=$(mktemp -d) || exit 1`,
+    `trap 'rm -rf "$d"' 0 1 2 15`,
+    `if command -v rg >/dev/null 2>&1; then`,
+    `  ${announce('rg')}`,
+    `  { ${rg} 2>"$d/err"; printf '%s' $? > "$d/st"; } | cut -c1-${lineChars} | head -n ${max + 1}`,
+    `else`,
+    `  ${announce('grep')}`,
+    `  { ${grep} 2>"$d/err"; printf '%s' $? > "$d/st"; } | cut -c1-${lineChars} | head -n ${max + 1}`,
+    `fi`,
+    `cat "$d/err" >&2`,
+    `st=$(cat "$d/st" 2>/dev/null)`,
+    `[ -n "$st" ] || st=1`,
+    `rm -rf "$d"`,
+    `exit "$st"`,
+  ].join('\n')
 }
 
 /**

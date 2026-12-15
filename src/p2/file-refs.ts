@@ -191,18 +191,25 @@ export class RemoteFileSearch {
       return []
     }
     const prefix = relativeDirectory === '' ? '' : `${relativeDirectory}/`
+    // Score the workspace-relative spelling, never the remote absolute one:
+    // the stock scorer's path/subsequence tests would otherwise be fed the
+    // binding root's own characters (`/home/xiray/proj` makes "hm" and "a"
+    // match every entry). Ranking is therefore identical to the local
+    // provider; only the answer is absolutized, because the picker absolutizes
+    // a relative candidate against the local alias directory.
     const candidates: FileReferenceCandidate[] = []
     for (const entry of entries) {
       if (entry.name.startsWith('.') && !fragment.startsWith('.')) continue
       if (entry.type === 'directory') {
         if (this.excluded.has(entry.name)) continue
-        candidates.push({ path: this.absoluteOf(`${prefix}${entry.name}`), kind: 'directory' })
+        candidates.push({ path: `${prefix}${entry.name}`, kind: 'directory' })
       } else if (entry.type === 'file') {
-        candidates.push({ path: this.absoluteOf(`${prefix}${entry.name}`), kind: 'file' })
+        candidates.push({ path: `${prefix}${entry.name}`, kind: 'file' })
       }
       // 'other' skipped (stock skips non-file non-dir Dirents).
     }
     return rankCandidates(candidates, fragment, REMOTE_FILE_SEARCH_MAX_RESULTS)
+      .map(candidate => ({ ...candidate, path: this.absoluteOf(candidate.path) }))
   }
 
   /** This binding's remote root, without a trailing slash (except `/` itself). */

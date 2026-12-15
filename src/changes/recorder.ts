@@ -225,6 +225,13 @@ interface TurnDelta {
    * it does (`correctTurn`), so the row list may still grow.
    */
   provisional: boolean
+  /**
+   * This close merged several turn boundaries before a scan could separate them
+   * (review S-23). Its rows are empty on purpose — the changes in that span are
+   * not attributable to any single turn — and a later slow scan may only
+   * complete the snapshot, never fill these rows back in.
+   */
+  coalesced?: true
   /** Per absolute remote path. */
   records: Map<string, TurnFileRecord>
   /** Bytes the cached hunks/patches occupy (see {@link MAX_TURN_PATCH_BYTES}). */
@@ -244,6 +251,12 @@ function turnSummaryOf(delta: TurnDelta): SessionTurnSummary {
     ...(delta.reason === undefined ? {} : { reason: delta.reason }),
     ...(delta.truncated === true ? { truncated: true as const } : {}),
   }
+}
+
+/** Why a coalesced close has no rows (see `closeTurn`, review S-23). */
+function coalescedTurnReason(turns: readonly number[]): string {
+  return `turn boundaries ${turns.join(', ')} coalesced before a scan could attribute them separately;`
+    + ' their changes are not assigned to any one turn'
 }
 
 /** Both sides of one path as the turn delta builder needs them. */
@@ -532,15 +545,22 @@ interface Ledger {
   queue: Promise<void>
   dirty: boolean
   /**
-   * The latest turn that closed since the last publish consumed it.
+   * Boundaries that closed since a publish last consumed them, oldest first.
    *
    * `endTurn` only records the boundary; the delta itself is computed inside
    * `publish`, AFTER its root/publishSeq gates. Computing it in `endTurn` would
    * race the very refresh it is about to schedule (the file reads are the
    * expensive part), and also miss the untracked scan that a turn's new files
    * arrive through.
+   *
+   * A QUEUE, not one slot (review S-23): boundaries can pile up while a scan is
+   * in flight. The state at each intermediate boundary was never observed, so a
+   * close that sees more than one pending boundary refuses to attribute the
+   * merged span to the later turn (see `closeTurn`). A retry leaves the queue
+   * untouched, instead of restoring an old slot over a boundary that arrived
+   * while it was collecting.
    */
-  pendingClose: number | undefined
+  pendingClose: number[]
   /**
    * Every LISTED path's side at the previous turn close (see `TurnSideText`:
    * `known: false` = the bytes were withheld, so the value says nothing about
@@ -706,7 +726,7 @@ export class SessionChanges {
      */
     const advanced = turn > ledger.turn
     ledger.turn = Math.max(ledger.turn, turn)
-    if (advanced) ledger.pendingClose = turn
+    if (advanced) ledger.pendingClose.push(turn)
     this.schedule(ledger)
   }
 
@@ -778,7 +798,15 @@ export class SessionChanges {
           ...(ledger.turnDelta.truncated === true ? { truncated: true as const } : {}),
           // The turn's own slow scan has not landed yet: the rows may still grow
           // (the same turn is rebuilt, never relabelled as the next one).
-          ...(ledger.turnDelta.provisional ? { pending: true as const } : {}),
+          //
+          // `provisional` alone is not the question: a slow scan that was
+          // WRITTEN OFF will never correct this view, and claiming "still
+          // filling in" forever contradicts the `unavailable` line right next
+          // to it (review S-27). Once the walk is given up the delta is marked
+          // `truncated` instead, so only a live (or still retryable) slow scan
+          // counts as pending. `provisional` itself stays set so a manual
+          // refresh that succeeds can still rebuild the same turn.
+          ...(ledger.turnDelta.provisional && !ledger.untrackedGivenUp ? { pending: true as const } : {}),
         },
       }),
       /*
@@ -821,17 +849,29 @@ export class SessionChanges {
     if (record === undefined) return null
     const status = record.status
 
-    // Fresh "after" side; the cached one only covers a failed read.
+    // Fresh "after" side. Unlike the pre-P0 code, a failed/incomplete read is
+    // NOT covered by the cached one: that snapshot describes an older moment,
+    // so hunks built from it would describe bytes the disk may no longer have
+    // and its reverse patch may not apply. Fail closed (see below) — the only
+    // cached verdict that survives a failed read is `binary`, which is not a
+    // comparison at all.
     let afterText = record.after
     let binary = record.binary
     let truncated = record.truncated
     const fresh = await this.readPaths(ledger, [record.display], 'worktree', DIFF_LIMITS)
     if (ledger.disposed) return null
     if (!fresh.complete) {
-      // The reply was cut by the exec output cap (or omitted the path): there
-      // are no current bytes to compare. Same verdict as a file over the
-      // single-file budget — truncated, no hunks and no patch — never a diff
-      // of cached or half-transferred text.
+      // The read failed or the reply was cut (or omitted the path): there are
+      // no CURRENT bytes to compare, and the cache must not stand in for them.
+      // Same verdict as a file over the single-file budget — truncated, no
+      // hunks and no patch — never a diff of cached or half-transferred text.
+      //
+      // A record the last complete scan classified as binary keeps that kind:
+      // `binary` already means "there is no text comparison", and a failed
+      // read must not turn it into a text/truncated diff (P0-COR-S1).
+      if (binary) {
+        return { kind: 'binary', path, display: record.display, hunks: [], ...(status === undefined ? {} : { status }) }
+      }
       return { kind: 'text', path, display: record.display, hunks: [], truncated: true as const, ...(status === undefined ? {} : { status }) }
     }
     const side = fresh.reads.get(record.display)
@@ -1255,7 +1295,7 @@ export class SessionChanges {
     // with the rest of the observation. `turnDisabled` deliberately stays — it is
     // a verdict about this session's size (like `publishSeq`, which is not an
     // observation either), and re-enabling it would only re-blow the budget.
-    ledger.pendingClose = undefined
+    ledger.pendingClose = []
     ledger.turnAfter = undefined
     ledger.turnAfterTruncated = false
     ledger.turnDelta = undefined
@@ -1363,7 +1403,7 @@ export class SessionChanges {
       pending: false,
       queue: Promise.resolve(),
       dirty: false,
-      pendingClose: undefined,
+      pendingClose: [],
       turnAfter: undefined,
       turnAfterTruncated: false,
       turnDelta: undefined,
@@ -1625,7 +1665,7 @@ export class SessionChanges {
      * older (or mixed-root) list. A publish that only carries the slow scan's
      * result instead CORRECTS the turn it already closed.
      */
-    if (ledger.pendingClose !== undefined) {
+    if (ledger.pendingClose.length > 0) {
       await this.closeTurn(ledger, root, seq, entries, listed, after.reads, records, truncated)
     } else if (fromSlowScan) {
       await this.correctTurn(ledger, root, seq, entries, listed, after.reads, records, truncated)
@@ -1655,18 +1695,31 @@ export class SessionChanges {
     records: Map<string, FileRecord>,
     truncated: boolean,
   ): Promise<void> {
-    const turn = ledger.pendingClose
-    if (turn === undefined || ledger.disposed) return
-    // A written-off session must not keep a boundary around: nothing will ever
-    // consume it, and `endTurn` would only re-set it on the next turn.
-    ledger.pendingClose = undefined
-    if (ledger.turnDisabled !== undefined) return
-    const known = ledger.turnAfter
-    const collected = await this.collectTurnSides(ledger, root, seq, listed, after, known)
-    if (collected.kind === 'retry') {
-      ledger.pendingClose = turn
+    // The boundaries this publish's snapshot stands for. Anything that arrives
+    // while `collectTurnSides` awaits stays queued for the next publish, and a
+    // retry/superseded return leaves the queue exactly as it is (review S-23:
+    // restoring one old value could overwrite a boundary that arrived meanwhile).
+    const consumed = ledger.pendingClose.slice()
+    if (consumed.length === 0 || ledger.disposed) return
+    // A written-off session must not keep boundaries around: nothing will ever
+    // consume them, and `endTurn` would only push them again on the next turn.
+    if (ledger.turnDisabled !== undefined) {
+      ledger.pendingClose = ledger.pendingClose.slice(consumed.length)
       return
     }
+    /**
+     * More than one boundary piled up before a publish could look: the state at
+     * each intermediate boundary was never observed, so the merged span cannot
+     * be attributed to ANY one turn (review S-23). Instead of charging the
+     * earlier turn's files to the latest turn, close the latest boundary as an
+     * explicitly empty + `truncated` view whose `reason` names the coalesced
+     * boundaries. The snapshot still advances, so the next turn is unaffected.
+     */
+    const coalesced = consumed.length > 1
+    const turn = consumed[consumed.length - 1] as number
+    const known = ledger.turnAfter
+    const collected = await this.collectTurnSides(ledger, root, seq, listed, after, known)
+    if (collected.kind === 'retry') return
     if (collected.kind === 'superseded') return
     /**
      * A previous snapshot cut by the file cap cannot prove that a path MISSING
@@ -1682,9 +1735,32 @@ export class SessionChanges {
      * partial (review S2).
      */
     const previousUncorrected = ledger.turnProvisional
-    const built = this.buildTurnDelta(root, turn, collected.now, entries, records, known, partial, truncated)
+    // No slow-scan success was ever recorded for this session (`untrackedGivenUp`):
+    // the delta may be missing every new file, so it has to say `truncated`
+    // instead of looking complete (review S-27).
+    const capTruncated = truncated || ledger.untrackedGivenUp
+    const built = coalesced
+      ? {
+          turn,
+          files: [] as RemoteChangedFile[],
+          added: 0,
+          deleted: 0,
+          records: new Map<string, TurnFileRecord>(),
+          bytes: 0,
+          overflow: false,
+          incomplete: true,
+        }
+      : this.buildTurnDelta(root, turn, collected.now, entries, records, known, partial, capTruncated)
     const previous = ledger.turnDelta
     this.storeTurnDelta(ledger, built, previousUncorrected)
+    if (coalesced) {
+      const stored = ledger.turnDelta
+      if (stored !== undefined) {
+        stored.truncated = true
+        stored.coalesced = true
+        stored.reason = coalescedTurnReason(consumed)
+      }
+    }
     /*
      * Rotate the delta this close replaced into the bounded history — HERE
      * and nowhere else: a correction rebuilds the SAME turn in place and must
@@ -1718,7 +1794,15 @@ export class SessionChanges {
      * turn.
      */
     ledger.turnAfter = this.turnSnapshotOf(listed, collected.now)
-    ledger.turnAfterTruncated = truncated
+    // A coalesced close has not observed the slow scan behind the merged span
+    // yet, so until its correction lands the snapshot must not license
+    // "newcomer = changed this turn" for the NEXT turn either.
+    ledger.turnAfterTruncated = coalesced ? true : truncated
+    /**
+     * Consume exactly the boundaries this close represented. Ones that arrived
+     * while `collectTurnSides` was awaiting remain queued for the next publish.
+     */
+    ledger.pendingClose = ledger.pendingClose.slice(consumed.length)
   }
 
   /**
@@ -1759,6 +1843,20 @@ export class SessionChanges {
     // successor silently dropped its truncated mark. The next slow-scan
     // publish retries the correction, same rhythm as a `closeTurn` retry.
     if (collected.kind !== 'ok') return
+    /*
+     * A coalesced close (review S-23) has no rows to rebuild — its span was
+     * never attributable to one turn. This landing may only complete the
+     * SNAPSHOT the next turn compares against, so a file the slow scan finally
+     * lists is not charged to the next boundary as a newcomer.
+     */
+    if (delta.coalesced === true) {
+      ledger.turnAfter = this.turnSnapshotOf(listed, collected.now)
+      ledger.turnAfterTruncated = truncated
+      ledger.turnProvisional = false
+      delta.provisional = false
+      delta.truncated = true
+      return
+    }
     // The correction compares against `turnBefore`, so it must use THAT snapshot's
     // cap verdict — not the one the close just stored for the next turn.
     const partial = ledger.turnBeforeTruncated
@@ -1772,6 +1870,10 @@ export class SessionChanges {
     const stored = ledger.turnDelta
     if (stored !== undefined) stored.provisional = false
     ledger.turnAfter = this.turnSnapshotOf(listed, collected.now)
+    // The snapshot and its cap verdict move TOGETHER (review S-24): leaving the
+    // old `turnAfterTruncated` behind made the next close treat files the cut
+    // snapshot could not list as that turn's newcomers.
+    ledger.turnAfterTruncated = truncated
   }
 
   /** Remember one close's sides for the next boundary (see `TurnSideText`). */
@@ -2255,6 +2357,9 @@ export class SessionChanges {
         // Keep WHY: the panel can show it, and its absence would make a dead
         // capability look like "this session created no files".
         ledger.untrackedFailure = scan.reason
+        // A turn still waiting for THIS walk will never be corrected by it:
+        // stop claiming `pending` and declare the gap instead (review S-27).
+        this.finalizeProvisional(ledger)
         this.warn(`untracked scan unusable (${scan.reason}); new files will not be listed`)
         return
       }
@@ -2276,6 +2381,22 @@ export class SessionChanges {
       .catch(error => this.warn(`untracked scan failed: ${messageOf(error)}`))
       .finally(() => { ledger.untrackedJob = undefined })
     ledger.untrackedJob = job
+  }
+
+  /**
+   * The slow walk is dead: a turn delta still waiting for it can never be
+   * corrected by it. Declare the gap (`truncated`) so the panel stops saying
+   * "still filling in" forever (review S-27).
+   *
+   * `turnProvisional` is deliberately KEPT: a later manual refresh clears
+   * `untrackedGivenUp`, and a successful walk may still rebuild the same turn.
+   * Until then, `summary()` hides `pending` because the walk is written off and
+   * a new turn closing in between still sees `previousUncorrected`.
+   */
+  private finalizeProvisional(ledger: Ledger): void {
+    if (!ledger.turnProvisional) return
+    const delta = ledger.turnDelta
+    if (delta !== undefined) delta.truncated = true
   }
 
   /**
@@ -2474,7 +2595,13 @@ export class SessionChanges {
       // Half a reply is not a snapshot: return no usable blocks and the
       // incomplete flag so the caller retries instead of publishing a
       // fabricated deletion/addition from the missing side.
-      this.warn(`read reply was cut or incomplete (${side}): ${reply.missing.length} path(s) missing`)
+      // A cut can land inside a block that DID start (the output cap marker
+      // cuts its base64 line): `missing` is then empty, and saying "0 path(s)
+      // missing" hid the real reason (P0-COR-N1).
+      const why = reply.missing.length > 0
+        ? `${reply.missing.length} path(s) missing`
+        : 'reply cut before every block completed'
+      this.warn(`read reply was cut or incomplete (${side}): ${why}`)
       return { reads: new Map(), complete: false }
     }
     return { reads: reply.reads, complete: true }

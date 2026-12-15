@@ -28,6 +28,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { TasksFleetResult } from '../../protocol.ts'
+import { tOr } from '../i18n.ts'
 import { FleetEvents } from './events.tsx'
 import { FleetGraph } from './graph.tsx'
 import { WorkbenchJobs } from './jobs.tsx'
@@ -157,6 +158,10 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactNode {
   }
 
   const warnings = model?.warnings ?? []
+  // The host's `truncated` flag used to be ignored: a >400-message or >200-task
+  // family looked complete. Keep the host warnings (now ALL of them, not the
+  // first two) and say plainly that rows are missing.
+  const truncated = model?.snapshot.truncated === true
   const error = poll.error ?? jobError
 
   return (
@@ -188,8 +193,12 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactNode {
         </div>
       )}
 
-      {warnings.length > 0 && (
-        <div className="rvs-wb-warning" role="status">{warnings.slice(0, 2).join(' · ')}</div>
+      {(truncated || warnings.length > 0) && (
+        <div className="rvs-wb-warning" role="status">
+          {truncated ? tOr(t, 'flow.truncated', '条目过多，仅显示前一部分。') : null}
+          {truncated && warnings.length > 0 ? ' · ' : null}
+          {warnings.join(' · ')}
+        </div>
       )}
 
       {/*

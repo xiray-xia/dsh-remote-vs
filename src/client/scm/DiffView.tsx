@@ -522,6 +522,16 @@ export function DiffView(props: { tab: EditorTab; visible: boolean; offline?: bo
   /** First row of every change, ascending — the prev/next jump targets. */
   const hunkRows = useMemo(() => (tab.model === undefined ? [] : tab.model.hunks.map(hunk => hunk.startRow).sort((a, b) => a - b)), [tab.model])
   /**
+   * Whether the DIFF TEXT itself hit `GIT_CAP` (as opposed to only the after-side
+   * 8 MiB read). `tab.truncated` covers both; the banner must not claim an 8 MiB
+   * file limit when what was cut is a 2 MB patch. Byte accounting (not
+   * `diff.length`), memoised on the diff so scrolling never re-encodes it.
+   */
+  const diffCapped = useMemo(
+    () => tab.truncated === true && tab.diff !== undefined && diffByteLength(tab.diff.diff) >= GIT_CAP,
+    [tab.truncated, tab.diff],
+  )
+  /**
    * The change the toolbar's `n / N` reports.
    *
    * A jump sets it explicitly instead of re-deriving it from `scrollTop`: near
@@ -841,6 +851,15 @@ export function DiffView(props: { tab: EditorTab; visible: boolean; offline?: bo
     return <div className="rvs-empty">{t('scm.binaryDiff')}</div>
   }
   if (model === undefined || model.empty) {
+    if (tab.truncated === true && diffCapped) {
+      // A capped diff can be cut before its first complete change: show the
+      // truncation notice, never the false "no differences" empty state.
+      return (
+        <div className="rvs-diff">
+          <div className="rvs-banner warn">{t('scm.hunkTruncated')}</div>
+        </div>
+      )
+    }
     return (
       <div className="rvs-diff">
         <div className="rvs-empty">{t('scm.noDiff')}</div>
@@ -867,7 +886,11 @@ export function DiffView(props: { tab: EditorTab; visible: boolean; offline?: bo
 
   return (
     <div className="rvs-diff">
-      {tab.truncated && <div className="rvs-banner warn">{t('editor.truncatedReadOnly')}</div>}
+      {tab.truncated && (
+        <div className="rvs-banner warn">
+          {t(diffCapped ? 'scm.hunkTruncated' : 'editor.truncatedReadOnly')}
+        </div>
+      )}
       <div className="rvs-diff-toolbar">
         <Segmented<ViewMode>
           value={mode}

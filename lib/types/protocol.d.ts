@@ -1547,6 +1547,10 @@ export interface TasksFleetResult {
     teamEnabled: boolean;
     /** True when any list hit its host-side cap. */
     truncated: boolean;
+    /** Pre-cap number of messages; omitted by older hosts (client falls back to length). */
+    messageTotal?: number;
+    /** Pre-cap number of background task rows; omitted by older hosts. */
+    taskTotal?: number;
     /** Soft failures (a session whose log could not be read, etc.). */
     warnings: string[];
     /** Host-side wall time spent assembling this snapshot. */

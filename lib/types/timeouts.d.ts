@@ -85,6 +85,20 @@ export declare const DEFAULT_TIMEOUTS: RemoteTimeouts;
  */
 export declare function clampTimeout(value: unknown, fallback: number): number;
 /**
+ * Resolve a millisecond timeout from an environment override.
+ *
+ * An unset, blank, zero, negative or non-numeric value means "not configured":
+ * fall back to `fallback` instead of clamping it to the 1 s minimum. `Number('')`
+ * and `Number('0')` are both finite and below {@link MIN_TIMEOUT_MS}, so feeding
+ * them straight to {@link clampTimeout} turned an empty `DSH_REMOTE_VS_CONNECT_TIMEOUT_MS=`
+ * into a 1 s handshake budget — every dial then timed out. Only a real value at or
+ * above the minimum is clamped and used.
+ *
+ * @param raw - the raw `process.env` string (undefined when unset).
+ * @param fallback - the default to use when the variable is absent/invalid.
+ */
+export declare function envTimeoutMs(raw: string | undefined, fallback: number): number;
+/**
  * Clamp an optional request timeout: absent/invalid stays absent, which is what
  * the exec route forwards as "use the pool default".
  *

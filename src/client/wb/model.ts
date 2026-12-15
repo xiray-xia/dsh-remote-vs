@@ -18,6 +18,7 @@ import {
   type FleetCategoryKey,
   type FleetDelegationRow,
   type FleetModel,
+  type FleetSnapshot,
   type FleetTeam,
   type FleetTeamMember,
   type FleetTeamTask,
@@ -110,8 +111,14 @@ export function teamOf(snapshot: TasksFleetResult): FleetTeam | null {
   const members: FleetTeamMember[] = []
   for (const agent of snapshot.agents) {
     const role = agent.role === 'lead' ? 'lead' : 'teammate'
-    const phase: FleetTeamMember['phase'] = agent.running || agent.completed ? 'active' : 'active'
-    members.push({ id: agent.id, name: agent.label, role, phase })
+    // DSH 0.3.0-rc.2's `agentTeam` projection carries only `enabled` + tasks:
+    // the real roster is the Lead plus the continuable entries of the subagent
+    // catalog ("new teammates are continuable entries in the Lead's subagent
+    // catalog"). Listing every agent here invented teammates for one-shot
+    // subagents and inflated the team chip; a member's phase is not known, so
+    // none is invented either.
+    if (role === 'teammate' && agent.mode !== 'continuable') continue
+    members.push({ id: agent.id, name: agent.label, role })
   }
   const tasks: FleetTeamTask[] = snapshot.tasks.map(task => ({
     id: task.id,
@@ -145,6 +152,7 @@ export function commsAgentsOf(snapshot: TasksFleetResult): Map<string, CommsAgen
       self: agent.isSelf,
       hue: agent.isSelf || agent.id === lead?.id ? LEAD_HUE : familyHue(index),
       ...(agent.description === undefined ? {} : { description: agent.description }),
+      ...(agent.mode === undefined ? {} : { mode: agent.mode }),
     })
   })
   const labels = avatarLabelsOf(map.values())
@@ -164,7 +172,7 @@ export function attestedNamesOf(messages: readonly CommsRow[]): Map<string, stri
 }
 
 /** Build the whole view model from one host snapshot. */
-export function fleetModelOf(snapshot: TasksFleetResult): FleetModel {
+export function fleetModelOf(snapshot: FleetSnapshot): FleetModel {
   const forest = forestOf(snapshot)
   const team = teamOf(snapshot)
   const agents = commsAgentsOf(snapshot)
@@ -173,11 +181,16 @@ export function fleetModelOf(snapshot: TasksFleetResult): FleetModel {
   const titles = new Map(snapshot.agents.map(agent => [agent.id, agent.label]))
   const attested = attestedNamesOf(messages)
   const nodes = new Map(forest.nodes.map(node => [node.id, node]))
+  // Host totals (optional, older hosts omit them) — never the loaded length. A
+  // truncated list must not report itself as complete (`hidden` used to be
+  // loaded - loaded = 0 forever).
+  const messageTotal = snapshot.messageTotal ?? messages.length
   const totals = {
     agents: snapshot.agents.length,
     running: snapshot.agents.filter(agent => agent.running).length,
-    tasks: snapshot.tasks.length,
-    messages: messages.length,
+    tasks: snapshot.taskTotal ?? snapshot.tasks.length,
+    messages: messageTotal,
+    hiddenMessages: Math.max(0, messageTotal - messages.length),
   }
   const leadId = snapshot.agents.find(agent => agent.isSelf)?.id ?? snapshot.agents[0]?.id
   return {

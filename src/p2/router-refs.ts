@@ -11,6 +11,7 @@
  */
 import { FileReferenceService } from '@deepseek-ai/dsh-file-reference'
 import type { FileReferenceCandidate } from '@deepseek-ai/dsh-file-reference'
+import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-session'
@@ -36,8 +37,14 @@ const PENDING_CALL_CAP = 256
 export default class TransparentFileReferences extends FileReferenceService {
   static inject = ['localFileReferences', 'remoteWorlds']
 
-  /** Agent-scoped remote searchers (auto-released with their agents). */
-  private readonly remoteSearches = new WeakMap<object, { routeId: string; search: RemoteFileSearch }>()
+  /**
+   * Agent-scoped remote searchers (auto-released with their agents), keyed by
+   * binding AND the fs view they captured. `worlds.fsFor` hands out a NEW view
+   * after a helper reconnect while the routeId stays the same; comparing the
+   * view here replaces the searcher whose captured view died instead of
+   * letting its directory listings fail into an empty answer forever.
+   */
+  private readonly remoteSearches = new WeakMap<object, { routeId: string; fs: FileSystem; search: RemoteFileSearch }>()
   /** `session + call id` -> tool name, for calls whose result is still to come. */
   private readonly pendingCalls = new Map<string, string>()
 
@@ -135,21 +142,39 @@ export default class TransparentFileReferences extends FileReferenceService {
     // Tombstoned cwd throws here (fail-closed dead sessions).
     const route = this.effective(this.remote.routeDir(cwd), `@refs @ ${cwd}`)
     if (route.kind === 'local') return this.local.list(agent, query, signal)
-    const search = await this.searchFor(agent, route)
+    // Only a directory listing needs the helper fs view. A bare index query
+    // rides ssh-proc/pool and must not redial a dead helper (or wait out its
+    // cooldown) just because the cached searcher's view is stale.
+    const needsFs = query === '' || query.includes('/') || query.includes('\\')
+    const search = await this.searchFor(agent, route, needsFs)
     return search.list(query, signal)
   }
 
-  /** Per-agent remote searcher, rebuilt when the binding changes. */
+  /**
+   * Per-agent remote searcher, rebuilt when the binding changes OR when the
+   * cached fs view has been replaced (helper reconnect).
+   *
+   * `worlds.fsFor` verifies the cached view's connection on every call and
+   * builds a new view after a reconnect; its instance identity is therefore the
+   * connection generation this cache is keyed on. Directory queries pay that
+   * liveness check, bare queries stay on the cached searcher (see list()).
+   */
   private async searchFor(
     agent: Agent,
     route: Extract<WorldRoute, { kind: 'remote' }>,
+    needsFs: boolean,
   ): Promise<RemoteFileSearch> {
     const cached = this.remoteSearches.get(agent)
-    if (cached !== undefined && cached.routeId === route.id) return cached.search
-    cached?.search.dispose()
+    if (!needsFs && cached !== undefined && cached.routeId === route.id) return cached.search
+    const fs = await this.remote.fsFor(route.alias)
+    // Re-read after the await: two directory queries resuming from the same
+    // reconnect must share the first rebuild rather than each build a searcher.
+    const current = this.remoteSearches.get(agent)
+    if (current !== undefined && current.routeId === route.id && current.fs === fs) return current.search
+    current?.search.dispose()
     const runtime = this.remote.procFor(route.alias)
     const search = new RemoteFileSearch({
-      fs: await this.remote.fsFor(route.alias),
+      fs,
       spawn: (spec) => runtime.spawn(spec),
       remoteRoot: route.remotePath,
       warn: (message: string) => {
@@ -160,7 +185,7 @@ export default class TransparentFileReferences extends FileReferenceService {
         }
       },
     })
-    this.remoteSearches.set(agent, { routeId: route.id, search })
+    this.remoteSearches.set(agent, { routeId: route.id, fs, search })
     return search
   }
 }

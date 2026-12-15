@@ -16,7 +16,7 @@ import type { Duplex } from 'node:stream'
 import { Client, type ClientChannel, type SFTPWrapper } from 'ssh2'
 import type { RemoteStore, ResolvedProxy } from './store.ts'
 import { openProxySocket, ProxyError, type ProxyConfig, type ProxyFailure } from './proxy.ts'
-import { clampTimeout, DeadlineError } from './timeouts.ts'
+import { DeadlineError, envTimeoutMs } from './timeouts.ts'
 import { CONNECTION_ERROR_RE } from './protocol.ts'
 import type {
   EgressInfo,
@@ -206,7 +206,8 @@ const PROC_DEDICATED_BLOCK_MS = 60_000
  * ssh2's timers).
  */
 const READY_TIMEOUT_MS = (() => {
-  return clampTimeout(Number(process.env.DSH_REMOTE_VS_CONNECT_TIMEOUT_MS), 45_000)
+  // Empty/zero/negative means "not configured" → 45 s, never a 1 s clamp.
+  return envTimeoutMs(process.env.DSH_REMOTE_VS_CONNECT_TIMEOUT_MS, 45_000)
 })()
 
 /**
@@ -282,6 +283,44 @@ const SETSID_PROBE_MARK = 'RV_SETSID=1'
 const CONTROL_TIMEOUT_MS = 15_000
 
 /**
+ * Bounded CONTROL (bare) channel lanes, per connection.
+ *
+ * The bare channels are the pool's own housekeeping: the one-shot `setsid`
+ * capability probe, the group kill (TERM/KILL) on timeout/cancel, and the
+ * subprocess runtime's `execControl` kill. They are NOT counted against the
+ * exec/network/git tables (a kill must never queue behind the channels it is
+ * trying to free), so they need their own bound or a burst of simultaneous
+ * timeouts opens one channel per timeout and walks the connection past the
+ * server's `MaxSessions` (10). A refused channel-open is silent for the kill
+ * path, which leaked remote process groups.
+ *
+ * The bound is derived from the same `MaxSessions` 10 the counted budgets use:
+ * - SHARED connection: 9 counted + at most 1 control = 10;
+ * - PROC connection: 8 counted + at most 2 controls = 10.
+ *
+ * The `stats()` channel counter includes these channels, so the arithmetic is
+ * also visible at runtime.
+ */
+const SHARED_CONTROL_LIMIT = 1
+const PROC_CONTROL_LIMIT = 2
+
+/**
+ * How long a control command waits for the control lane before giving up.
+ *
+ * Only group kills / `execControl` queue: they must not be refused (a refused
+ * kill leaks a remote process group), but waiting forever behind a wedged
+ * control channel is no better. Kill commands normally finish in milliseconds;
+ * the budget exists so a pathological connection still fails observably instead
+ * of hanging the timeout path.
+ *
+ * Override with DSH_REMOTE_VS_CONTROL_WAIT_MS (milliseconds, >= 10).
+ */
+const CONTROL_WAIT_MS = (() => {
+  const raw = Number(process.env.DSH_REMOTE_VS_CONTROL_WAIT_MS)
+  return Number.isFinite(raw) && raw >= 10 ? raw : CONTROL_TIMEOUT_MS
+})()
+
+/**
  * How long a killed group gets to report its exit before TERM escalates to
  * KILL. Without the escalation a command that ignores TERM would survive the
  * timeout, which is the leak this kill exists to close (p2/ssh-proc.ts uses
@@ -312,13 +351,15 @@ const GROUP_KILL_GRACE_MS = 3_000
  *
  * **The arithmetic (shared connection, measured `MaxSessions` 10)**:
  * counted channels are exec 4 + network 2 + git 3 = **9**. The tenth session is
- * deliberately left free for the only channels that are still NOT counted: the
- * pool's own housekeeping (`bare` — the one-shot `setsid` capability probe and
- * the group kill). Those are transient, but they must never be refused, because
- * a refused probe silently degrades the timeout path and a refused kill leaks a
- * remote process. So 9 + 1 is a BOUNDED DESIGN, not spare headroom: a tenth
- * counted channel would put the sum at 10 only as long as nothing transient ever
- * fires — an assumption the pool cannot make.
+ * the pool's own housekeeping (`bare` — the one-shot `setsid` capability probe
+ * and the group kill). Those are transient, but they must never be refused,
+ * because a refused probe silently degrades the timeout path and a refused kill
+ * leaks a remote process. So 9 + 1 is a BOUNDED DESIGN, not spare headroom: a
+ * tenth counted channel would put the sum at 10 only as long as nothing
+ * transient ever fires — an assumption the pool cannot make. The 1 is enforced
+ * by the control lane (`SHARED_CONTROL_LIMIT`): kills queue when it is busy and
+ * a probe stands down rather than opening past the ceiling. The proc connection
+ * has the same shape: 8 counted + at most 2 control = 10.
  *
  * **Why 4 and not more** — this is a deliberate split of the same nine, not a
  * reduction of it. The field call: "several workspaces / repositories scanning at
@@ -341,9 +382,9 @@ const CHANNEL_LIMIT = 4
  * Concurrent SFTP sessions on the DEDICATED file connection.
  *
  * Deliberately its own number rather than {@link CHANNEL_LIMIT}: the shared
- * connection's ceiling is tight because three budgets share it with the transient
- * `bare` probe/kill, while the file connection carries nothing but SFTP sessions
- * and has the whole `MaxSessions` (10) to itself. Six is what the transfer
+ * connection's ceiling is tight because three budgets share it with the bounded
+ * control lane (1 transient `bare` probe/kill), while the file connection carries
+ * nothing but SFTP sessions and has the whole `MaxSessions` (10) to itself. Six is what the transfer
  * measurement landed on (the extra channel windows a download may open), and it is
  * unchanged by the exec/network/git rebalance.
  */
@@ -363,7 +404,7 @@ const SFTP_CHANNEL_LIMIT = 6
  * runs its steps sequentially). A third verb waits, and says so in its own words
  * (see `budgetOf`). The full per-connection arithmetic lives on
  * {@link CHANNEL_LIMIT}: exec 4 + network 2 + git 3 = 9 counted, with one session
- * left free for the transient `bare` probe/kill.
+ * left for the transient `bare` probe/kill via the control lane.
  */
 const NET_CHANNEL_LIMIT = 2
 
@@ -464,6 +505,8 @@ interface BrowseChannel {
   stale: boolean
   /** This channel holds one channel slot and one connection hold. */
   leased: boolean
+  /** The slot lease it was granted (released by identity in evictBrowse). */
+  slotGrant: SlotGrant | undefined
   /**
    * Which connection class the lease sits on: the dedicated SFTP connection, or
    * the shared one when its dial was refused (the fallback). The slot table and
@@ -611,6 +654,41 @@ interface Slots {
   active: number
   /** FIFO of operations waiting for one. */
   queue: SlotWaiter[]
+}
+
+/**
+ * The identity of one channel-slot lease (see `acquireSlot`).
+ *
+ * `drop()` removes the alias' rows from every budget table and a later operation
+ * creates NEW `Slots` objects for the same alias. A release must decrement the
+ * object it was granted from — looking the row up by alias at release time is
+ * how an old holder's `finally` used to hand a successor's waiter a fifth slot on
+ * a four-slot table. The grant carries the table and the row object it came
+ * from, so releasing an old grant can only ever touch the old (orphaned) row.
+ */
+interface SlotGrant {
+  alias: string
+  slots: Map<string, Slots>
+  state: Slots
+}
+
+/** One queued control (bare) command waiting for the connection's control lane. */
+interface ControlWaiter {
+  granted: boolean
+  resolve: () => void
+  reject: (error: Error) => void
+  timer: ReturnType<typeof setTimeout> | undefined
+}
+
+/**
+ * The per-connection control (bare) lane: bounded, separate from every counted
+ * channel budget. `active` is the number of bare `conn.exec` channels in flight
+ * (setsid probe, group kill, execControl); `queue` holds group kills waiting for
+ * one. Only kills queue — a probe stands down instead of waiting.
+ */
+interface ControlGate {
+  active: number
+  queue: ControlWaiter[]
 }
 
 export class RemotePool {
@@ -825,6 +903,22 @@ export class RemotePool {
    * A channel that fell back spends the shared table instead, never both.
    */
   private readonly procSlots = new Map<string, Slots>()
+  /**
+   * Control (bare) lanes keyed by the connection map they bound (see
+   * `acquireControl`): the shared connection keeps 9 counted + 1 control, the
+   * dedicated subprocess connection 8 + 2. A WeakMap because the connection maps
+   * are stable objects owned by this pool.
+   */
+  private readonly controlGates = new WeakMap<Map<string, Pooled>, Map<string, ControlGate>>()
+  /**
+   * Holds that outlived their `Pooled` entry (evicted by `drop` or a link close
+   * while an operation was in flight), keyed by connection map + alias in the
+   * order the entries were evicted. `releaseIn` drains these BEFORE it touches
+   * the current entry, so an old holder's `finally` cannot decrement a successor
+   * connection's hold count (which used to arm a 30-minute idle timer under a
+   * live user). The retired entries are garbage once their count reaches zero.
+   */
+  private readonly retiredHolds = new WeakMap<Map<string, Pooled>, Map<string, Pooled[]>>()
   /** Per-alias BROWSE SFTP session (see withBrowseSftp). */
   private readonly browsed = new Map<string, BrowseChannel>()
   /** Per-alias connection health for the browser's status chip (see status). */
@@ -883,6 +977,13 @@ export class RemotePool {
     for (const table of [this.slots, this.sftpSlots, this.netSlots, this.gitSlots, this.monitorSlots, this.procSlots]) {
       this.rejectSlotWaiters(alias, table)
     }
+    // A kill queued for a control lane must not land on the NEXT host under the
+    // same alias (the old channel belongs to the old connection): reject it now
+    // and drop the old lane row. An in-flight control channel keeps its gate
+    // reference and can only decrement that orphaned gate when it ends.
+    for (const map of [this.conns, this.shellConns, this.forwardConns, this.sftpConns, this.monitorConns, this.procConns]) {
+      this.rejectControlWaiters(alias, map)
+    }
     // The old connection's channel budget goes with it too: this call ends the
     // connections, so their in-flight operations can only fail, and a budget row
     // left behind would make the NEXT connection start out looking busy.
@@ -937,9 +1038,23 @@ export class RemotePool {
    * and the alias. One implementation for both transports is the point: the
    * helper dial must not be able to accept a key the pool would refuse (or
    * vice versa) for the same alias.
+   *
+   * The verifier is bound to the endpoint generation it was created for: an
+   * in-flight handshake for the OLD host must not record the old host's key as
+   * the NEW endpoint's pin after the host was edited (`store.update` clears the
+   * pin, `pool.forget` bumps the generation and drops the in-memory copy). Such
+   * a verifier answers `false` (ssh2 aborts the stale handshake) and writes
+   * nothing — neither memory nor store. The endpoint snapshot also catches a
+   * store edit made without `pool.forget` (a sibling process sharing the store).
    */
   hostVerifierFor(alias: string): (key: Buffer) => boolean {
+    const generation = this.dropGenerations.get(alias) ?? 0
+    const endpoint = this.endpointSnapshot(alias)
     return (key: Buffer): boolean => {
+      if (!this.verifierStillCurrent(alias, generation, endpoint)) {
+        console.warn(`[dsh-remote-vs] ignoring stale host key check for ${alias}: the host was changed while dialing`)
+        return false
+      }
       const fingerprint = createHash('sha256').update(key).digest('base64')
       // A miss in memory may still be recorded in the store (written by this
       // pool before a restart — seeded above — or by a sibling process
@@ -958,6 +1073,26 @@ export class RemotePool {
       console.warn(`[dsh-remote-vs] host key changed for ${alias}: was ${known}, now ${fingerprint}; rejecting connection`)
       return false
     }
+  }
+
+  /**
+   * The endpoint identity a verifier is created for: the same fields
+   * `store.update` treats as "a new identity claim" (host, port, proxy).
+   */
+  private endpointSnapshot(alias: string): string | undefined {
+    try {
+      const host = this.store.require(alias)
+      return JSON.stringify([host.host, host.port, host.proxy ?? null])
+    } catch {
+      return undefined
+    }
+  }
+
+  /** A verifier may only record/judge while its endpoint generation is current. */
+  private verifierStillCurrent(alias: string, generation: number, endpoint: string | undefined): boolean {
+    if ((this.dropGenerations.get(alias) ?? 0) !== generation) return false
+    if (endpoint === undefined) return true
+    return this.endpointSnapshot(alias) === endpoint
   }
 
   /** The store's pinned fingerprint for one alias (undefined when none/unreadable). */
@@ -1224,27 +1359,30 @@ export class RemotePool {
    * The command needs a channel slot: a burst of SCM or search calls is exactly
    * how a host runs past `MaxSessions`, where the surplus channels fail instead
    * of queueing. The pool's own housekeeping (`bare`: the setsid probe and the
-   * group kill) is exempt — a kill that waits behind user traffic would be a
-   * worse bug than the one it fixes.
+   * group kill) stays outside the counted budgets — a kill that waits behind
+   * user traffic would be a worse bug than the one it fixes — but takes the
+   * connection's bounded control lane instead (see `runBare`).
    *
    * `opts.lane` picks the budget: network verbs (`git fetch/pull/push/sync`) have
    * their own small one, so a 20-minute push cannot starve the exec slots.
-   * Acquisition and release read the SAME table — a mismatch would leak a slot on
-   * one budget and double-count on the other.
+   * Acquisition and release use the SAME grant object — a mismatch would leak a
+   * slot on one budget and double-count on the other, and (after `drop`) release
+   * a successor generation's row.
    */
   async exec(alias: string, command: string, opts: ExecOptions = {}): Promise<RemoteExecResult> {
     // `bare` is the pool's own control path (the setsid probe, the group kill): it
     // is never budgeted and never carries a lane. A caller that passes both gets
     // the bare behaviour, because wrapping/budgeting a control command would
     // recurse into the machinery that dispatched it.
-    if (opts.bare === true) return this.runExec(alias, command, opts)
+    if (opts.bare === true) return this.runBare(alias, command, opts, this.conns)
     // The monitor probe is the one caller that runs on a timer: it gets its own
     // connection (and its own slot table) instead of one of the four exec slots.
     if (opts.lane === 'monitor') return this.execMonitor(alias, command, opts)
     const started = Date.now()
     const slots = this.execBudget(opts.lane)
+    let grant: SlotGrant
     try {
-      await this.acquireSlot(alias, slots)
+      grant = await this.acquireSlot(alias, slots)
     } catch (error) {
       return {
         success: false, exitCode: null, timedOut: false, stdout: '', stderr: '',
@@ -1264,8 +1402,96 @@ export class RemotePool {
       else if (result.success || result.exitCode !== null) this.markOk(alias)
       return result
     } finally {
-      this.releaseSlot(alias, slots)
+      this.releaseSlot(grant)
     }
+  }
+
+  /**
+   * Run one `bare` control command through the connection's bounded control
+   * lane (see {@link SHARED_CONTROL_LIMIT}).
+   *
+   * Every bare `conn.exec` goes through here: the setsid probe (non-blocking,
+   * `tryAcquireControl`), the group kill, `execControl`, and the caller-supplied
+   * bare probe (`test`). The lane is bounded per connection so a burst of
+   * simultaneous timeouts cannot open more bare channels than the server's
+   * remaining `MaxSessions` allowance; a kill that finds the lane busy queues
+   * (bounded by {@link CONTROL_WAIT_MS}) and a probe simply stands down.
+   *
+   * A lane timeout is returned as a result with `error` (callers decide whether
+   * to retry or report); this method never throws for it — so the kill path can
+   * always observe the failure instead of losing it in a floating promise.
+   */
+  private async runBare(
+    alias: string,
+    command: string,
+    opts: ExecOptions,
+    connMap: Map<string, Pooled> = this.conns,
+  ): Promise<RemoteExecResult> {
+    const started = Date.now()
+    let gate: ControlGate
+    try {
+      gate = await this.acquireControl(alias, connMap)
+    } catch (error) {
+      return {
+        success: false, exitCode: null, timedOut: false, stdout: '', stderr: '',
+        durationMs: Date.now() - started,
+        error: `control channel on ${alias} unavailable: ${error instanceof Error ? error.message : String(error)}`,
+      }
+    }
+    try {
+      return await this.runExec(alias, command, opts, connMap)
+    } finally {
+      this.releaseControl(connMap, alias, gate)
+    }
+  }
+
+  /**
+   * Deliver one group signal over the connection's control lane.
+   *
+   * Not `void runExec(...).catch(() => undefined)` any more: a refused channel
+   * open comes back as `result.error` (the promise RESOLVES), so that form
+   * discarded the failure and the remote process group kept running with no
+   * trace. Here a failed attempt is retried once (unless the host was edited
+   * meanwhile — the old pgid belongs to the old host) and, if it still does not
+   * land, reported via console.warn. A plain non-zero exit is reported too: the
+   * signal ran but may not have reached a live group (ESRCH/EPERM).
+   */
+  private signalGroup(
+    alias: string,
+    signal: 'TERM' | 'KILL',
+    pgid: number,
+    connMap: Map<string, Pooled>,
+    generation: number,
+  ): void {
+    const command = `kill -${signal} -- -${pgid}`
+    const attempt = (retried: boolean): void => {
+      void this.runBare(alias, command, { timeoutMs: CONTROL_TIMEOUT_MS, bare: true }, connMap).then(
+        (result) => {
+          if (result.error !== undefined || result.timedOut) {
+            if (!retried && (this.dropGenerations.get(alias) ?? 0) === generation) {
+              attempt(true)
+              return
+            }
+            const detail = result.error ?? `timed out after ${CONTROL_TIMEOUT_MS / 1000}s`
+            console.warn(`[dsh-remote-vs] group kill ${command} on ${alias} failed: ${detail}; the remote process group may still be running`)
+            return
+          }
+          if (result.exitCode !== 0) {
+            const detail = result.stderr.trim() === '' ? '' : `: ${result.stderr.trim()}`
+            console.warn(`[dsh-remote-vs] group kill ${command} on ${alias} did not succeed (exit ${String(result.exitCode)})${detail}; the signal may not have reached the process group`)
+          }
+        },
+        (error: unknown) => {
+          const detail = error instanceof Error ? error.message : String(error)
+          if (!retried && (this.dropGenerations.get(alias) ?? 0) === generation) {
+            attempt(true)
+            return
+          }
+          console.warn(`[dsh-remote-vs] group kill ${command} on ${alias} failed: ${detail}; the remote process group may still be running`)
+        },
+      )
+    }
+    attempt(false)
   }
 
   /** The channel budget an exec spends, by lane (see `ExecOptions.lane`). */
@@ -1310,18 +1536,21 @@ export class RemotePool {
       return fail(error instanceof Error ? error.message : String(error))
     }
     const slots = lane.dedicated ? this.monitorSlots : this.slots
+    let grant: SlotGrant
     if (lane.dedicated) {
       // Non-blocking: the sampler already single-flights, so a busy monitor budget
       // means a bug or a forgotten in-flight probe — waiting 30 s for it would
       // recreate the "host is busy" symptom this lane exists to remove.
-      if (!this.tryAcquireSlot(alias, slots)) {
+      const immediate = this.tryAcquireSlot(alias, slots)
+      if (immediate === undefined) {
         return fail('a monitor sample for this host is already in flight')
       }
+      grant = immediate
     } else {
       // The fallback IS the pre-lane behaviour: a normal exec on the shared
       // connection, so it queues on the shared budget like everything else there.
       try {
-        await this.acquireSlot(alias, slots)
+        grant = await this.acquireSlot(alias, slots)
       } catch (error) {
         return fail(error instanceof Error ? error.message : String(error))
       }
@@ -1336,7 +1565,7 @@ export class RemotePool {
       }
       return result
     } finally {
-      this.releaseSlot(alias, slots)
+      this.releaseSlot(grant)
     }
   }
 
@@ -1426,6 +1655,8 @@ export class RemotePool {
     const started = Date.now()
     const timeoutMs = opts.timeoutMs ?? 60_000
     const outputCap = normalizeOutputCap(opts.maxOutputBytes)
+    /** Host generation this run belongs to: a retried kill must stay on the same host. */
+    const generation = this.dropGenerations.get(alias) ?? 0
     // Run the line in its own session, or the timeout below has nothing to kill
     // (see sessionLine). The probe is one extra channel per alias, not per
     // call; a remote that cannot host the wrapper keeps working unwrapped.
@@ -1473,9 +1704,11 @@ export class RemotePool {
           if (pgid === undefined) return
           // Signalled over the SAME link the command runs on: killing it through
           // another connection would wake a link the operation never used (and for
-          // the monitor lane that is the shared connection we are avoiding).
-          void this.runExec(alias, `kill -${signal} -- -${pgid}`, { timeoutMs: CONTROL_TIMEOUT_MS, bare: true }, connMap)
-            .catch(() => undefined)
+          // the monitor lane that is the shared connection we are avoiding). The
+          // helper owns the error path (retry once, then a visible warning) — a
+          // refused channel-open is a RESOLVED result with `error`, so the old
+          // floating `.catch(() => undefined)` silently dropped it.
+          this.signalGroup(alias, signal, pgid, connMap, generation)
         }
         const terminateGroup = (): void => {
           killGroup('TERM')
@@ -1759,16 +1992,25 @@ export class RemotePool {
    * happens after `acquire()`/`tryAcquireSlot()` they all pass the check — the
    * exact "four borrowed slots fill the shared table" shape the cap exists to
    * prevent. The caller rolls the reservation back if the channel does not open.
+   *
+   * Returns the host generation it was reserved in (undefined = cap reached).
+   * `drop()` resets the counter for the NEXT host generation, so a release must
+   * present the generation it reserved: an old overflow channel's release must
+   * not decrement the new host's borrow count.
    */
-  private reserveBorrow(alias: string): boolean {
+  private reserveBorrow(alias: string): number | undefined {
     const current = this.procBorrowed.get(alias) ?? 0
-    if (current >= PROC_OVERFLOW_LIMIT) return false
+    if (current >= PROC_OVERFLOW_LIMIT) return undefined
     this.procBorrowed.set(alias, current + 1)
-    return true
+    return this.dropGenerations.get(alias) ?? 0
   }
 
-  /** Give one overflow reservation back (idempotent by the caller's own guards). */
-  private releaseBorrow(alias: string): void {
+  /**
+   * Give one overflow reservation back, only if it belongs to the current host
+   * generation (idempotent by the caller's own guards).
+   */
+  private releaseBorrow(alias: string, generation: number): void {
+    if ((this.dropGenerations.get(alias) ?? 0) !== generation) return
     const left = (this.procBorrowed.get(alias) ?? 1) - 1
     if (left <= 0) this.procBorrowed.delete(alias)
     else this.procBorrowed.set(alias, left)
@@ -1802,43 +2044,51 @@ export class RemotePool {
     let conn = lane.conn
     let connMap = lane.connMap
     let dedicated = lane.dedicated
-    let slots = dedicated ? this.procSlots : this.slots
     // Hold BEFORE any wait: `acquireSlot` can wait 30 s, and a `drop()` in that
     // window would let a successor entry adopt this hold while the channel belongs
     // to the old connection (the release would then park the WRONG entry).
     const hold = (): void => { this.holdIn(connMap, alias) }
+    let grant: SlotGrant | undefined
     let overflowBorrowed = false
+    let borrowGeneration: number | undefined
     if (dedicated) {
-      if (this.tryAcquireSlot(alias, this.procSlots)) {
+      const immediate = this.tryAcquireSlot(alias, this.procSlots)
+      if (immediate !== undefined) {
+        grant = immediate
         hold()
       } else {
         // Overflow: borrow one shared exec slot if it is free RIGHT NOW and the
         // per-alias borrow cap still has room (the other shared slots are short
         // commands' headroom, not overflow capacity). The reservation is taken
         // BEFORE the await, so concurrent overflow channels cannot all pass the
-        // cap check.
+        // cap check. The generation it returns ties the release to THIS host
+        // identity: after a `drop()` the old borrow must not decrement a
+        // successor's count.
         let borrowed = false
-        if (this.reserveBorrow(alias)) {
+        const generation = this.reserveBorrow(alias)
+        if (generation !== undefined) {
           try {
             const shared = await this.acquire(alias)
-            if (this.tryAcquireSlot(alias, this.slots)) {
+            const sharedGrant = this.tryAcquireSlot(alias, this.slots)
+            if (sharedGrant !== undefined) {
               conn = shared
               connMap = this.conns
               dedicated = false
-              slots = this.slots
+              grant = sharedGrant
               hold()
               overflowBorrowed = true
+              borrowGeneration = generation
               borrowed = true
             }
           } catch {
             // The shared link itself failed to dial: fall through to the queue below.
           }
-          if (!borrowed) this.releaseBorrow(alias)
+          if (!borrowed) this.releaseBorrow(alias, generation)
         }
         if (!borrowed) {
           hold()
           try {
-            await this.acquireSlot(alias, this.procSlots)
+            grant = await this.acquireSlot(alias, this.procSlots)
           } catch (error) {
             this.releaseIn(connMap, alias)
             throw error
@@ -1848,7 +2098,7 @@ export class RemotePool {
     } else {
       hold()
       try {
-        await this.acquireSlot(alias, this.slots)
+        grant = await this.acquireSlot(alias, this.slots)
       } catch (error) {
         this.releaseIn(connMap, alias)
         throw error
@@ -1859,11 +2109,11 @@ export class RemotePool {
     const releaseOnce = (): void => {
       if (released) return
       released = true
-      if (overflowBorrowed) {
-        this.releaseBorrow(alias)
+      if (overflowBorrowed && borrowGeneration !== undefined) {
+        this.releaseBorrow(alias, borrowGeneration)
       }
       this.releaseIn(connMap, alias)
-      this.releaseSlot(alias, slots)
+      if (grant !== undefined) this.releaseSlot(grant)
     }
     try {
       const channel = await new Promise<ClientChannel>((resolve, reject) => {
@@ -1892,12 +2142,16 @@ export class RemotePool {
    * kill on cancel).
    *
    * It rides the SAME connection the channel rides — the dedicated subprocess one
-   * when it is open, else the shared one — and stays outside every channel budget.
-   * The dedicated connection deliberately keeps two of its `MaxSessions` slots
-   * free for exactly this (see {@link PROC_CHANNEL_LIMIT}), and on the shared
-   * connection the reserved `bare` slot is the equivalent. A kill that queued
-   * behind a full budget was the original defect: four background shells held
-   * every slot and the TERM never reached the remote process.
+   * when it is open, else the shared one — and stays outside every counted channel
+   * budget. The dedicated connection deliberately keeps two of its `MaxSessions`
+   * slots free for exactly this (see {@link PROC_CHANNEL_LIMIT}), and on the shared
+   * connection the reserved `bare` slot is the equivalent. Both are enforced by
+   * the bounded control lane (`runBare`): a kill that queued behind a full counted
+   * budget was the original defect, and a kill storm must not walk past
+   * `MaxSessions` either. A kill that finds the control lane busy queues for it
+   * instead of being refused; if it still cannot land, `reportControl` says so
+   * (the subprocess runtime ignores this promise's value, so silence would be a
+   * lost cancel).
    *
    * It never dials the DEDICATED connection: if that link is not pooled (the
    * channel fell back, or it was idle-evicted) the control command rides the
@@ -1911,17 +2165,39 @@ export class RemotePool {
    * channels, but "usually fits" is not "always fits" — a stray transient channel
    * or a link blip can make the channel open fail. A cancel that cannot reach the
    * remote process is worse than a cancel that rides the wrong connection, so a
-   * connection-level failure retries ONCE on the shared connection's reserved
-   * `bare` slot. A plain command failure (kill's own non-zero exit) is returned
-   * as-is: retrying it would just send the same signal twice.
+   * connection-level failure retries ONCE on the shared connection's `bare` slot.
+   * A plain command failure (kill's own non-zero exit) is returned as-is:
+   * retrying it would just send the same signal twice.
    */
   async execControl(alias: string, command: string, opts: { timeoutMs?: number } = {}): Promise<RemoteExecResult> {
     const proc = this.procConns.get(alias)
     if (proc !== undefined && proc.connecting === undefined) {
-      const onProc = await this.runExec(alias, command, { timeoutMs: opts.timeoutMs, bare: true }, this.procConns)
-      if (onProc.error === undefined || !isConnectionFailure(onProc.error)) return onProc
+      const onProc = await this.runBare(alias, command, { timeoutMs: opts.timeoutMs, bare: true }, this.procConns)
+      if (onProc.error === undefined || !isConnectionFailure(onProc.error)) return this.reportControl(alias, command, onProc)
     }
-    return this.runExec(alias, command, { timeoutMs: opts.timeoutMs, bare: true }, this.conns)
+    const fallback = await this.runBare(alias, command, { timeoutMs: opts.timeoutMs, bare: true }, this.conns)
+    return this.reportControl(alias, command, fallback)
+  }
+
+  /**
+   * Record a control command that did not succeed.
+   *
+   * `execControl`'s caller in `p2/ssh-proc.ts` fires it as `void ...catch(() =>
+   * undefined)` and ignores the resolved value, so a refused channel-open or a
+   * control-lane timeout used to vanish. The result is returned unchanged; this
+   * only makes the failure visible. Transport errors, timeouts and a non-zero
+   * `kill` exit (ESRCH/EPERM) are all reported.
+   */
+  private reportControl(alias: string, command: string, result: RemoteExecResult): RemoteExecResult {
+    if (result.success) return result
+    const detail = result.error
+      ?? (result.timedOut
+        ? 'timed out'
+        : result.stderr.trim() !== ''
+          ? result.stderr.trim()
+          : `exit ${String(result.exitCode)}`)
+    console.warn(`[dsh-remote-vs] control command on ${alias} did not land: ${command}: ${detail}`)
+    return result
   }
 
   /**
@@ -2084,7 +2360,7 @@ export class RemotePool {
     const lane = await this.acquireSftp(alias)
     const slots = this.laneSlots(lane.lane)
     const connMap = this.laneConns(lane.lane)
-    await this.acquireSlot(alias, slots)
+    const grant = await this.acquireSlot(alias, slots)
     // Hold BEFORE the first await: holding after it leaves a window where the
     // connection has no hold count and is not yet recorded as in use, so the
     // idle timer armed by a concurrent release() could evict it mid-call.
@@ -2110,7 +2386,7 @@ export class RemotePool {
       throw error
     } finally {
       this.releaseIn(connMap, alias)
-      this.releaseSlot(alias, slots)
+      this.releaseSlot(grant)
     }
   }
 
@@ -2145,7 +2421,8 @@ export class RemotePool {
     fn: (sftp: SFTPWrapper, addChannel: () => Promise<SFTPWrapper | undefined>) => Promise<T>,
   ): Promise<T> {
     const sessions: SFTPWrapper[] = []
-    let slots = 0
+    /** Every slot lease this transfer took (from the lane's own table). */
+    const grants: SlotGrant[] = []
     let holds = 0
     /** Which lane the transfer got; undefined until the acquisition succeeded. */
     let lane: SftpLane | undefined
@@ -2162,8 +2439,7 @@ export class RemotePool {
       const connMap = this.laneConns(lease.lane)
       // An SFTP session IS a channel, so each one takes a slot: the ceiling this
       // protects is the server's MaxSessions, not our own bookkeeping.
-      await this.acquireSlot(alias, slotTable)
-      slots += 1
+      grants.push(await this.acquireSlot(alias, slotTable))
       // Hold BEFORE the first await (same reason as withSftp).
       this.holdIn(connMap, alias)
       holds += 1
@@ -2173,8 +2449,9 @@ export class RemotePool {
         // NEVER queue for an optional channel: a busy host would otherwise delay
         // the body of a download that is already streaming by up to
         // CHANNEL_WAIT_MS, which is worse than one channel.
-        if (!this.tryAcquireSlot(alias, slotTable)) return undefined
-        slots += 1
+        const extraGrant = this.tryAcquireSlot(alias, slotTable)
+        if (extraGrant === undefined) return undefined
+        grants.push(extraGrant)
         this.holdIn(connMap, alias)
         holds += 1
         try {
@@ -2216,7 +2493,9 @@ export class RemotePool {
       // there is nothing to give back for it either.
       if (lane !== undefined) {
         for (let i = 0; i < holds; i += 1) this.releaseIn(this.laneConns(lane), alias)
-        for (let i = 0; i < slots; i += 1) this.releaseSlot(alias, this.laneSlots(lane))
+        // Each grant releases the exact row it came from (never an alias lookup:
+        // a `drop()` + redial during the transfer leaves a successor row behind).
+        for (const grant of grants) this.releaseSlot(grant)
       }
     }
   }
@@ -2440,7 +2719,18 @@ export class RemotePool {
     state.lane = lane.lane
     const slots = this.laneSlots(lane.lane)
     const connMap = this.laneConns(lane.lane)
-    await this.acquireSlot(alias, slots)
+    // `drop()` while the lane dial was pending evicts the browse state; do not
+    // attach a fresh slot/hold to a state nobody owns any more.
+    if (this.browsed.get(alias) !== state) {
+      throw new Error(`host ${alias} was disconnected while opening the browse session`)
+    }
+    const slotGrant = await this.acquireSlot(alias, slots)
+    if (this.browsed.get(alias) !== state) {
+      // Same race after a slot wait: return the exact grant we were given.
+      this.releaseSlot(slotGrant)
+      throw new Error(`host ${alias} was disconnected while opening the browse session`)
+    }
+    state.slotGrant = slotGrant
     // Hold before the first await, for the same reason withSftp does: a
     // concurrent release() must not arm idle eviction mid-open.
     this.holdIn(connMap, alias)
@@ -2527,7 +2817,10 @@ export class RemotePool {
       // Back to the connection that served it: the dedicated SFTP one, or the
       // shared fallback (never both — that was the lane decision in openBrowse).
       this.releaseIn(this.laneConns(state.lane), alias)
-      this.releaseSlot(alias, this.laneSlots(state.lane))
+      if (state.slotGrant !== undefined) {
+        this.releaseSlot(state.slotGrant)
+        state.slotGrant = undefined
+      }
     }
   }
 
@@ -2540,6 +2833,7 @@ export class RemotePool {
       active: 0,
       stale: false,
       leased: false,
+      slotGrant: undefined,
       lane: 'shared',
       idle: undefined,
     }
@@ -2554,13 +2848,18 @@ export class RemotePool {
    *
    * `slots` defaults to the SHARED connection's exec budget — the table every
    * caller meant before the lanes existed; dedicated-lane callers pass theirs.
+   *
+   * Returns a {@link SlotGrant} bound to the exact `Slots` object the slot came
+   * from; the caller MUST release that grant (not look the row up by alias), so
+   * a `drop()` + redial in between cannot make an old holder decrement or hand a
+   * slot to the successor generation's table.
    */
-  private async acquireSlot(alias: string, slots: Map<string, Slots> = this.slots): Promise<void> {
+  private async acquireSlot(alias: string, slots: Map<string, Slots> = this.slots): Promise<SlotGrant> {
     const { limit, noun } = this.budgetOf(slots)
     const state = this.slotState(alias, slots)
     if (state.active < limit) {
       state.active += 1
-      return
+      return { alias, slots, state }
     }
     // A grant that lands after `drop()` bumped the generation belongs to a
     // host identity that no longer exists (the monitor lane checks the same
@@ -2588,6 +2887,7 @@ export class RemotePool {
     if ((this.dropGenerations.get(alias) ?? 0) !== generation) {
       throw new Error(`remote host ${alias} changed while waiting for a channel slot (retry the operation)`)
     }
+    return { alias, slots, state }
   }
 
   /**
@@ -2623,13 +2923,16 @@ export class RemotePool {
    * one channel the transfer would have used anyway. A queued waiter also blocks
    * the attempt on purpose — it has been waiting longer, and stealing its slot
    * would just move the wait.
+   *
+   * Returns the grant the caller must pass back to `releaseSlot` (undefined when
+   * nothing was taken).
    */
-  private tryAcquireSlot(alias: string, slots: Map<string, Slots> = this.slots): boolean {
+  private tryAcquireSlot(alias: string, slots: Map<string, Slots> = this.slots): SlotGrant | undefined {
     const { limit } = this.budgetOf(slots)
     const state = this.slotState(alias, slots)
-    if (state.active >= limit || state.queue.length > 0) return false
+    if (state.active >= limit || state.queue.length > 0) return undefined
     state.active += 1
-    return true
+    return { alias, slots, state }
   }
 
   /** Reject every queued slot waiter of one alias (called by `drop`). */
@@ -2644,10 +2947,20 @@ export class RemotePool {
     }
   }
 
-  /** Give a slot back to its budget, handing it straight to the longest waiter. */
-  private releaseSlot(alias: string, slots: Map<string, Slots> = this.slots): void {
-    const state = slots.get(alias)
-    if (state === undefined) return
+  /**
+   * Give a slot back to the budget it was granted from, handing it straight to
+   * that row's longest waiter.
+   *
+   * Identity, not alias lookup: after `drop()` the alias' row has been replaced
+   * (or is absent) and the grant's `state` is the ORPHANED old row. Decrementing
+   * that old row is correct (its in-flight channels are ending with the old
+   * connection) and it must never `shift` a waiter off the successor's row or
+   * delete the successor's row. The map cleanup only fires when the map still
+   * points at the same object — an old row that reaches zero simply disappears
+   * with its last reference.
+   */
+  private releaseSlot(grant: SlotGrant): void {
+    const { alias, slots, state } = grant
     const waiter = state.queue.shift()
     if (waiter !== undefined) {
       if (waiter.timer !== undefined) clearTimeout(waiter.timer)
@@ -2656,7 +2969,7 @@ export class RemotePool {
       return
     }
     if (state.active > 0) state.active -= 1
-    if (state.active === 0) slots.delete(alias)
+    if (state.active === 0 && slots.get(alias) === state) slots.delete(alias)
   }
 
   private slotState(alias: string, slots: Map<string, Slots>): Slots {
@@ -2665,6 +2978,101 @@ export class RemotePool {
     const created: Slots = { active: 0, queue: [] }
     slots.set(alias, created)
     return created
+  }
+
+  /** The control-lane ceiling for one connection class (see {@link SHARED_CONTROL_LIMIT}). */
+  private controlLimit(connMap: Map<string, Pooled>): number {
+    return connMap === this.procConns ? PROC_CONTROL_LIMIT : 1
+  }
+
+  /** The control-lane row for (connection map, alias). */
+  private controlState(connMap: Map<string, Pooled>, alias: string): { gate: ControlGate; gates: Map<string, ControlGate> } {
+    let gates = this.controlGates.get(connMap)
+    if (gates === undefined) {
+      gates = new Map<string, ControlGate>()
+      this.controlGates.set(connMap, gates)
+    }
+    let gate = gates.get(alias)
+    if (gate === undefined) {
+      gate = { active: 0, queue: [] }
+      gates.set(alias, gate)
+    }
+    return { gate, gates }
+  }
+
+  /**
+   * Take one control-lane slot without waiting; undefined when the lane is busy.
+   * Used by the setsid probe: a probe is an optimization and must not queue a
+   * user operation behind a kill window — when the lane is busy it stands down
+   * (false, not cached) and the command runs unwrapped until the next exec.
+   */
+  private tryAcquireControl(alias: string, connMap: Map<string, Pooled>): ControlGate | undefined {
+    const { gate } = this.controlState(connMap, alias)
+    if (gate.active >= this.controlLimit(connMap) || gate.queue.length > 0) return undefined
+    gate.active += 1
+    return gate
+  }
+
+  /**
+   * Take one control-lane slot, queueing FIFO for it when the lane is full.
+   * Used by group kills / execControl: these must never be refused, so they wait
+   * up to {@link CONTROL_WAIT_MS} rather than open a channel past `MaxSessions`.
+   */
+  private async acquireControl(alias: string, connMap: Map<string, Pooled>): Promise<ControlGate> {
+    const immediate = this.tryAcquireControl(alias, connMap)
+    if (immediate !== undefined) return immediate
+    const { gate } = this.controlState(connMap, alias)
+    const generation = this.dropGenerations.get(alias) ?? 0
+    await new Promise<void>((resolve, reject) => {
+      const waiter: ControlWaiter = { granted: false, resolve, reject, timer: undefined }
+      waiter.timer = setTimeout(() => {
+        if (waiter.granted) return
+        waiter.granted = true
+        const index = gate.queue.indexOf(waiter)
+        if (index >= 0) gate.queue.splice(index, 1)
+        reject(new Error(`remote host ${alias} is busy: the control channel lane did not free up within ${CONTROL_WAIT_MS / 1000}s`))
+      }, CONTROL_WAIT_MS)
+      waiter.timer.unref?.()
+      gate.queue.push(waiter)
+    })
+    if ((this.dropGenerations.get(alias) ?? 0) !== generation) {
+      throw new Error(`remote host ${alias} changed while waiting for a control channel`)
+    }
+    return gate
+  }
+
+  /** Hand a control-lane slot to the longest-queued kill, or give it back. */
+  private releaseControl(connMap: Map<string, Pooled>, alias: string, gate: ControlGate): void {
+    const waiter = gate.queue.shift()
+    if (waiter !== undefined) {
+      if (waiter.timer !== undefined) clearTimeout(waiter.timer)
+      waiter.granted = true
+      waiter.resolve()
+      return
+    }
+    if (gate.active > 0) gate.active -= 1
+    if (gate.active !== 0) return
+    const gates = this.controlGates.get(connMap)
+    // Only delete the row when it is still THIS gate: after a `drop`, a successor
+    // generation may already own a fresh gate under the same alias.
+    if (gates?.get(alias) === gate) gates.delete(alias)
+  }
+
+  /** Reject every queued control waiter of one alias and forget its lane row (called by `drop`). */
+  private rejectControlWaiters(alias: string, connMap: Map<string, Pooled>): void {
+    const gates = this.controlGates.get(connMap)
+    const gate = gates?.get(alias)
+    if (gate === undefined) return
+    for (const waiter of gate.queue.splice(0)) {
+      if (waiter.granted) continue
+      waiter.granted = true
+      if (waiter.timer !== undefined) clearTimeout(waiter.timer)
+      waiter.reject(new Error(`remote host ${alias} changed while waiting for a control channel (retry the operation)`))
+    }
+    // An in-flight control command from the old generation keeps its gate object
+    // and can only decrement that orphaned gate when it ends; the next host gets
+    // a fresh row and does not queue behind a dead link's command.
+    gates?.delete(alias)
   }
 
   /**
@@ -2696,9 +3104,12 @@ export class RemotePool {
   private supportsSetsid(alias: string, connMap: Map<string, Pooled> = this.conns): Promise<boolean> {
     const cached = this.setsidProbes.get(alias)
     if (cached !== undefined) return cached
-    // `bare`: a capability probe must not spend a channel budget or wrap itself.
-    const probe = this.runExec(alias, SETSID_PROBE, { timeoutMs: CONTROL_TIMEOUT_MS, bare: true }, connMap)
-      .then(result => result.stdout.includes(SETSID_PROBE_MARK), () => false)
+    // `bare`: a capability probe must not spend a counted channel budget or wrap
+    // itself. It DOES take the connection's control lane — the same bounded lane
+    // the group kill uses — but never waits for it: when a kill owns the lane the
+    // probe stands down (and is not remembered), so it can never push the
+    // connection past `MaxSessions` nor delay the kill.
+    const probe = this.probeSetsid(alias, connMap)
     this.setsidProbes.set(alias, probe)
     void probe.then((supported) => {
       // Forget a negative answer so the next exec probes again; a positive one
@@ -2706,6 +3117,20 @@ export class RemotePool {
       if (!supported && this.setsidProbes.get(alias) === probe) this.setsidProbes.delete(alias)
     })
     return probe
+  }
+
+  /** The one-shot `setsid` probe, under the control lane (non-blocking). */
+  private async probeSetsid(alias: string, connMap: Map<string, Pooled>): Promise<boolean> {
+    const gate = this.tryAcquireControl(alias, connMap)
+    if (gate === undefined) return false
+    try {
+      const result = await this.runExec(alias, SETSID_PROBE, { timeoutMs: CONTROL_TIMEOUT_MS, bare: true }, connMap)
+      return result.stdout.includes(SETSID_PROBE_MARK)
+    } catch {
+      return false
+    } finally {
+      this.releaseControl(connMap, alias, gate)
+    }
   }
 
   /** Hold the connection against idle eviction (balanced by release). */
@@ -2764,17 +3189,72 @@ export class RemotePool {
     })
   }
 
+  /**
+   * Give one connection hold back.
+   *
+   * Holds are attributed to the OLDEST outstanding entry of this (map, alias),
+   * not blindly to `map.get(alias)`: `drop()` and a link close evict a `Pooled`
+   * entry while operations still hold it, and a successor entry for the same
+   * alias starts at zero. Retired entries stay on a small ledger until their
+   * holds drain (see `evictFrom`), so an old holder's release decrements the old
+   * entry (or an older one), never the successor's count — a successor's hold
+   * can only be decremented by a release after every older hold is gone, so it
+   * can never be undercounted (and idle-evicted while a user still holds it).
+   */
   private releaseIn(map: Map<string, Pooled>, alias: string): void {
+    const retired = this.oldestRetiredHold(map, alias)
+    if (retired !== undefined) {
+      if (retired.held > 0) retired.held -= 1
+      retired.lastUse = Date.now()
+      if (retired.held === 0) this.dropRetiredHold(map, alias, retired)
+      return
+    }
     const pooled = map.get(alias)
     if (pooled === undefined) return
     if (pooled.held > 0) pooled.held -= 1
     pooled.lastUse = Date.now()
     if (pooled.held > 0) return
+    this.armIdle(map, alias, pooled)
+  }
+
+  /** Arm the 30-minute idle eviction for an entry with no live holds. */
+  private armIdle(map: Map<string, Pooled>, alias: string, pooled: Pooled): void {
     if (pooled.timer !== undefined) clearTimeout(pooled.timer)
     // Evict ONLY this map: the idle timer of the shell connection must not close
     // the shared connection (and vice versa) — they serve different consumers.
     pooled.timer = setTimeout(() => this.evictFrom(map, alias), IDLE_MS)
     if (typeof pooled.timer === 'object' && 'unref' in pooled.timer) pooled.timer.unref()
+  }
+
+  /** Remember an entry evicted while operations still held it (see `releaseIn`). */
+  private rememberRetiredHold(map: Map<string, Pooled>, alias: string, pooled: Pooled): void {
+    if (pooled.held <= 0) return
+    let byAlias = this.retiredHolds.get(map)
+    if (byAlias === undefined) {
+      byAlias = new Map<string, Pooled[]>()
+      this.retiredHolds.set(map, byAlias)
+    }
+    const list = byAlias.get(alias)
+    if (list === undefined) byAlias.set(alias, [pooled])
+    else list.push(pooled)
+  }
+
+  /** The oldest retired entry of this (map, alias) that still has an outstanding hold. */
+  private oldestRetiredHold(map: Map<string, Pooled>, alias: string): Pooled | undefined {
+    const list = this.retiredHolds.get(map)?.get(alias)
+    if (list === undefined) return undefined
+    for (const entry of list) if (entry.held > 0) return entry
+    return undefined
+  }
+
+  /** Remove a drained retired entry from the ledger. */
+  private dropRetiredHold(map: Map<string, Pooled>, alias: string, pooled: Pooled): void {
+    const byAlias = this.retiredHolds.get(map)
+    const list = byAlias?.get(alias)
+    if (byAlias === undefined || list === undefined) return
+    const index = list.indexOf(pooled)
+    if (index >= 0) list.splice(index, 1)
+    if (list.length === 0) byAlias.delete(alias)
   }
 
   private async acquire(alias: string): Promise<Client> {
@@ -2959,12 +3439,20 @@ export class RemotePool {
           if (!quiet) this.markError(alias, error)
           this.evictFrom(map, alias)
         })
-        this.releaseIn(map, alias)
+        // The dial itself does not hold the connection; arm the idle timer once.
+        // (Not `releaseIn`: that attributes the release to the oldest outstanding
+        // hold, and after a `drop` that would consume an old holder's hold.)
+        if (entry.held === 0) this.armIdle(map, alias, entry)
         return conn
       },
       (error) => {
-        if (map.get(alias) === entry) map.delete(alias)
-        if (!quiet) this.markError(alias, error)
+        if (map.get(alias) === entry) {
+          map.delete(alias)
+          // Only the dial that still OWNS the alias may write its failure to the
+          // alias' health: a stale old dial failing after a host edit must not
+          // paint the new host's status chip red.
+          if (!quiet) this.markError(alias, error)
+        }
         throw error
       },
     )
@@ -2976,6 +3464,10 @@ export class RemotePool {
     const pooled = map.get(alias)
     if (pooled === undefined) return
     map.delete(alias)
+    // An entry evicted while operations still hold it (drop, link close) stays
+    // on the retired-hold ledger until they release, so their `releaseIn` cannot
+    // decrement a successor entry created for the same alias.
+    this.rememberRetiredHold(map, alias, pooled)
     if (pooled.timer !== undefined) clearTimeout(pooled.timer)
     // The route belongs to the connection that just ended: leaving it behind
     // would let a closed link keep claiming the egress it once used.
@@ -3123,6 +3615,11 @@ export class RemotePool {
    */
   private async dial(alias: string, report?: (egress: EgressInfo) => void): Promise<Client> {
     const host: RemoteHostEntry = this.store.require(alias)
+    // Capture the host-key verifier BEFORE any await: `openRoute` may wait on a
+    // proxy/jump dial, and a host edit in that window must make this handshake
+    // stale (the verifier is bound to this generation/endpoint), not let the old
+    // host's key be recorded as the new endpoint's pin.
+    const hostVerifier = this.hostVerifierFor(alias)
     const route = this.store.resolveProxy(alias)
     const egress = egressOf(route, host)
     /**
@@ -3197,8 +3694,8 @@ export class RemotePool {
         }
       })
       // TOFU host-key pinning: shared with the helper-RPC dial (one record,
-      // one verdict per alias — see `hostVerifierFor`).
-      const hostVerifier = this.hostVerifierFor(alias)
+      // one verdict per alias — see `hostVerifierFor`). Captured above, before
+      // the route's own awaits, so it binds the endpoint this dial actually read.
       try {
         const transport = routed.sock === undefined
           ? { host: host.host, port: host.port }

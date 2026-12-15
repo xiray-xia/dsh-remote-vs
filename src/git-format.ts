@@ -135,7 +135,7 @@ export function gitFailed(stderr: string): string | undefined {
  *   ## HEAD (no branch)          (detached HEAD)
  *   ## No commits yet on master  (empty repository)
  */
-function parseStatusHead(head: string): { branch: string; detached: boolean; ahead: number; behind: number } {
+export function parseStatusHead(head: string): { branch: string; detached: boolean; ahead: number; behind: number } {
   if (!head.startsWith('## ')) return { branch: '', detached: false, ahead: 0, behind: 0 }
   let rest = head.slice(3)
   let counts = ''

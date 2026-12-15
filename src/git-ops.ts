@@ -12,7 +12,7 @@
  * never escape into shell syntax; destructive verbs (clean / push / branch
  * delete / stash drop) are only ever emitted by their own dedicated builder.
  */
-import { assertRef, assertRemoteDir, shQuote } from './git-format.ts'
+import { assertRef, assertRemoteDir, shQuote, unquoteGitPath } from './git-format.ts'
 import type {
   GitCommitFile,
   GitPathStatus,
@@ -297,10 +297,13 @@ export type PatchKind = 'unstaged' | 'staged' | 'all'
 /**
  * Assert a patch destination: one plain file name in the repository root.
  *
- * The client's `patchFileName` already normalises what the user typed, but the
- * command builder is the server-side boundary — an old client (or a direct
- * exec call) must never get a separator, `..` or a control character into the
- * shell word for the destination.
+ * The client's `patchFileName` already normalises what the user typed; this
+ * builder is the second check inside the SAME client bundle. It is NOT a
+ * server-side boundary: the command is generated in the browser, `lib/client.js`
+ * is cached by the host snapshot, and `/exec` accepts any command. An old cached
+ * client bundle keeps sending the old command until the page is refreshed, and a
+ * direct exec caller could run anything anyway — so this protects only callers
+ * running this refreshed bundle. Release notes must say "refresh/reload the page".
  */
 export function assertPatchFileName(name: string): string {
   if (typeof name !== 'string' || name === '' || name === '.' || name === '..') {
@@ -322,8 +325,13 @@ export function assertPatchFileName(name: string): string {
  * old `> name` redirect followed symlinks and truncated their target. A
  * checked regular file (or an absent path) is then replaced with `mv`
  * (rename): renaming over a symlink replaces the link itself and never writes
- * through it. Those checks are in the command, not only in the client's stat
- * preflight, so an old client or a direct exec call cannot bypass them.
+ * through it. Those checks repeat in the command, because the client's stat
+ * preflight is a separate round trip and can go stale. Like every command here
+ * they ship inside `lib/client.js`: a browser still holding the previous bundle
+ * (before a refresh) sends the previous command and is NOT covered, and the
+ * generic host `/exec` has no patch-specific check. The builder also asks for
+ * `mv -T` when the remote `mv` supports it (GNU / newer BusyBox), closing the
+ * final check→rename window; the probe and its portable fallback are below.
  *
  * Deliberately NOT `capped()`: the read-only builders cap their captured
  * stdout for the sidebar, and a capped patch file would be silently
@@ -352,7 +360,16 @@ export function patchGenerateCommand(workdir: string, kind: PatchKind, fileName:
     `__rvs_st=$?`,
     `if [ "$__rvs_st" -ne 0 ]; then rm -f -- "$__rvs_tmp"; exit "$__rvs_st"; fi`,
     `if [ -L "$__rvs_patch" ] || { [ -e "$__rvs_patch" ] && [ ! -f "$__rvs_patch" ]; }; then rm -f -- "$__rvs_tmp"; echo "dsh-remote-vs: refusing to overwrite symlink or non-regular file: $__rvs_patch" >&2; exit 1; fi`,
-    `mv -f -- "$__rvs_tmp" "$__rvs_patch" || exit 1`,
+    // The final check runs in a different process from the rename: between the
+    // two, the destination can become a directory (or a symlink to one), and a
+    // plain `mv` would move the temp file INTO it. `-T`/`--no-target-directory`
+    // makes mv treat the destination as a normal target (a directory fails, a
+    // symlink is replaced, never followed). BSD mv has no -T and old BusyBox
+    // builds may lack it, so probe the local mv's help and fall back to the
+    // checked plain rename on those hosts (residual race documented here).
+    `__rvs_mvopts='-f --'`,
+    `if LC_ALL=C mv --help 2>&1 | grep -q 'no-target-directory'; then __rvs_mvopts='-fT --'; elif LC_ALL=C mv --help 2>&1 | grep -q '[-]T'; then __rvs_mvopts='-fT --'; fi`,
+    `mv $__rvs_mvopts "$__rvs_tmp" "$__rvs_patch" || exit 1`,
     `trap - 0 1 2 15`,
     `wc -c < "$__rvs_patch"`,
   ].join('\n')
@@ -391,10 +408,16 @@ export function commitPatchCommand(workdir: string, ref: string): string {
  * as an all-added file. Passing both paths to `git show -M` lets git report
  * the rename the commit actually recorded. Restricted to `paths` so a giant
  * commit still ships one file.
+ *
+ * `--first-parent` is required for MERGE commits: without it `git show` prints
+ * a combined diff, which does not match a single path subtree at all (measured:
+ * the same merge that lists `b.txt` in `commitFilesCommand` answers an EMPTY
+ * patch here). The old-side read in `loadCommitFileDiff` already uses `${hash}^`
+ * (the first parent), so both sides agree.
  */
 export function commitFileDiffCommand(workdir: string, ref: string, paths: readonly string[]): string {
   const specs = paths.map(path => shQuote(assertRepoPath(path))).join(' ')
-  return capped(`${git(workdir)} show --no-color --no-ext-diff --format= --patch -M ${assertRef(ref)} -- ${specs}`)
+  return capped(`${git(workdir)} show --no-color --no-ext-diff --format= --patch --first-parent -M ${assertRef(ref)} -- ${specs}`)
 }
 
 /** One file's content at a revision (`rev` may also be `:0` for the index). */
@@ -813,7 +836,23 @@ export function parseUnifiedDiff(text: string): UnifiedDiffFile[] {
       header.push(line)
       if (line.startsWith('new file mode')) current.status = 'A'
       else if (line.startsWith('deleted file mode')) current.status = 'D'
-      else if (line.startsWith('rename from') || line.startsWith('rename to')) current.status = 'R'
+      else if (line.startsWith('rename from ')) {
+        current.status = 'R'
+        // The rename lines carry the exact repo-relative names (no a/ b/ prefix)
+        // and are C-quoted only when needed. Prefer them over the `diff --git`
+        // header, whose two UNQUOTED names with spaces are ambiguous
+        // (`a/old name.txt b/new name.txt` has two ` b/` candidates).
+        current.oldPath = unquoteGitPath(line.slice('rename from '.length))
+      } else if (line.startsWith('rename to ')) {
+        current.status = 'R'
+        current.path = unquoteGitPath(line.slice('rename to '.length))
+      } else if (line.startsWith('copy from ')) {
+        current.status = 'C'
+        current.oldPath = unquoteGitPath(line.slice('copy from '.length))
+      } else if (line.startsWith('copy to ')) {
+        current.status = 'C'
+        current.path = unquoteGitPath(line.slice('copy to '.length))
+      } else if (line.startsWith('rename from') || line.startsWith('rename to')) current.status = 'R'
       else if (line.startsWith('copy from') || line.startsWith('copy to')) current.status = 'C'
       else if (line.startsWith('Binary files') || line.startsWith('GIT binary patch')) current.binary = true
     } else {
@@ -825,30 +864,72 @@ export function parseUnifiedDiff(text: string): UnifiedDiffFile[] {
   return files
 }
 
-/** `diff --git a/x b/y` → both sides (paths may be quoted when exotic). */
-function parseDiffHeaderPaths(line: string): { oldPath: string; newPath: string } {
-  const rest = line.slice('diff --git '.length)
-  const quoted = /^"((?:\\.|[^"\\])*)" "((?:\\.|[^"\\])*)"$/.exec(rest)
-  if (quoted !== null) {
-    return { oldPath: unquote(quoted[1] as string), newPath: unquote(quoted[2] as string) }
+/** Closing quote of a C-quoted token starting at `start` (which is a `"`). */
+function closingQuote(text: string, start: number): number {
+  for (let index = start + 1; index < text.length; index += 1) {
+    if (text[index] === '\\') {
+      index += 1
+      continue
+    }
+    if (text[index] === '"') return index
   }
-  // Unquoted paths may contain spaces: split from the middle on ` b/`.
-  const split = rest.indexOf(' b/')
-  if (split > 0) return { oldPath: rest.slice(0, split).replace(/^a\//, ''), newPath: rest.slice(split + 1).replace(/^b\//, '') }
-  return { oldPath: rest, newPath: rest }
+  return -1
 }
 
-function unquote(value: string): string {
-  return value.replace(/\\(.)/g, (_, ch: string) => {
-    switch (ch) {
-      case 'n': return '\n'
-      case 't': return '\t'
-      case 'r': return '\r'
-      case '"': return '"'
-      case '\\': return '\\'
-      default: return ch
+/**
+ * The two raw path tokens of `diff --git a/<old> b/<new>`.
+ *
+ * Git C-quotes each side INDEPENDENTLY (a rename can quote only one of them:
+ * `diff --git "a/a\tb.txt" b/plain.txt`), and an unquoted name may contain
+ * spaces (`diff --git a/a b.txt b/a b.txt`). Neither a "both quoted" regex nor
+ * `indexOf(' b/')` alone handles those. A quoted side is scanned to its closing
+ * quote; the other side is the rest. When both are unquoted, prefer the split
+ * where the names are equal (every ordinary modification); a rename with
+ * spaces is still ambiguous here and is corrected by the `rename from/to` lines
+ * that `parseUnifiedDiff` applies.
+ */
+function diffHeaderPathTokens(rest: string): [string, string] {
+  if (rest.startsWith('"')) {
+    const end = closingQuote(rest, 0)
+    if (end > 0) {
+      let at = end + 1
+      while (rest[at] === ' ') at += 1
+      if (at < rest.length) {
+        const second = rest.slice(at)
+        if (second.startsWith('"')) {
+          const close = closingQuote(second, 0)
+          if (close === second.length - 1) return [rest.slice(0, end + 1), second]
+        }
+        return [rest.slice(0, end + 1), second]
+      }
     }
-  })
+  }
+  // First side unquoted, second quoted: `a/<p> "b/<q>"`.
+  for (let at = rest.indexOf(' "'); at >= 0; at = rest.indexOf(' "', at + 1)) {
+    const quoted = rest.slice(at + 1)
+    if (closingQuote(quoted, 0) === quoted.length - 1) return [rest.slice(0, at), quoted]
+  }
+  // Both unquoted: prefer the split where both sides name the same path.
+  const splits: number[] = []
+  for (let at = rest.indexOf(' b/'); at >= 0; at = rest.indexOf(' b/', at + 1)) splits.push(at)
+  for (const at of splits) {
+    const oldRaw = rest.slice(0, at)
+    const newRaw = rest.slice(at + 1)
+    if (oldRaw.startsWith('a/') && newRaw.startsWith('b/') && oldRaw.slice(2) === newRaw.slice(2)) return [oldRaw, newRaw]
+  }
+  if (splits.length > 0) return [rest.slice(0, splits[0] as number), rest.slice((splits[0] as number) + 1)]
+  return [rest, rest]
+}
+
+/** `diff --git a/x b/y` → both sides; quoted/mixed forms are C-unquoted first. */
+function parseDiffHeaderPaths(line: string): { oldPath: string; newPath: string } {
+  const rest = line.slice('diff --git '.length)
+  const [oldRaw, newRaw] = diffHeaderPathTokens(rest)
+  const dropPrefix = (path: string, prefix: string): string => (path.startsWith(prefix) ? path.slice(prefix.length) : path)
+  return {
+    oldPath: dropPrefix(unquoteGitPath(oldRaw), 'a/'),
+    newPath: dropPrefix(unquoteGitPath(newRaw), 'b/'),
+  }
 }
 
 /** `@@ -a,b +c,d @@ heading` → structured hunk numbers. */
@@ -881,11 +962,14 @@ export function parseCommitFiles(stdout: string): GitCommitFile[] {
     const renamed = status.startsWith('R') || status.startsWith('C')
     if (renamed) {
       const parts = rest.split('\t')
-      const from = parts[0] ?? ''
-      const to = parts[1] ?? from
+      // `--name-status` still C-quotes a path with a tab/quote/control char
+      // (`R100<TAB>"a\tb.txt"<TAB>new.txt`); unquote each side after splitting
+      // on the raw tab (a quoted name can only carry `\t`, never a real tab).
+      const from = unquoteGitPath(parts[0] ?? '')
+      const to = unquoteGitPath(parts[1] ?? parts[0] ?? '')
       files.push({ status: status[0] as string, path: to, origPath: from })
     } else {
-      files.push({ status: status[0] as string, path: rest })
+      files.push({ status: status[0] as string, path: unquoteGitPath(rest) })
     }
   }
   return files

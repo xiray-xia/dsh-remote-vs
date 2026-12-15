@@ -19,8 +19,7 @@
  *  - `float`: the frame-wide floating window (its own font zoom applies).
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
-import { api, fileReadTimeoutMs } from './api.ts'
-import { clientDeadlineFor } from '../timeouts.ts'
+import { api, fileReadTimeoutMs, sftpClientDeadlineMs } from './api.ts'
 import { diffText, type TextHunk } from '../changes/text-diff.ts'
 import { CodeEditor, type CodeEditorCaret, type CodeEditorHandle, type CodeEditorViewState } from './CodeEditor.tsx'
 import { ConnectionStatusChip } from './ConnectionStatus.tsx'
@@ -980,10 +979,12 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
     const local = editorRef.current?.getContent() ?? tab.text
     try {
       // Bounded like every other remote read: a Host that never answers must not
-      // leave this button spinning forever with no message.
+      // leave this button spinning forever with no message. Same padded deadline
+      // as `api.fileOp.read`'s own client guard (S-14), so this outer one cannot
+      // fire first and hide the api-level outcome.
       const read = await withDeadline(
         api.fileOp.read(alias, tab.fullPath),
-        clientDeadlineFor(fileReadTimeoutMs()),
+        sftpClientDeadlineMs(fileReadTimeoutMs()),
         t('editor.readTimeout'),
       )
       setConflictDiff({
