@@ -1886,16 +1886,22 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
   const selectRow = (entry: RemoteFileEntry, event: React.MouseEvent): void => {
     const additive = event.ctrlKey || event.metaKey
     const range = event.shiftKey
-    if (range && anchor !== undefined) {
-      const order = flatten(root)
-      const from = order.indexOf(anchor)
-      const to = order.indexOf(entry.path)
-      if (from >= 0 && to >= 0) {
-        const slice = order.slice(Math.min(from, to), Math.max(from, to) + 1)
-        setSelected(new Set(slice))
-        if (entry.isDir) toggleDir(entry)
-        return
+    if (range) {
+      if (anchor !== undefined) {
+        const order = flatten(root)
+        const from = order.indexOf(anchor)
+        const to = order.indexOf(entry.path)
+        if (from >= 0 && to >= 0) {
+          const slice = order.slice(Math.min(from, to), Math.max(from, to) + 1)
+          setSelected(new Set(slice))
+          // Shift extends the selection only; clicking a directory while
+          // range-selecting must not expand it (user report 2026-12-15).
+          return
+        }
       }
+      setSelected(new Set([entry.path]))
+      setAnchor(entry.path)
+      return
     }
     if (additive) {
       setSelected(prev => {
@@ -1905,7 +1911,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
         return next
       })
       setAnchor(entry.path)
-      if (entry.isDir) toggleDir(entry)
+      // Ctrl/Cmd-click toggles membership only; it never expands a directory.
       return
     }
     setSelected(new Set([entry.path]))
