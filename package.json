@@ -186,9 +186,10 @@
     "typescript": "~5.7.2"
   },
   "scripts": {
-    "build": "node -e \"require('node:fs').rmSync('lib',{recursive:true,force:true})\" && tsc -p tsconfig.build.json && tsdown",
+    "build": "node -e \"require('node:fs').rmSync('lib',{recursive:true,force:true})\" && tsc -p tsconfig.build.json && tsdown && node build-manifest.mjs",
     "bundle": "tsdown",
     "watch": "tsdown --watch",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "pnpm run typecheck && node scripts/verify-lib.mjs && node scripts/check-public-surface.mjs && node scripts/check-tarball.mjs && node scripts/check-client-load.mjs && node scripts/check-i18n.mjs"
   }
 }

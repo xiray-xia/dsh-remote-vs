@@ -33,13 +33,35 @@ import { shQuote } from './git-format.ts'
  * `/a/b/..` legitimately means `/a`, and `files.stat()` already normalizes — but
  * the command must be derived from the SAME value the guard checked, or a raw
  * `/..` passes the check and then archives the whole root.
+ *
+ * POSIX filenames may contain a literal `\`, which is an ordinary character
+ * there (audit C-8/S-22). Rewriting it to `/` made this builder name a
+ * DIFFERENT path than the one listed and removed; only `/` separates segments.
  */
 function archiveTarget(raw: string): string {
-  const path = posix.normalize(String(raw).replace(/\\/g, '/')).replace(/\/+$/, '')
+  const path = posix.normalize(String(raw)).replace(/\/+$/, '')
   if (path === '' || path === '/') throw new Error('refusing to archive the remote root')
   if (!path.startsWith('/')) throw new Error('remote path must be absolute')
   if (path.split('/').includes('..')) throw new Error('path must not contain ..')
   return path
+}
+
+/**
+ * Build a `tar -c` invocation that can address a MEMBER name containing `\`.
+ *
+ * GNU tar UNQUOTES backslashes in command-line member names: `./a\b.txt` is
+ * looked up as `a\b.txt` (or `ab.txt`) and the archive fails with "Cannot
+ * stat". `--no-unquote` (GNU tar) turns that off, but busybox/BSD tar take the
+ * name literally and busybox rejects the option. The command substitution below
+ * expands to `--no-unquote` only where `tar --help` advertises it and to nothing
+ * elsewhere; the result stays ONE simple `tar …` command, so the download
+ * route's `timeout -k 3 600 <command>` wrapper (and `pool.exec`) still work.
+ * A name without a backslash keeps exactly the old command, so no existing host
+ * pays for the probe.
+ */
+function tarCreate(members: readonly string[], build: (options: string) => string): string {
+  if (!members.some(member => member.includes('\\'))) return build('')
+  return build("$(tar --help 2>&1 | grep -q no-unquote && printf '%s' --no-unquote) ")
 }
 
 /**
@@ -59,9 +81,10 @@ export function compressCommand(sourcePath: string, archivePath: string): string
   if (target === source) throw new Error('the archive cannot replace its own input')
   const parent = posix.dirname(source)
   const name = posix.basename(source)
+  const member = `./${name}`
   // `-czf`: gzip, create, filename. `--` before the members is not enough for
   // some tars, so the `./` prefix is what makes the name unambiguous.
-  return `tar -czf ${shQuote(target)} -C ${shQuote(parent)} ${shQuote(`./${name}`)}`
+  return tarCreate([member], options => `tar ${options}-czf ${shQuote(target)} -C ${shQuote(parent)} ${shQuote(member)}`)
 }
 
 /**
@@ -77,17 +100,29 @@ export function compressSelectionCommand(paths: readonly string[], archivePath: 
   if (paths.length === 0) throw new Error('refusing to archive an empty selection')
   const target = archivePath.replace(/\/+$/, '')
   if (!target.startsWith('/')) throw new Error('archive path must be absolute')
-  let command = `tar -czf ${shQuote(target)}`
+  const entries: Array<{ parent: string; member: string }> = []
   for (const raw of paths) {
     const path = archiveTarget(raw)
-    command += ` -C ${shQuote(posix.dirname(path))} ${shQuote(`./${posix.basename(path)}`)}`
+    entries.push({ parent: posix.dirname(path), member: `./${posix.basename(path)}` })
   }
-  return command
+  return tarCreate(entries.map(entry => entry.member), (options) => {
+    let command = `tar ${options}-czf ${shQuote(target)}`
+    for (const entry of entries) command += ` -C ${shQuote(entry.parent)} ${shQuote(entry.member)}`
+    return command
+  })
 }
 
 /** The directory an archive extracts INTO (its own basename, minus the suffix). */
 export function extractDirOf(archivePath: string): string {
-  const path = posix.normalize(String(archivePath).replace(/\\/g, '/')).replace(/\/+$/, '')
+  // POSIX semantics: a literal `\` is part of the NAME, not a separator
+  // (audit C-8/S-22). `posix.normalize` resolves `/..` and leaves `\` alone.
+  const path = posix.normalize(String(archivePath)).replace(/\/+$/, '')
+  // A path that normalizes to the root (including one whose trailing slash trim
+  // leaves `''`) has no sibling directory to extract into; refusing here keeps
+  // the derivation absolute and out of `./extracted` when called directly
+  // rather than through the route.
+  if (path === '' || path === '/') throw new Error('refusing to extract into the remote root')
+  if (!path.startsWith('/')) throw new Error('archive path must be absolute')
   const parent = posix.dirname(path)
   const base = posix.basename(path)
   // Strip the compression suffix, then a bare archive extension: `a.tar.gz` →
@@ -157,6 +192,13 @@ export function extractDirOf(archivePath: string): string {
  * The scan runs BEFORE `mkdir`, so a refused archive does not leave an empty
  * tree behind on every retry.
  *
+ * The archive is copied ONCE into a fresh private (`mktemp -d`, 0700) directory
+ * and every guard and the final `tar -xzf` address that ONE copy (audit
+ * SEC-S-8/S-08). Reopening `archivePath` for each step was a TOCTOU: a rewrite
+ * of the archive after the last listing let `tar -xzf` read bytes the guards
+ * never saw. The trap removes the private directory on every exit path; every
+ * `exit $?` keeps the real failure status.
+ *
  * The destination itself is checked with `-L` before `mkdir` and again before
  * `tar`: an existing symlink at `into` makes `mkdir -p` succeed (through the
  * link) and `tar -C` chdir into the link's target, overwriting files there.
@@ -192,10 +234,32 @@ export function extractCommand(archivePath: string, intoDir: string): string {
   // Each guard aborts the script, and `pool.exec` runs the line through a shell,
   // so the non-zero status is what stops the extraction.
   const archiveQ = shQuote(archive)
+  /**
+   * One private copy of the archive, addressed by `__rvs_archive` in every
+   * later step.
+   *
+   * The three listings and `tar -xzf` used to reopen `archivePath` separately,
+   * so the guard's verdict described bytes the extraction never read if the
+   * path was replaced in between. `mktemp -d` gives a unique 0700 directory;
+   * `cp -L` dereferences a symlinked archive the way `tar` read it before, and
+   * copies the bytes exactly once. All paths are absolute (checked above), so
+   * no operand can be mistaken for an option; `-L` is POSIX (GNU, busybox and
+   * BSD cp all accept it), so no non-portable long option is used here.
+   *
+   * `trap … 0 1 2 15` covers success, every explicit `exit`, and HUP/INT/TERM.
+   * `exit $?` (not a bare `exit 1`) passes the copy's real failure status
+   * through; the trap's own `rm` does not replace the exit status.
+   */
+  const tmpDir = `__rvs_tmp=$(mktemp -d /tmp/dsh-rvs-extract.XXXXXXXXXX) || exit $?`
+  const cleanup = `trap 'rm -rf -- "$__rvs_tmp"' 0 1 2 15`
+  const copyVar = `__rvs_archive="$__rvs_tmp/archive"`
+  const copy = `cp -L ${archiveQ} "$__rvs_archive" || exit $?`
+  // Double-quoted: the variable holds the mktemp path and must stay ONE word.
+  const archiveC = `"$__rvs_archive"`
   // 0. Unreadable = refused. Nothing else can be trusted about it.
-  const readable = `( tar -tPzf ${archiveQ} >/dev/null 2>&1 ) || exit 1`
+  const readable = `( tar -tPzf ${archiveC} >/dev/null 2>&1 ) || exit 1`
   // 1. Absolute members and `..` segments.
-  const paths = `tar -tPzf ${archiveQ} | grep -Eq '(^/|(^|/)\\.\\.(/|$))' && exit 1`
+  const paths = `tar -tPzf ${archiveC} | grep -Eq '(^/|(^|/)\\.\\.(/|$))' && exit 1`
   /**
    * 2. Links that actually ESCAPE.
    *
@@ -225,7 +289,7 @@ export function extractCommand(archivePath: string, intoDir: string): string {
   // The program PRINTS `escape` and the pipe's `grep` turns that into the
   // refusal: an `awk` that only exits non-zero cannot stop the line on its own
   // (a bare `cmd` inside a `;` chain neither aborts nor blocks the next step).
-  const links = `tar -tvPzf ${archiveQ} | awk '`
+  const links = `tar -tvPzf ${archiveC} | awk '`
     + `{ `
     // Only `l`/`h` member lines carry a link; the type letter is field 1.
     + `if (substr($1,1,1) == "h") { print "escape"; exit } `
@@ -259,6 +323,10 @@ export function extractCommand(archivePath: string, intoDir: string): string {
   const notSymlink = `[ -L ${intoQ} ] && { echo ${shQuote(`refusing to extract into a symbolic link: ${into}`)} >&2; exit 1; }`
   const intoIsDir = `[ -d ${intoQ} ] || exit 1`
   return [
+    tmpDir,
+    cleanup,
+    copyVar,
+    copy,
     readable,
     paths,
     links,
@@ -266,7 +334,7 @@ export function extractCommand(archivePath: string, intoDir: string): string {
     `mkdir -p ${intoQ}`,
     notSymlink,
     intoIsDir,
-    `tar -xzf ${shQuote(archive)} -C ${intoQ} --no-same-owner --no-overwrite-dir`,
+    `tar -xzf ${archiveC} -C ${intoQ} --no-same-owner --no-overwrite-dir`,
   ].join('; ')
 }
 

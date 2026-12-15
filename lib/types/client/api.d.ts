@@ -238,6 +238,14 @@ export declare const api: {
     deleteHost: (alias: string) => Promise<{
         ok: boolean;
     }>;
+    /**
+     * Explicitly trust a changed host key after the user checked the new
+     * fingerprint (S-01). The Host only accepts `changed` issues whose `now`
+     * matches this fingerprint; corrupt/unreadable pins are refused there.
+     */
+    acceptHostKey: (alias: string, fingerprint: string) => Promise<{
+        ok: boolean;
+    }>;
     testHost: (alias: string, opts?: RequestOptions) => Promise<{
         ok: boolean;
         error?: string;

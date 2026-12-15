@@ -5,9 +5,13 @@
  * Trust model: host keys are accepted on first use (TOFU) and the fingerprint
  * is persisted in the store (`hostFingerprints`, seeded into `hostKeys` at
  * construction); a CHANGED key for a known host is refused (`hostVerifierFor`
- * returns false, so ssh2 aborts the handshake) and logged with both
- * fingerprints. Editing/deleting a host clears the pin (`forget` + the store
- * write), so a re-added alias starts over.
+ * returns false, so ssh2 aborts the handshake), logged with both fingerprints,
+ * and recorded per alias as a `RemoteHostKeyIssue` so the UI can show was/now
+ * and the user can explicitly trust the new key (`POST /api/dsh-remote/hostkey`).
+ * Editing a host's DESTINATION (host/port) or deleting it clears the pin
+ * (`forget` + the store write), so a re-added alias starts over; a per-host
+ * proxy/jump change keeps the pin because the destination did not change
+ * (audit S-04).
  */
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -23,6 +27,7 @@ import type {
   RemoteConnectionStatus,
   RemoteExecResult,
   RemoteHostEntry,
+  RemoteHostKeyIssue,
   RemoteHostPoolStats,
   RemotePoolLane,
   RemotePoolSlots,
@@ -877,6 +882,15 @@ export class RemotePool {
    * presents an unrecorded key (and persisted back through the store).
    */
   private readonly hostKeys = new Map<string, string>()
+  /**
+   * Latest host-key refusal per alias, read by the hosts route to show was/now
+   * and to gate the explicit trust (`POST /api/dsh-remote/hostkey`).
+   *
+   * Cleared when the key matches, a first-use key is recorded, or `forget` runs
+   * (host edited/removed). A corrupt/unreadable pin stays fail-closed (S-03):
+   * it is recorded for the UI but can never be accepted, only repaired.
+   */
+  private readonly keyIssues = new Map<string, RemoteHostKeyIssue>()
   /** Per-alias `setsid --wait` capability, probed once (see supportsSetsid). */
   private readonly setsidProbes = new Map<string, Promise<boolean>>()
   /**
@@ -1052,10 +1066,23 @@ export class RemotePool {
     this.health.delete(alias)
     // The in-memory fingerprint copy goes too, so the next dial re-reads the
     // persisted pin. The PERSISTED pin's lifecycle is the store's alone:
-    // `update` clears it only on an endpoint change and `remove` always —
-    // clearing it here as well would reopen the first-use window on every
-    // cosmetic host edit (and on the keygen auth flip against the same host).
+    // `update` clears it only on a destination (host/port) change and `remove`
+    // always — clearing it here as well would reopen the first-use window on
+    // every cosmetic edit, egress reroute (S-04) and the keygen auth flip
+    // against the same host.
     this.hostKeys.delete(alias)
+    // A stale refusal must not outlive the host edit that may have fixed it.
+    this.keyIssues.delete(alias)
+  }
+
+  /** The latest host-key refusal recorded for one alias, if any (audit S-01). */
+  hostKeyIssue(alias: string): RemoteHostKeyIssue | undefined {
+    return this.keyIssues.get(alias)
+  }
+
+  /** Every recorded host-key refusal, keyed by alias (a copy, safe to serialize). */
+  hostKeyIssues(): Record<string, RemoteHostKeyIssue> {
+    return Object.fromEntries(this.keyIssues)
   }
 
   /**
@@ -1080,6 +1107,12 @@ export class RemotePool {
    * same thing. A store read error, or a pinned record `loadDoc` could not
    * trust, refuses the handshake instead of falling through to first-use — a
    * changed key must never be accepted because the pin was unreadable/corrupt.
+   *
+   * Every refusal is recorded on the pool (`keyIssues`) as a
+   * `RemoteHostKeyIssue` so the hosts route can show was/now and the user can
+   * explicitly trust the new key (S-01); a corrupt/unreadable pin is recorded
+   * for guidance only and never becomes actionable. A matching key, a first-use
+   * recording or `forget` clears the pending issue.
    */
   hostVerifierFor(alias: string): (key: Buffer) => boolean {
     const generation = this.dropGenerations.get(alias) ?? 0
@@ -1097,6 +1130,7 @@ export class RemotePool {
       if (known === undefined) {
         const stored = this.readStoredFingerprint(alias)
         if (stored.state === 'unreadable') {
+          this.keyIssues.set(alias, { kind: 'unreadable', at: Date.now() })
           console.warn(`[dsh-remote-vs] refusing ${alias}: its pinned host key cannot be read (${stored.error}); fix ${this.storePathForLog()} instead of trusting a changed key`)
           return false
         }
@@ -1110,30 +1144,36 @@ export class RemotePool {
       if (known === undefined) {
         this.hostKeys.set(alias, fingerprint)
         this.persistFingerprint(alias, fingerprint)
+        this.keyIssues.delete(alias)
         console.warn(`[dsh-remote-vs] host key recorded for ${alias}: ${fingerprint} (trusted on first use; a changed key will be refused)`)
         return true
       }
       if (known === CORRUPT_HOST_FINGERPRINT) {
+        this.keyIssues.set(alias, { kind: 'corrupt', at: Date.now() })
         console.warn(`[dsh-remote-vs] refusing ${alias}: its pinned host key record is corrupt/unreadable; fix the fingerprint in ${this.storePathForLog()} (or delete the host entry) to re-trust`)
         return false
       }
       if (known === fingerprint) {
         this.hostKeys.set(alias, fingerprint)
+        this.keyIssues.delete(alias)
         return true
       }
+      this.keyIssues.set(alias, { kind: 'changed', was: known, now: fingerprint, at: Date.now() })
       console.warn(`[dsh-remote-vs] host key changed for ${alias}: was ${known}, now ${fingerprint}; rejecting connection`)
       return false
     }
   }
 
   /**
-   * The endpoint identity a verifier is created for: the same fields
-   * `store.update` treats as "a new identity claim" (host, port, proxy).
+   * The destination identity a verifier is created for: the same fields
+   * `store.update` treats as "a new identity claim" (host, port). A per-host
+   * proxy/jump change reroutes the SAME destination, so it keeps the pin and
+   * does not make an in-flight verifier stale (audit S-04).
    */
   private endpointSnapshot(alias: string): string | undefined {
     try {
       const host = this.store.require(alias)
-      return JSON.stringify([host.host, host.port, host.proxy ?? null])
+      return JSON.stringify([host.host, host.port])
     } catch {
       return undefined
     }

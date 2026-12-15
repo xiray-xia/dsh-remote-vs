@@ -8,6 +8,14 @@
 /** API route table (all loopback-only). */
 export declare const REMOTE_API: {
     readonly hosts: "/api/dsh-remote/hosts";
+    /**
+     * Explicit trust for a CHANGED host key (audit S-01).
+     *
+     * `GET /hosts` reports a pending `hostKeyIssue`; this POST accepts it only
+     * with `{alias, accept: true, fingerprint}` where `fingerprint` is the exact
+     * `now` value the verifier refused. Nothing else clears the pin.
+     */
+    readonly hostKey: "/api/dsh-remote/hostkey";
     readonly test: "/api/dsh-remote/test";
     /** Per-alias SSH connection health for the client's status indicator. */
     readonly status: "/api/dsh-remote/status";
@@ -179,6 +187,27 @@ export interface RemoteHostEntry {
     createdAt: number;
     updatedAt: number;
 }
+/**
+ * Why the last dial of one host was refused on its host key (audit S-01).
+ *
+ * `changed` is actionable: the server presented `now` while the pinned key was
+ * `was`, and the user may explicitly trust `now` through {@link REMOTE_API.hostKey}
+ * after checking it. `corrupt` / `unreadable` are the S-03 fail-closed pin
+ * states — the pin cannot be judged, so no key is trusted and there is nothing
+ * to accept; the store or the host entry has to be repaired.
+ */
+export type RemoteHostKeyIssue = {
+    kind: 'changed';
+    was: string;
+    now: string;
+    at: number;
+} | {
+    kind: 'corrupt';
+    at: number;
+} | {
+    kind: 'unreadable';
+    at: number;
+};
 /** Public (secret-free) projection of an entry, safe for the browser/agent. */
 export interface RemoteHostSummary {
     alias: string;
@@ -194,6 +223,11 @@ export interface RemoteHostSummary {
     tags: string[];
     /** Secret-free proxy decision; always present (mode `inherit` when unset). */
     proxy: RemoteHostProxyView;
+    /**
+     * Last host-key refusal recorded by the pool for this alias. Present only on
+     * `GET /hosts`; the UI turns it into a red row hint with a trust action.
+     */
+    hostKeyIssue?: RemoteHostKeyIssue;
     deploy?: RemoteDeployState | undefined;
     createdAt: number;
     updatedAt: number;

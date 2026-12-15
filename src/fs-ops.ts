@@ -27,9 +27,18 @@ export function assertAbsPath(path: string): string {
   return normalized
 }
 
-/** Join an absolute directory with one user-supplied name (no escapes). */
+/**
+ * Join an absolute directory with one user-supplied name (no escapes).
+ *
+ * A `\` is kept as part of the name: on POSIX it is an ordinary filename
+ * character, and rewriting it to `/` (audit C-8/S-22) created/renamed a
+ * DIFFERENT, nested path than `remotePath` and `assertRemovablePath` address.
+ * A user-supplied relative path may still nest on `/` (the upload planner passes
+ * those through), but every segment is validated so `.`/`..`/empty cannot escape
+ * `dir`.
+ */
 export function joinAbs(dir: string, name: string): string {
-  const clean = name.replace(/\\/g, '/').trim().replace(/^\/+/, '')
+  const clean = name.trim().replace(/^\/+/, '')
   if (clean === '' || clean.split('/').some(seg => seg === '' || seg === '.' || seg === '..')) {
     throw new Error(`invalid name: ${name}`)
   }
@@ -76,11 +85,11 @@ const BATCH_REMOVE_MAX_BYTES = 48 * 1024
  * Validate one removal target: absolute, no `..`, no control characters, and
  * never the filesystem root.
  *
- * `assertAbsPath` legitimately accepts `/` (one character away from `rm -rf -- /`)
- * and rewrites `\` to `/` for Windows-shaped input. A remote POSIX name may
- * legitimately contain a literal backslash, and rewriting it would delete a
- * DIFFERENT path, so removal validation keeps every character as-is and only
- * rejects what cannot be deleted safely.
+ * `assertAbsPath` legitimately accepts `/` (one character away from
+ * `rm -rf -- /`). A remote POSIX name may legitimately contain a literal
+ * backslash, and rewriting it would delete a DIFFERENT path, so removal
+ * validation keeps every character as-is and only rejects what cannot be
+ * deleted safely.
  */
 export function assertRemovablePath(path: string): string {
   if (typeof path !== 'string' || path === '') throw new Error('invalid path: empty')

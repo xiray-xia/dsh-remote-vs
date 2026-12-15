@@ -765,6 +765,13 @@ export const api = {
     }).then(r => r.host),
   deleteHost: (alias: string) =>
     call<{ ok: boolean }>(`${REMOTE_API.hosts}?alias=${encodeURIComponent(alias)}`, { method: 'DELETE' }),
+  /**
+   * Explicitly trust a changed host key after the user checked the new
+   * fingerprint (S-01). The Host only accepts `changed` issues whose `now`
+   * matches this fingerprint; corrupt/unreadable pins are refused there.
+   */
+  acceptHostKey: (alias: string, fingerprint: string) =>
+    post<{ ok: boolean }>(REMOTE_API.hostKey, { alias, accept: true, fingerprint }),
   testHost: (alias: string, opts?: RequestOptions) =>
     post<{ ok: boolean; error?: string; durationMs: number }>(REMOTE_API.test, { alias }, opts),
   /** Per-alias SSH connection health (Host pool's view; this is a local poll). */

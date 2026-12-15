@@ -128,7 +128,16 @@ export declare const TRANSFER_SESSIONS = 2;
  * channel would mostly be opened and closed.
  */
 export declare const MULTI_CHANNEL_MIN_BYTES: number;
-/** Assert an absolute POSIX remote path and return its normalized form. */
+/**
+ * Assert an absolute POSIX remote path and return its normalized form.
+ *
+ * A literal `\` is an ordinary character in a POSIX filename and is KEPT (audit
+ * C-8/S-22). Rewriting it to `/` made stat/read/write/rename address a
+ * different path than `list()` returned (`/d/a\b.txt` became `/d/a/b.txt`), and
+ * disagreed with `assertRemovablePath`/`assertAbsPath`, which already keep it.
+ * Only empty, NUL-containing and relative input is refused; a Windows-shaped
+ * path is therefore rejected as relative instead of being translated.
+ */
 export declare function remotePath(path: string): string;
 /**
  * `Content-Disposition` for one attachment (RFC 6266 + RFC 5987).

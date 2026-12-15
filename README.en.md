@@ -567,17 +567,9 @@ Upstream never published helper binaries (all Release assets are empty), so this
 - Passwords / key passphrases are stored in plaintext in `dsh-remote.json` (0600) — same trust model as the existing SSH plugin.
 - Pushed artifacts are sha256-verified both ways (tarball in, binary out); the helper install dir is separate from workspaces; the sidecar's `version`, platform and tarball path are whitelist-validated (no unvalidated string is interpolated into a remote shell line), and a failed install keeps the previous version.
 - Host config writes are fsync'd and re-checked against a stamp (a concurrent Desktop/Web edit inside the read-modify-write window is replayed instead of silently overwritten).
-- **SSH host-key pinning (TOFU)**: each host's key fingerprint (SHA-256) is persisted per alias in `dsh-remote.json` under `hostFingerprints`; the first connection records it and every later connection checks it — a changed key refuses the connection by default and logs both the was/now fingerprints. Deleting the host, or changing its endpoint (address/port/proxy/jump), clears the record for re-recording on the next connection; description/tag/credential-only edits keep the pin.
+- **SSH host-key pinning (TOFU)**: each host's key fingerprint (SHA-256) is persisted per alias in `dsh-remote.json` under `hostFingerprints`; the first connection records it and every later connection checks it — a changed key refuses the connection by default and logs both the was/now fingerprints. Deleting the host, or changing its endpoint address/port, clears the record for re-recording on the next connection; description/tag/credential edits and per-host proxy/jump changes keep the pin.
 - Remote sessions may read explicit local absolute paths (the tool spill-file contract requires it); acceptable under the same model trust — a known trade-off recorded in the local maintenance notes.
 - **Port forwards bind `127.0.0.1` only**: another local process can reach one, which is exactly the `ssh -L` trust boundary (the local user account). The target is dialed **from the remote host**, so it can reach that host's private network; "open in browser" always builds an `http://` URL — a forwarded HTTPS service needs the scheme edited by hand.
-
-## Verification
-
-- **A public clone can run**: `pnpm install`, `pnpm run typecheck`, `pnpm run build` (plus `bundle` / `watch`).
-- **The full gate suite is not distributed**: `scripts/check-*.mjs` (112 at the 2026-12-15 snapshot) and the `.spike/` probes are maintainer-machine assets (`.gitignore`d) and run there before a release; release checks also include `i18n-check` (zh/en key parity, 1170/1170 at the 2026-12-15 snapshot) and `client-load-check` (really evaluates 138 client modules, catching module-level errors that tsc and the bundler cannot see). Gate numbers quoted in the README/release notes are snapshots of those runs; the local `docs/GATES.md` is authoritative (it does not ship with the package).
-- **Maintainer-local commands**: verification/maintenance steps that mention `.spike/`, `tsconfig.scratch.json` or `docs/MAINTENANCE.md` exist only on the maintainer's machine and cannot run from a public clone; the P2 real-host routing regression (61/61) is one of them.
-- The 2026-12-15 fix batch added behavioural gates for the 0.38/0.39 paths (whole-file undo on the turn axis, the streaming and one-shot SCM patch paths, session turn boundaries) and brought `client-load` and full `i18n` into the release checks; purely visual UI wiring (terminal search, SCM auto-refresh, bulk host test) still relies mainly on manual smoke testing.
-
 
 ## License
 

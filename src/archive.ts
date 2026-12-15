@@ -19,9 +19,13 @@ import { MAX_SELECTION_DOWNLOAD } from './protocol.ts'
  * normalized: `/a/b/..` archived `/a` but was saved as `...tar.gz`. One
  * normalization for both is the only way the file name can be trusted to name
  * what is inside.
+ *
+ * A literal `\` is an ordinary POSIX filename character and is KEPT (audit
+ * C-8/S-22): rewriting it to `/` made the archive name and member disagree with
+ * the path `list()` returned and `assertRemovablePath()` validates.
  */
 function normalizeArchivePath(raw: string): string {
-  return posix.normalize(String(raw).replace(/\\/g, '/')).replace(/\/+$/, '')
+  return posix.normalize(String(raw)).replace(/\/+$/, '')
 }
 
 /** Download file name for one archived directory (normalized like the command). */
@@ -56,6 +60,19 @@ function archivePath(raw: string): string {
 }
 
 /**
+ * See `compress.ts` `tarCreate`: GNU tar unquotes `\` in command-line member
+ * names while busybox/BSD tar take it literally. Only a member containing a
+ * literal backslash pays for the `--no-unquote` probe; ordinary names keep the
+ * exact command the download gate pins. The probe is a command substitution,
+ * not an `if`, so the command remains executable by `timeout` in
+ * `archiveCommandWithDeadline`.
+ */
+function tarCreate(members: readonly string[], build: (options: string) => string): string {
+  if (!members.some(member => member.includes('\\'))) return build('')
+  return build("$(tar --help 2>&1 | grep -q no-unquote && printf '%s' --no-unquote) ")
+}
+
+/**
  * One POSIX shell command that writes the directory's gzip tar to stdout.
  *
  * The member name is prefixed with `./` so a directory whose name starts with
@@ -67,7 +84,8 @@ export function directoryArchiveCommand(dir: string): string {
   const path = archivePath(dir)
   const parent = posix.dirname(path)
   const name = posix.basename(path)
-  return `tar -czf - -C ${shQuote(parent)} ${shQuote(`./${name}`)}`
+  const member = `./${name}`
+  return tarCreate([member], options => `tar ${options}-czf - -C ${shQuote(parent)} ${shQuote(member)}`)
 }
 
 /**
@@ -83,10 +101,14 @@ export function directoryArchiveCommand(dir: string): string {
 export function selectionArchiveCommand(paths: readonly string[]): string {
   if (paths.length === 0) throw new Error('refusing to archive an empty selection')
   if (paths.length > MAX_SELECTION_DOWNLOAD) throw new Error(`too many entries: ${paths.length} (max ${MAX_SELECTION_DOWNLOAD})`)
-  let command = 'tar -czf -'
+  const entries: Array<{ parent: string; member: string }> = []
   for (const raw of paths) {
     const path = archivePath(raw)
-    command += ` -C ${shQuote(posix.dirname(path))} ${shQuote(`./${posix.basename(path)}`)}`
+    entries.push({ parent: posix.dirname(path), member: `./${posix.basename(path)}` })
   }
-  return command
+  return tarCreate(entries.map(entry => entry.member), (options) => {
+    let command = `tar ${options}-czf -`
+    for (const entry of entries) command += ` -C ${shQuote(entry.parent)} ${shQuote(entry.member)}`
+    return command
+  })
 }

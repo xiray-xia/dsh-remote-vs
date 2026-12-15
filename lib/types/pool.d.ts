@@ -2,7 +2,7 @@ import type { Duplex } from 'node:stream';
 import { type ClientChannel, type SFTPWrapper } from 'ssh2';
 import { type RemoteStore } from './store.ts';
 import { DeadlineError } from './timeouts.ts';
-import type { RemoteConnectionStatus, RemoteExecResult, RemoteHostPoolStats } from './protocol.ts';
+import type { RemoteConnectionStatus, RemoteExecResult, RemoteHostKeyIssue, RemoteHostPoolStats } from './protocol.ts';
 /**
  * The budget-out type lives in `timeouts.ts` (both halves need it); re-exported
  * here because existing callers and the browse gate import it from the pool.
@@ -270,6 +270,15 @@ export declare class RemotePool {
      * presents an unrecorded key (and persisted back through the store).
      */
     private readonly hostKeys;
+    /**
+     * Latest host-key refusal per alias, read by the hosts route to show was/now
+     * and to gate the explicit trust (`POST /api/dsh-remote/hostkey`).
+     *
+     * Cleared when the key matches, a first-use key is recorded, or `forget` runs
+     * (host edited/removed). A corrupt/unreadable pin stays fail-closed (S-03):
+     * it is recorded for the UI but can never be accepted, only repaired.
+     */
+    private readonly keyIssues;
     /** Per-alias `setsid --wait` capability, probed once (see supportsSetsid). */
     private readonly setsidProbes;
     /**
@@ -352,6 +361,10 @@ export declare class RemotePool {
      * learned about that alias.
      */
     forget(alias: string): void;
+    /** The latest host-key refusal recorded for one alias, if any (audit S-01). */
+    hostKeyIssue(alias: string): RemoteHostKeyIssue | undefined;
+    /** Every recorded host-key refusal, keyed by alias (a copy, safe to serialize). */
+    hostKeyIssues(): Record<string, RemoteHostKeyIssue>;
     /**
      * The ssh2 `hostVerifier` every dial of `alias` shares (pool and helper RPC).
      *
@@ -374,11 +387,19 @@ export declare class RemotePool {
      * same thing. A store read error, or a pinned record `loadDoc` could not
      * trust, refuses the handshake instead of falling through to first-use — a
      * changed key must never be accepted because the pin was unreadable/corrupt.
+     *
+     * Every refusal is recorded on the pool (`keyIssues`) as a
+     * `RemoteHostKeyIssue` so the hosts route can show was/now and the user can
+     * explicitly trust the new key (S-01); a corrupt/unreadable pin is recorded
+     * for guidance only and never becomes actionable. A matching key, a first-use
+     * recording or `forget` clears the pending issue.
      */
     hostVerifierFor(alias: string): (key: Buffer) => boolean;
     /**
-     * The endpoint identity a verifier is created for: the same fields
-     * `store.update` treats as "a new identity claim" (host, port, proxy).
+     * The destination identity a verifier is created for: the same fields
+     * `store.update` treats as "a new identity claim" (host, port). A per-host
+     * proxy/jump change reroutes the SAME destination, so it keeps the pin and
+     * does not make an in-flight verifier stale (audit S-04).
      */
     private endpointSnapshot;
     /** A verifier may only record/judge while its endpoint generation is current. */

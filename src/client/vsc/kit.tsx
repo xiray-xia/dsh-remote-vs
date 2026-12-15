@@ -1032,6 +1032,12 @@ export function ContextMenu(props: {
         role="menu"
         style={{ left: pos.left, top: pos.top }}
         onKeyDown={onMenuKeyDown}
+        // The Explorer opens this menu on pointerdown; the menu can therefore
+        // be under the cursor by the time the browser dispatches `contextmenu`.
+        // That event then targets a menu item (a portal child outside the row's
+        // own handler), so the row never sees it and the native browser menu
+        // appears on top. Swallow it on the menu itself.
+        onContextMenu={(e) => { e.preventDefault() }}
       >
         {props.entries.map((entry, index) => (
           <div key={`${entry.label}-${index}`}>

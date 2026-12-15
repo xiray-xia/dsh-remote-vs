@@ -93,6 +93,13 @@ export declare function extractDirOf(archivePath: string): string;
  * The scan runs BEFORE `mkdir`, so a refused archive does not leave an empty
  * tree behind on every retry.
  *
+ * The archive is copied ONCE into a fresh private (`mktemp -d`, 0700) directory
+ * and every guard and the final `tar -xzf` address that ONE copy (audit
+ * SEC-S-8/S-08). Reopening `archivePath` for each step was a TOCTOU: a rewrite
+ * of the archive after the last listing let `tar -xzf` read bytes the guards
+ * never saw. The trap removes the private directory on every exit path; every
+ * `exit $?` keeps the real failure status.
+ *
  * The destination itself is checked with `-L` before `mkdir` and again before
  * `tar`: an existing symlink at `into` makes `mkdir -p` succeed (through the
  * link) and `tar -C` chdir into the link's target, overwriting files there.

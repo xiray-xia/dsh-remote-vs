@@ -472,16 +472,16 @@ export class RemoteStore {
         }
       }
       this.doc.hosts[index] = next
-      // Only an ENDPOINT change (host/port/proxy incl. a jump target) is a new
-      // identity claim: drop the pinned fingerprint in the SAME write so the
-      // next dial re-seeds from whatever key the new endpoint presents. A
-      // cosmetic edit (description/tags) or a credential flip against the SAME
-      // endpoint (keygen bootstrap) keeps the pin — re-seeding there would
-      // reopen the first-use window for no reason. (pool.forget() clears only
-      // its in-memory copy; the persisted pin's lifecycle lives here.)
-      const endpointChanged = current.host !== next.host
-        || current.port !== next.port
-        || JSON.stringify(current.proxy ?? null) !== JSON.stringify(next.proxy ?? null)
+      // Only a DESTINATION change (host/port) is a new identity claim: drop the
+      // pinned fingerprint in the SAME write so the next dial re-seeds from
+      // whatever key the new destination presents. Changing HOW the SAME host is
+      // reached (per-host proxy/jump), a cosmetic edit (description/tags) or a
+      // credential flip against the SAME destination (keygen bootstrap) keeps
+      // the pin — the server's host key belongs to the destination, not to the
+      // route (audit S-04), so re-seeding there would reopen the first-use
+      // window for no reason. (pool.forget() clears only its in-memory copy;
+      // the persisted pin's lifecycle lives here.)
+      const endpointChanged = current.host !== next.host || current.port !== next.port
       if (endpointChanged && this.doc.hostFingerprints !== undefined) delete this.doc.hostFingerprints[alias]
       return next
     })

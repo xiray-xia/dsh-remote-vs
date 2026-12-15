@@ -11,6 +11,7 @@
 import { useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type {
   RemoteDeployState,
+  RemoteHostKeyIssue,
   RemoteHostProxySetting,
   RemoteHostProxyView,
   RemoteHostSummary,
@@ -520,6 +521,60 @@ function DeployBadge(props: { deploy: RemoteDeployState | undefined; t: TFn }): 
   )
 }
 
+/**
+ * Red row hint for a host-key refusal (audit S-01).
+ *
+ * `changed` shows BOTH fingerprints (monospace, selectable) and offers the
+ * explicit trust action; `corrupt` / `unreadable` are fail-closed store states
+ * (S-03) that only explain how to repair the pin — they never offer an accept.
+ */
+function HostKeyIssueNotice(props: {
+  t: TFn
+  issue: RemoteHostKeyIssue
+  busy: boolean
+  trusting: boolean
+  onTrust: (issue: Extract<RemoteHostKeyIssue, { kind: 'changed' }>) => void
+}): ReactNode {
+  const t = props.t
+  const issue = props.issue
+  if (issue.kind !== 'changed') {
+    const corrupt = issue.kind === 'corrupt'
+    // Literal t() calls per branch: the i18n gate scans call sites, so a
+    // ternary INSIDE t() would make these copied keys look unreferenced.
+    const title = corrupt ? t('hostkey.corruptTitle') : t('hostkey.unreadableTitle')
+    const hint = corrupt ? t('hostkey.corruptHint') : t('hostkey.unreadableHint')
+    return (
+      <div className="rvs-hostkey-issue" data-kind={issue.kind} style={{ marginTop: 6 }}>
+        <Notice kind="error">
+          <strong style={{ color: 'var(--rvs-danger, #e06060)' }}>{title}</strong>
+          <div>{hint}</div>
+        </Notice>
+      </div>
+    )
+  }
+  return (
+    <div className="rvs-hostkey-issue" data-kind="changed" style={{ marginTop: 6 }}>
+      <Notice kind="error">
+        <strong style={{ color: 'var(--rvs-danger, #e06060)' }}>{t('hostkey.changedTitle')}</strong>
+        <div>{t('hostkey.changedHint')}</div>
+        <div style={{
+          margin: '4px 0',
+          fontFamily: 'var(--rvs-mono, ui-monospace, SFMono-Regular, Consolas, monospace)',
+          fontSize: 12,
+          userSelect: 'text',
+          wordBreak: 'break-all',
+        }}>
+          <div data-fingerprint="was">{t('hostkey.was')}: <code>{issue.was}</code></div>
+          <div data-fingerprint="now">{t('hostkey.now')}: <code>{issue.now}</code></div>
+        </div>
+        <Btn kind="danger" onClick={() => props.onTrust(issue)} disabled={props.busy}>
+          {props.trusting ? t('hostkey.trusting') : t('hostkey.trust')}
+        </Btn>
+      </Notice>
+    </div>
+  )
+}
+
 export function HostFormView(props: {
   t: TFn
   initial?: RemoteHostSummary
@@ -770,6 +825,9 @@ export function HostsView(props: {
         rememberTested([alias])
         say(t('hosts.testOk').replace('{alias}', alias).replace('{ms}', String(result.durationMs)))
       } else fail(result.message)
+      // A refusal may have recorded (or a match cleared) a host-key issue in the
+      // pool; refresh the rows so the was/now hint follows the test result.
+      props.onChanged()
     })
   }
 
@@ -811,6 +869,9 @@ export function HostsView(props: {
     const summary = t('hosts.testAllSummary').replace('{ok}', String(succeeded.length)).replace('{total}', String(total))
     if (failures.length === 0) say(summary)
     else fail(`${summary}: ${failures.join('; ')}`)
+    // Same reason as runTest: let any host-key issue the attempts recorded land
+    // on the rows right away.
+    props.onChanged()
   }
 
   const runBootstrap = (alias: string): void => {
@@ -851,6 +912,36 @@ export function HostsView(props: {
     api.deleteHost(alias).then(
       () => { setBusy(undefined); say(t('hosts.deleted').replace('{alias}', alias)); props.onChanged() },
       (e: unknown) => { setBusy(undefined); fail(e) },
+    )
+  }
+
+  /**
+   * Trust a changed host key: always ask first (echoing was/now), then POST the
+   * exact fingerprint the Host refused. Cancel is a no-op; a failed POST keeps
+   * the issue visible and reports the Host's error.
+   */
+  const runAccept = async (alias: string, issue: Extract<RemoteHostKeyIssue, { kind: 'changed' }>): Promise<void> => {
+    const ok = await confirmDialog({
+      title: t('hostkey.confirmTitle').replace('{alias}', alias),
+      text: t('hostkey.confirmText')
+        .replace('{was}', issue.was)
+        .replace('{now}', issue.now),
+      danger: true,
+      okText: t('hostkey.trust'),
+      cancelText: t('hosts.cancel'),
+    })
+    if (!ok) return
+    setBusy(`hostkey:${alias}`)
+    api.acceptHostKey(alias, issue.now).then(
+      () => {
+        setBusy(undefined)
+        say(t('hostkey.accepted').replace('{alias}', alias))
+        props.onChanged()
+      },
+      (e: unknown) => {
+        setBusy(undefined)
+        fail(t('hostkey.failed').replace('{alias}', alias).replace('{message}', err(e)))
+      },
     )
   }
 
@@ -1005,6 +1096,15 @@ export function HostsView(props: {
             <DeployBadge deploy={h.deploy} t={t} />
             {h.description !== undefined && h.description !== '' && <span style={{ opacity: 0.7 }}> · {h.description}</span>}
           </div>
+          {h.hostKeyIssue !== undefined && (
+            <HostKeyIssueNotice
+              t={t}
+              issue={h.hostKeyIssue}
+              busy={disabled}
+              trusting={busy === `hostkey:${h.alias}`}
+              onTrust={(issue) => { void runAccept(h.alias, issue) }}
+            />
+          )}
           <Row>
             <Btn onClick={() => runTest(h.alias)} disabled={disabled}>
               {busy === `test:${h.alias}` || testing[h.alias] === true ? t('hosts.testing') : t('hosts.test')}
