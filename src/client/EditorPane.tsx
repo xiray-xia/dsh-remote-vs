@@ -422,7 +422,12 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
    * `changeSet.hunks` 的下标，缺省即第 1 处）。真实菜单在 `undo-affordance` 里，
    * 这里只把行号递过去 —— 悬停唤出的 `⋯` 菜单与它共用同一份动作。
    */
-  const changeActionLine = changeHunks[Math.min(activeTab?.activeHunk ?? 0, Math.max(0, changeHunks.length - 1))]
+  // `activeHunk` may legally be negative ("not navigated yet"); clamp the index
+  // on BOTH sides so a negative value cannot index `[-1]` and fall back to line 0
+  // instead of the first change (review NIT-4).
+  const changeActionLine = changeHunks[
+    Math.max(0, Math.min(activeTab?.activeHunk ?? 0, Math.max(0, changeHunks.length - 1)))
+  ]
   const chat = useRemoteChatTarget(store.ctx)
   const viewedAliasPath = store.workspace !== undefined ? store.aliasPaths[store.workspace.id] : undefined
   const chatEnabled = chat.sessionId !== undefined
@@ -439,6 +444,14 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
    */
   const connection = useConnectionStatus()
   const offline = connection?.state === 'error'
+  /**
+   * The change editor is read-only exactly when `CodeEditor` is
+   * (`readOnly={activeTab.truncated || offline}` below): `offline` or a truncated
+   * read. Per-block undo/keep is a remote write, so the navigation `⋯` entry is
+   * NOT offered then — the hover affordance already hides itself on the same
+   * rule, and `openChangeActionsAt` would silently return false (review NIT-3).
+   */
+  const changeEditorReadOnly = offline || activeTab?.truncated === true
 
   /**
    * The tab strip's roving focus stops, by tab id.
@@ -1741,14 +1754,18 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
                   键盘/读屏进入逐块「撤销 / 确认保留」的入口（审核 S-31）：悬停那枚
                   `⋯` 只有鼠标够得着，这里给导航簇加一枚同语义的按钮 —— 打开后菜单
                   支持 ↑/↓/Home/End、Enter/Space 与 Esc，焦点进菜单、Esc 回编辑器。
+                  只读（断线/截断）时不渲染：那是一个远端写，悬停路径同样不出现
+                  （复核 NIT-3）。
                 */}
-                <button
-                  type="button"
-                  className="rvs-change-nav-btn"
-                  title={t('changes.actions')}
-                  aria-label={t('changes.actions')}
-                  onClick={() => { openChangeActionsAt(changeActionLine ?? 0) }}
-                >⋯</button>
+                {!changeEditorReadOnly && (
+                  <button
+                    type="button"
+                    className="rvs-change-nav-btn"
+                    title={t('changes.actions')}
+                    aria-label={t('changes.actions')}
+                    onClick={() => { openChangeActionsAt(changeActionLine ?? 0) }}
+                  >⋯</button>
+                )}
                 <button
                   type="button"
                   className="rvs-change-nav-btn"

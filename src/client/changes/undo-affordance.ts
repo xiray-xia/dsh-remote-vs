@@ -538,8 +538,12 @@ class UndoAffordanceView {
     })
     /**
      * 菜单按钮的键盘模型（审核 S-31）：Enter/Space/↓ 展开并把焦点交给第一项，
-     * ↑ 展开并落到最后一项；Tab 在没有菜单可进时把焦点还给编辑器。焦点进菜单后
-     * 由 `ensureMenu` 的监听接管方向键/Home/End/Tab，Esc 由全局监听收口。
+     * ↑ 展开并落到最后一项。**按钮与菜单是同一个焦点单元**（复核 SHOULD-1）：
+     * 菜单开着时 Tab 进首项、Shift+Tab 进末项 —— 旧写法只在菜单没开时拦 Tab，
+     * 而焦点落到按钮上时菜单已经自动展开，于是 Shift+Tab 会把焦点直接甩到浮层
+     * 之外、菜单还悬在屏幕上。菜单没开时（按钮被鼠标收起过）Tab 仍把焦点还给
+     * 编辑器。焦点进菜单后由 `ensureMenu` 的监听接管方向键/Home/End/Tab，Esc 由
+     * 全局监听收口。
      */
     button.addEventListener('keydown', (event) => {
       if (event.isComposing === true || event.keyCode === 229) return
@@ -556,9 +560,14 @@ class UndoAffordanceView {
         this.focusItem(-1)
         return
       }
-      if (event.key === 'Tab' && !this.menuOpen) {
-        // 菜单没开时这枚按钮是 body 末尾的孤儿：Tab 出去只会落到浏览器 UI 上。
+      if (event.key === 'Tab') {
         event.preventDefault()
+        if (this.menuOpen) {
+          // 菜单开着：Tab 进第一项、Shift+Tab 进最后一项，不把焦点漏出浮层。
+          this.focusItem(event.shiftKey ? -1 : 0)
+          return
+        }
+        // 菜单没开时这枚按钮是 body 末尾的孤儿：Tab 出去只会落到浏览器 UI 上。
         this.reset()
       }
     })

@@ -259,7 +259,17 @@ export class RemoteStore {
       })(),
       ...(() => {
         const raw = (doc as { hostFingerprints?: unknown }).hostFingerprints
-        if (typeof raw !== 'object' || raw === null) return {}
+        // Absent means "no pin was ever recorded" (a pre-TOFU file): that is
+        // the only shape allowed to fall back to an empty table. A PRESENT but
+        // malformed container (null/array/string/…) is store corruption, not
+        // "no pins": silently reading it as `{}` would drop the whole table and
+        // the next dial would accept a changed key as first use (review SS-1).
+        // Fail closed like a bad root/version — `hostFingerprint` throws, the
+        // verifier refuses, and the route reports store-corrupt.
+        if (raw === undefined) return {}
+        if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+          throw new Error(`${this.file}: hostFingerprints must be an object`)
+        }
         const clean: Record<string, string> = {}
         for (const [alias, fingerprint] of Object.entries(raw)) {
           // An unusable record is kept as a marker, never dropped: dropping it
