@@ -11,7 +11,7 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type ReactNode } from 'react'
 import type { GitBranch, GitRemote, GitStash, RemoteExecResult } from '../../protocol.ts'
 import { gitReadSettleMs, gitState, shallowEqual, useExplorerSelector, type ExplorerValue } from '../store.tsx'
-import { RemoteApiError, api, gitTimeoutMs } from '../api.ts'
+import { RemoteApiError, gitTimeoutMs } from '../api.ts'
 import {
   branchOp,
   commitAll,
@@ -23,6 +23,7 @@ import {
   loadStashes,
   lastCommitMessage,
   patchFileName,
+  probePatchTarget,
   pushWithRefspec,
   remoteOp,
   runPatchGenerate,
@@ -976,10 +977,14 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
    * Generate a patch file for one change set into the repository root, with
    * the live output panel (the same ExecPanel lifecycle as the network verbs:
    * streamed route first, unary fallback only when the route is absent and
-   * nothing ran yet). The name prompt and the overwrite confirm happen
-   * before anything runs; the patch itself is written by one remote shell
-   * redirection, so a cancel mid-run leaves at most the side file behind,
-   * which the next refresh surfaces as an ordinary untracked file.
+   * nothing ran yet).
+   *
+   * The destination is preflighted with lstat before anything runs: a symlink
+   * or directory is refused (the link target is never written), and a failed
+   * stat is reported and aborts instead of being read as "no file". The
+   * command itself writes to a same-directory temp file and renames it over a
+   * re-checked regular/absent destination, so a git failure cannot truncate
+   * the old patch and a racing symlink cannot be followed.
    */
   const generatePatch = async (kind: PatchKind): Promise<void> => {
     if (repoRoot === undefined || busy !== undefined) return
@@ -996,8 +1001,17 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
       return
     }
     const rootBase = repoRoot.replace(/\/+$/, '')
-    const exists = await api.fileOp.stat(alias, `${rootBase}/${fileName}`).then(() => true, () => false)
-    if (exists) {
+    const target = await probePatchTarget(alias, `${rootBase}/${fileName}`)
+    if (target.kind === 'error') {
+      toast(t('scm.patchStatFailed').replace('{name}', fileName).replace('{error}', () => target.error), true)
+      return
+    }
+    if (target.kind === 'refused') {
+      const message = target.reason === 'symlink' ? t('scm.patchTargetSymlink') : t('scm.patchTargetNotFile')
+      toast(message.replace('{name}', fileName), true)
+      return
+    }
+    if (target.kind === 'file') {
       const ok = await confirmDialog({
         title: t('scm.patchExistsTitle'),
         text: t('scm.patchExistsText').replace('{name}', fileName),

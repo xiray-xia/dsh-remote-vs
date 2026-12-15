@@ -245,11 +245,16 @@ export declare const api: {
     /**
      * Extract one `.tar.gz` into a directory beside it.
      *
-     * `into` is optional: the host derives `<name>` from the archive (see
+     * The host ALWAYS derives the destination from the archive name (see
      * `extractDirOf`), which keeps a foreign archive from scattering its members
-     * over the current directory.
+     * over the current directory. `confirm` is sent only after the user agreed
+     * to write into an existing REAL directory: the host re-inspects the
+     * destination on that request too, answers 409 `confirm-required` without
+     * the flag, and refuses a symlink outright.
      */
-    extract: (alias: string, path: string, into?: string) => Promise<{
+    extract: (alias: string, path: string, options?: {
+        confirm?: boolean;
+    }) => Promise<{
         ok: true;
         into: string;
     }>;

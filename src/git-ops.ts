@@ -295,24 +295,67 @@ export function diffCommand(workdir: string, request: DiffRequest = {}): string 
 export type PatchKind = 'unstaged' | 'staged' | 'all'
 
 /**
- * Write a patch file into the repository root (`git diff` redirected to a
- * plain file name — the caller has already refused separators, so the name
- * cannot escape the root). Deliberately NOT `capped()`: the read-only
- * builders cap their captured stdout for the sidebar, and a capped patch
- * file would be silently truncated. `--binary` embeds binary blobs as
- * base85 instead of a "Binary files differ" stub, so the patch stays
- * APPLYABLE for binaries too. The trailing `wc -c` gives the output
- * panel one honest line (the byte count that landed) and propagates the
- * diff's own exit code through `&&`.
+ * Assert a patch destination: one plain file name in the repository root.
+ *
+ * The client's `patchFileName` already normalises what the user typed, but the
+ * command builder is the server-side boundary — an old client (or a direct
+ * exec call) must never get a separator, `..` or a control character into the
+ * shell word for the destination.
+ */
+export function assertPatchFileName(name: string): string {
+  if (typeof name !== 'string' || name === '' || name === '.' || name === '..') {
+    throw new Error(`invalid patch file name: ${String(name)}`)
+  }
+  if (/[/\\\u0000-\u001f\u007f]/.test(name)) {
+    throw new Error('patch file name must be a plain file name in the repository root')
+  }
+  return name
+}
+
+/**
+ * Write a patch file into the repository root, atomically.
+ *
+ * `git diff` goes into a fresh same-directory temp file (`mktemp`, O_EXCL), so
+ * a failing diff leaves the previous patch — and anything else at the
+ * destination — untouched. Only after git exits 0 is the destination checked:
+ * a symlink, directory or any other non-regular node is refused, because the
+ * old `> name` redirect followed symlinks and truncated their target. A
+ * checked regular file (or an absent path) is then replaced with `mv`
+ * (rename): renaming over a symlink replaces the link itself and never writes
+ * through it. Those checks are in the command, not only in the client's stat
+ * preflight, so an old client or a direct exec call cannot bypass them.
+ *
+ * Deliberately NOT `capped()`: the read-only builders cap their captured
+ * stdout for the sidebar, and a capped patch file would be silently
+ * truncated. `--binary` embeds binary blobs as base85 instead of a "Binary
+ * files differ" stub, so the patch stays APPLYABLE for binaries too, and
+ * `--no-ext-diff` keeps a repository-configured external diff tool out of the
+ * run. The trailing `wc -c` gives the output panel one honest line (the byte
+ * count that actually landed after the rename).
  */
 export function patchGenerateCommand(workdir: string, kind: PatchKind, fileName: string): string {
   const selector = kind === 'staged' ? ' --cached' : kind === 'all' ? ' HEAD' : ''
-  const quoted = shQuote(fileName)
+  const name = shQuote(assertPatchFileName(fileName))
+  const diff = `${git(workdir)} diff --no-color --no-ext-diff --binary${selector}`
   // The `cd` is load-bearing: `git -C <dir>` moves GIT's directory, not the
   // shell's, so a bare `> file` would land in the exec session's home
   // directory while `wc -c` happily counted it there — the panel reported
   // success and the patch was simply not in the repository root.
-  return `cd ${shQuote(assertRemoteDir(workdir))} && ${git(workdir)} diff --no-color --no-ext-diff --binary${selector} > ${quoted} && wc -c < ${quoted}`
+  return [
+    `cd ${shQuote(assertRemoteDir(workdir))} || exit 1`,
+    `__rvs_patch=${name}`,
+    `if [ -L "$__rvs_patch" ]; then echo "dsh-remote-vs: refusing to overwrite symlink: $__rvs_patch" >&2; exit 1; fi`,
+    `if [ -e "$__rvs_patch" ] && [ ! -f "$__rvs_patch" ]; then echo "dsh-remote-vs: refusing to overwrite non-regular file: $__rvs_patch" >&2; exit 1; fi`,
+    `__rvs_tmp=$(mktemp ./.dsh-rvs-patch.XXXXXX) || exit 1`,
+    `trap 'rm -f -- "$__rvs_tmp"' 0 1 2 15`,
+    `${diff} > "$__rvs_tmp"`,
+    `__rvs_st=$?`,
+    `if [ "$__rvs_st" -ne 0 ]; then rm -f -- "$__rvs_tmp"; exit "$__rvs_st"; fi`,
+    `if [ -L "$__rvs_patch" ] || { [ -e "$__rvs_patch" ] && [ ! -f "$__rvs_patch" ]; }; then rm -f -- "$__rvs_tmp"; echo "dsh-remote-vs: refusing to overwrite symlink or non-regular file: $__rvs_patch" >&2; exit 1; fi`,
+    `mv -f -- "$__rvs_tmp" "$__rvs_patch" || exit 1`,
+    `trap - 0 1 2 15`,
+    `wc -c < "$__rvs_patch"`,
+  ].join('\n')
 }
 
 /**

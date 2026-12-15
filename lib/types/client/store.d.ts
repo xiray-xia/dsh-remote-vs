@@ -1075,6 +1075,14 @@ export interface RevertFileTarget {
     display: string;
     mode: 'patch' | 'delete';
     /**
+     * Repository sub-directory for THIS session's ledger, when the caller already
+     * resolved it (`sessionRepoSubdir`). Omitted → resolved from `sessionId` the
+     * same way. Never the globally selected workspace's `state.repoSubdir`: that
+     * one may describe a different binding (and sending it also re-points the
+     * host ledger's root through `useRepoSubdir`).
+     */
+    repoSubdir?: string;
+    /**
      * Which comparison the patch must come from.
      *
      * `turn` = "undo what THIS turn did to this file" (restore the previous turn's
@@ -1130,9 +1138,12 @@ export interface RevertFileTarget {
  *
  * The dock's row action knows its target (`RevertFileTarget` with the mode
  * read off the ledger row); an editor tab only knows its provenance, so the
- * mode is looked up from the SAME ledger list the dock renders — never
- * guessed from the marks (a creation and a heavily edited file look alike
- * in marks alone). Any missing link refuses through the existing toasts.
+ * mode is looked up from the ledger row of the SAME axis the provenance names
+ * (`revert-scope.ts`): the session total for a session tab, the turn's frozen
+ * row for a turn tab — never the cumulative row's `delete` on the turn axis.
+ * It is never guessed from the marks (a creation and a heavily edited file
+ * look alike in marks alone). Any missing link refuses through the existing
+ * toasts.
  */
 export declare function revertActiveTabFile(tabId: string): Promise<boolean>;
 export declare function revertFileChanges(target: RevertFileTarget): Promise<boolean>;

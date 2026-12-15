@@ -58,6 +58,28 @@ export declare function pathUnder(path: string, prefix: string): boolean;
  */
 export declare function looksExtractable(name: string): boolean;
 /**
+ * What a SUCCESSFUL destination stat tells the "Extract here" flow to do.
+ *
+ * `lstat` reports a symlink with `isDir: false`, so the old `entry.isDir`-only
+ * test treated a same-named link as "nothing to confirm" and let `tar -C`
+ * write through it. A link is its own refusal; a real directory keeps the
+ * existing confirmation; any other type is refused as well.
+ */
+export type ExtractDestinationVerdict = 'confirm' | 'refuse-symlink' | 'refuse-other';
+export declare function extractDestinationVerdict(entry: {
+    isDir: boolean;
+    isSymlink: boolean;
+}): ExtractDestinationVerdict;
+/**
+ * Whether a failed destination `stat` proves the target is ABSENT.
+ *
+ * `api.fileOp.stat` rejects both for a path that does not exist and for a
+ * timeout, a dead link or a permission failure. Only the host's definitive
+ * "no such file" answer may be read as "not there yet"; anything else aborts
+ * the extraction rather than skipping the type check and the confirmation.
+ */
+export declare function isMissingExtractDestination(error: unknown): boolean;
+/**
  * A directory as the drop hint should name it: relative to the workspace root.
  *
  * The hint used to print only the last path segment, so `/home/me/proj/src` and

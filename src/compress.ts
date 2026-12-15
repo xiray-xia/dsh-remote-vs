@@ -157,6 +157,13 @@ export function extractDirOf(archivePath: string): string {
  * The scan runs BEFORE `mkdir`, so a refused archive does not leave an empty
  * tree behind on every retry.
  *
+ * The destination itself is checked with `-L` before `mkdir` and again before
+ * `tar`: an existing symlink at `into` makes `mkdir -p` succeed (through the
+ * link) and `tar -C` chdir into the link's target, overwriting files there.
+ * Only the final component is tested; ancestors may legitimately be links
+ * (e.g. `/tmp` on macOS), so the route's destination inspection covers the
+ * parent separately.
+ *
  * @param archivePath - absolute remote path of the archive.
  * @param intoDir - absolute remote directory to extract into (created first).
  */
@@ -241,12 +248,25 @@ export function extractCommand(archivePath: string, intoDir: string): string {
     + `else depth++ `
     + `} `
     + `}' | grep -q escape && exit 1`
+  /**
+   * Refuse a symlink at the destination in the command itself, so an old
+   * client bundle or a direct caller cannot rely on the route's inspection
+   * alone. `[ -L ]` is false for an absent path (the normal "create it" case)
+   * and for a real directory. The check is repeated after `mkdir -p` because
+   * the path can be replaced between the guard and `tar -C`.
+   */
+  const intoQ = shQuote(into)
+  const notSymlink = `[ -L ${intoQ} ] && { echo ${shQuote(`refusing to extract into a symbolic link: ${into}`)} >&2; exit 1; }`
+  const intoIsDir = `[ -d ${intoQ} ] || exit 1`
   return [
     readable,
     paths,
     links,
-    `mkdir -p ${shQuote(into)}`,
-    `tar -xzf ${shQuote(archive)} -C ${shQuote(into)} --no-same-owner --no-overwrite-dir`,
+    notSymlink,
+    `mkdir -p ${intoQ}`,
+    notSymlink,
+    intoIsDir,
+    `tar -xzf ${shQuote(archive)} -C ${intoQ} --no-same-owner --no-overwrite-dir`,
   ].join('; ')
 }
 

@@ -93,6 +93,13 @@ export declare function extractDirOf(archivePath: string): string;
  * The scan runs BEFORE `mkdir`, so a refused archive does not leave an empty
  * tree behind on every retry.
  *
+ * The destination itself is checked with `-L` before `mkdir` and again before
+ * `tar`: an existing symlink at `into` makes `mkdir -p` succeed (through the
+ * link) and `tar -C` chdir into the link's target, overwriting files there.
+ * Only the final component is tested; ancestors may legitimately be links
+ * (e.g. `/tmp` on macOS), so the route's destination inspection covers the
+ * parent separately.
+ *
  * @param archivePath - absolute remote path of the archive.
  * @param intoDir - absolute remote directory to extract into (created first).
  */

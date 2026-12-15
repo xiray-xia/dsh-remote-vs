@@ -85,6 +85,16 @@ export function selectionDownloadName(count: number): string {
   return `selection-${count}.tar.gz`
 }
 
+/**
+ * `code` the archive route's 409 carries when `extract` targets an EXISTING
+ * REAL directory and the request did not confirm it (`confirm: true`).
+ *
+ * The client shows its confirmation box and retries with the flag; the route
+ * inspects the destination again on that second request. A symlink or any
+ * other existing type is refused with the same status but no such code.
+ */
+export const EXTRACT_CONFIRM_REQUIRED = 'confirm-required'
+
 /** Authentication flavors a host entry may carry (P0: direct only, no jump/agent). */
 export type RemoteAuthKind = 'key' | 'password'
 

@@ -181,6 +181,35 @@ export function looksExtractable(name: string): boolean {
 }
 
 /**
+ * What a SUCCESSFUL destination stat tells the "Extract here" flow to do.
+ *
+ * `lstat` reports a symlink with `isDir: false`, so the old `entry.isDir`-only
+ * test treated a same-named link as "nothing to confirm" and let `tar -C`
+ * write through it. A link is its own refusal; a real directory keeps the
+ * existing confirmation; any other type is refused as well.
+ */
+export type ExtractDestinationVerdict = 'confirm' | 'refuse-symlink' | 'refuse-other'
+
+export function extractDestinationVerdict(entry: { isDir: boolean; isSymlink: boolean }): ExtractDestinationVerdict {
+  if (entry.isSymlink) return 'refuse-symlink'
+  if (entry.isDir) return 'confirm'
+  return 'refuse-other'
+}
+
+/**
+ * Whether a failed destination `stat` proves the target is ABSENT.
+ *
+ * `api.fileOp.stat` rejects both for a path that does not exist and for a
+ * timeout, a dead link or a permission failure. Only the host's definitive
+ * "no such file" answer may be read as "not there yet"; anything else aborts
+ * the extraction rather than skipping the type check and the confirmation.
+ */
+export function isMissingExtractDestination(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  return /no such file/i.test(message)
+}
+
+/**
  * A directory as the drop hint should name it: relative to the workspace root.
  *
  * The hint used to print only the last path segment, so `/home/me/proj/src` and
@@ -2830,19 +2859,39 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
        * derivation, asked for explicitly.
        */
       const target = await api.extractTarget(alias, archivePath)
-      const alreadyThere = await api.fileOp.stat(alias, target).then(
-        entry => entry.isDir,
-        () => false,
-      )
-      if (alreadyThere) {
+      /**
+       * A failed stat is NOT "the directory does not exist": only a definitive
+       * no-such-file answer means absent. A timeout, a dead link or a
+       * permission failure aborts instead of skipping the type check and the
+       * confirmation below.
+       */
+      let destination: RemoteFileEntry | undefined
+      try {
+        destination = await api.fileOp.stat(alias, target)
+      } catch (error) {
+        if (!isMissingExtractDestination(error)) throw error
+      }
+      let confirmExisting = false
+      if (destination !== undefined) {
+        const verdict = extractDestinationVerdict(destination)
+        if (verdict === 'refuse-symlink') {
+          throw new Error(`refusing to extract into a symbolic link: ${target}`)
+        }
+        if (verdict === 'refuse-other') {
+          throw new Error(`extraction destination is not a directory: ${target}`)
+        }
+        // A real directory: the existing confirmation. `confirm: true` tells
+        // the host the user agreed; the host re-inspects the destination on
+        // that second request too (a link swapped in meanwhile is refused).
         const ok = await confirmDialog({
           title: t('extract.confirm'),
           text: target,
           okText: t('extract.menu'),
         })
         if (!ok) return
+        confirmExisting = true
       }
-      const result = await api.extract(alias, archivePath)
+      const result = await api.extract(alias, archivePath, confirmExisting ? { confirm: true } : {})
       toast(t('extract.done').replace('{dir}', result.into.split('/').slice(-1)[0] ?? result.into))
       const parent = archivePath.replace(/\/+$/, '').split('/').slice(0, -1).join('/') || '/'
       await refreshDirs([parent])

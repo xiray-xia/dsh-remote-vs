@@ -225,8 +225,13 @@ const DIAL_GUARD_MARGIN_MS = (() => {
   return Number.isFinite(raw) && raw >= 0 ? raw : 5_000
 })()
 
-/** Per-stream output cap (stdout/stderr each); overflow truncates with a marker. */
-const OUTPUT_CAP = 2 * 1024 * 1024
+/**
+ * Default per-stream output cap (stdout/stderr each); overflow truncates with
+ * a marker. A caller that legitimately needs more raises it for that ONE call
+ * through {@link ExecOptions.maxOutputBytes} (the session-change ledger's
+ * base64 reads do — see `readPaths` in `changes/recorder.ts`).
+ */
+export const OUTPUT_CAP = 2 * 1024 * 1024
 
 /**
  * Wall-clock cap for one SFTP callback body (and for opening the session). SSH
@@ -251,7 +256,20 @@ const SFTP_OP_TIMEOUT_MS = (() => {
  */
 const UPLOAD_IDLE_MS = 60_000
 
-const TRUNCATED_MARKER = '\n[... truncated: output exceeded 2 MiB ...]\n'
+/**
+ * Marker appended when a stream goes past its cap. The limit is part of the
+ * text, so the default (2 MiB) stays byte-identical to the historical marker
+ * while a raised cap names itself; readers match the sentence, not a size.
+ */
+function truncatedMarker(limit: number): string {
+  return `\n[... truncated: output exceeded ${formatOutputLimit(limit)} ...]\n`
+}
+
+function formatOutputLimit(limit: number): string {
+  if (limit >= 1024 * 1024 && limit % (1024 * 1024) === 0) return `${limit / (1024 * 1024)} MiB`
+  if (limit >= 1024 && limit % 1024 === 0) return `${limit / 1024} KiB`
+  return `${limit} bytes`
+}
 
 /** Leading line the session wrapper prints so the timeout can kill its group. */
 const PGID_MARKER = 'RV_PID='
@@ -496,6 +514,14 @@ interface Health {
 
 export interface ExecOptions {
   timeoutMs?: number
+  /**
+   * Per-stream cap on the accumulated `stdout`/`stderr`, in characters. Omitted
+   * (or invalid/zero) means {@link OUTPUT_CAP} (2 MiB). A caller whose command
+   * legitimately returns more — the session-change ledger ships file bytes as
+   * base64 at 4/3 their size — raises it for THAT call only. Overflow still
+   * ends with the ordinary truncation marker, now naming the cap that cut it.
+   */
+  maxOutputBytes?: number
   /**
    * Live sink for the command's output (the streaming network verbs). Called
    * with already-decoded text so a multi-byte character split across ssh2
@@ -1399,6 +1425,7 @@ export class RemotePool {
   ): Promise<RemoteExecResult> {
     const started = Date.now()
     const timeoutMs = opts.timeoutMs ?? 60_000
+    const outputCap = normalizeOutputCap(opts.maxOutputBytes)
     // Run the line in its own session, or the timeout below has nothing to kill
     // (see sessionLine). The probe is one extra channel per alias, not per
     // call; a remote that cannot host the wrapper keeps working unwrapped.
@@ -1553,13 +1580,13 @@ export class RemotePool {
             // Flush a decoder-held partial character before the final result.
             const tailOut = outDecoder.end()
             const tailErr = errDecoder.end()
-            if (tailOut !== '') { out = appendCapped(out, tailOut); forward('out', tailOut) }
-            if (tailErr !== '') { err = appendCapped(err, tailErr); forward('err', tailErr) }
+            if (tailOut !== '') { out = appendCapped(out, tailOut, outputCap); forward('out', tailOut) }
+            if (tailErr !== '') { err = appendCapped(err, tailErr, outputCap); forward('err', tailErr) }
             finish({ success: code === 0, exitCode: code, timedOut: false, stdout: out, stderr: err })
           })
           channel.on('data', (chunk: Buffer) => {
             const text = outDecoder.write(chunk)
-            out = appendCapped(out, text)
+            out = appendCapped(out, text, outputCap)
             if (pgid !== undefined || !markerPending) {
               forward('out', text)
               return
@@ -1593,7 +1620,7 @@ export class RemotePool {
           })
           channel.stderr.on('data', (chunk: Buffer) => {
             const text = errDecoder.write(chunk)
-            err = appendCapped(err, text)
+            err = appendCapped(err, text, outputCap)
             forward('err', text)
           })
         })
@@ -3297,12 +3324,32 @@ function explainAuthError(host: RemoteHostEntry, error: Error): Error {
   return new Error(`${error.message} — password rejected by the server; ${hints.join('; ')}`)
 }
 
-/** Append with a 2 MiB cap and a truncation marker. */
-function appendCapped(current: string, chunk: string): string {
-  if (current.length >= OUTPUT_CAP) return current
+/**
+ * A caller's per-call output cap: a positive integer, else the default.
+ *
+ * Zero/negative/NaN is not "no output": it is a bad option, and silently
+ * clearing the cap is the one answer that could blow up host memory.
+ */
+function normalizeOutputCap(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return OUTPUT_CAP
+  const cap = Math.floor(value)
+  return cap > 0 ? cap : OUTPUT_CAP
+}
+
+/**
+ * Append to a capped stream: keep at most `cap` characters and, once the
+ * stream passes it, end with a marker naming that cap. The default is the
+ * historical 2 MiB {@link OUTPUT_CAP}; callers raise it per exec via
+ * {@link ExecOptions.maxOutputBytes}.
+ */
+export function appendCapped(current: string, chunk: string, cap: number = OUTPUT_CAP): string {
+  // Already cut (the marker pushed it past the cap): later chunks add nothing.
+  // `>` rather than `>=` matters for a stream that happens to end exactly at
+  // the cap: the NEXT chunk must still add the marker instead of vanishing.
+  if (current.length > cap) return current
   const next = current + chunk
-  if (next.length <= OUTPUT_CAP) return next
-  return next.slice(0, OUTPUT_CAP) + TRUNCATED_MARKER
+  if (next.length <= cap) return next
+  return next.slice(0, cap) + truncatedMarker(cap)
 }
 
 /**

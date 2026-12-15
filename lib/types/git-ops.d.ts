@@ -116,15 +116,34 @@ export declare function diffCommand(workdir: string, request?: DiffRequest): str
 /** Which change set a generated patch file captures. */
 export type PatchKind = 'unstaged' | 'staged' | 'all';
 /**
- * Write a patch file into the repository root (`git diff` redirected to a
- * plain file name — the caller has already refused separators, so the name
- * cannot escape the root). Deliberately NOT `capped()`: the read-only
- * builders cap their captured stdout for the sidebar, and a capped patch
- * file would be silently truncated. `--binary` embeds binary blobs as
- * base85 instead of a "Binary files differ" stub, so the patch stays
- * APPLYABLE for binaries too. The trailing `wc -c` gives the output
- * panel one honest line (the byte count that landed) and propagates the
- * diff's own exit code through `&&`.
+ * Assert a patch destination: one plain file name in the repository root.
+ *
+ * The client's `patchFileName` already normalises what the user typed, but the
+ * command builder is the server-side boundary — an old client (or a direct
+ * exec call) must never get a separator, `..` or a control character into the
+ * shell word for the destination.
+ */
+export declare function assertPatchFileName(name: string): string;
+/**
+ * Write a patch file into the repository root, atomically.
+ *
+ * `git diff` goes into a fresh same-directory temp file (`mktemp`, O_EXCL), so
+ * a failing diff leaves the previous patch — and anything else at the
+ * destination — untouched. Only after git exits 0 is the destination checked:
+ * a symlink, directory or any other non-regular node is refused, because the
+ * old `> name` redirect followed symlinks and truncated their target. A
+ * checked regular file (or an absent path) is then replaced with `mv`
+ * (rename): renaming over a symlink replaces the link itself and never writes
+ * through it. Those checks are in the command, not only in the client's stat
+ * preflight, so an old client or a direct exec call cannot bypass them.
+ *
+ * Deliberately NOT `capped()`: the read-only builders cap their captured
+ * stdout for the sidebar, and a capped patch file would be silently
+ * truncated. `--binary` embeds binary blobs as base85 instead of a "Binary
+ * files differ" stub, so the patch stays APPLYABLE for binaries too, and
+ * `--no-ext-diff` keeps a repository-configured external diff tool out of the
+ * run. The trailing `wc -c` gives the output panel one honest line (the byte
+ * count that actually landed after the rename).
  */
 export declare function patchGenerateCommand(workdir: string, kind: PatchKind, fileName: string): string;
 /**

@@ -5,7 +5,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { WebSocketServer } from 'ws'
 import type { Context } from '@deepseek-ai/cordis'
@@ -13,6 +13,7 @@ import type { WebRoute, WebUpgradeRoute } from '@deepseek-ai/dsh-host-webserver'
 import { readJsonBodyResult, scopeHostNotices, writeJson, writeRouteError } from './http.ts'
 import { isLoopbackRequest } from './loopback.ts'
 import {
+  EXTRACT_CONFIRM_REQUIRED,
   REMOTE_API,
   MAX_SELECTION_DOWNLOAD,
   selectionDownloadName,
@@ -252,6 +253,92 @@ export function archiveRunFailure(result: {
   if (result.timedOut) return `archive timed out after ${ARCHIVE_TIMEOUT_SECONDS}s`
   if (result.error !== undefined) return result.error
   return archiveFailureMessage(result.exitCode, result.stderr).message
+}
+
+/** SFTP status code for "no such file or directory" (ssh2 sets `error.code`). */
+const SFTP_NO_SUCH_FILE = 2
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * Whether a failed `files.stat` is the server's definitive "nothing here".
+ *
+ * Only that answer may be read as "the destination does not exist yet". A
+ * timeout, a dead link or a permission failure says nothing about the path —
+ * treating it as absent would skip the type check and the confirmation below.
+ */
+function isMissingSftpError(error: unknown): boolean {
+  if ((error as { code?: number } | undefined)?.code === SFTP_NO_SUCH_FILE) return true
+  // Some SFTP servers answer a generic status with the textual reason; keep
+  // the same conservative reading the client applies to `/files stat`.
+  return error instanceof Error && /no such file/i.test(error.message)
+}
+
+type ExtractDestinationInspection =
+  | { kind: 'missing' | 'directory' }
+  | { kind: 'refused'; status: 409 | 502; message: string }
+
+/**
+ * Inspect the derived extraction destination before ANY command runs.
+ *
+ * `into` is the one path the whole operation writes through, and `tar -C`
+ * follows a symlink there (its `--no-overwrite-dir` only protects directory
+ * permissions). So the final component is accepted in exactly two states:
+ * absent, or a REAL directory. A symlink — dangling or not — and every other
+ * existing type is refused.
+ *
+ * When `into` is absent its parent must resolve to a directory: `mkdir -p`
+ * would otherwise create the tree somewhere unexpected. Ancestor symlinks are
+ * legitimate (e.g. `/tmp` on macOS), so a symlinked parent is followed by
+ * listing it (readdir succeeds only when the link resolves to a directory).
+ * Races between this inspection and `tar` remain (the command re-checks `-L`
+ * before `mkdir` and again before `tar`; a full TOCTOU close is separate work).
+ */
+async function inspectExtractDestination(
+  files: RemoteFiles,
+  alias: string,
+  into: string,
+): Promise<ExtractDestinationInspection> {
+  let entry: Awaited<ReturnType<RemoteFiles['stat']>> | undefined
+  try {
+    entry = await files.stat(alias, into)
+  } catch (error) {
+    if (!isMissingSftpError(error)) {
+      return { kind: 'refused', status: 502, message: `cannot verify extraction destination ${into}: ${errorText(error)}` }
+    }
+  }
+  if (entry !== undefined) {
+    if (entry.isSymlink) {
+      return { kind: 'refused', status: 409, message: `refusing to extract into a symbolic link: ${into}` }
+    }
+    if (!entry.isDir) {
+      return { kind: 'refused', status: 409, message: `extraction destination is not a directory: ${into}` }
+    }
+    return { kind: 'directory' }
+  }
+  const parent = posix.dirname(into)
+  let parentEntry: Awaited<ReturnType<RemoteFiles['stat']>>
+  try {
+    parentEntry = await files.stat(alias, parent)
+  } catch (error) {
+    if (isMissingSftpError(error)) {
+      return { kind: 'refused', status: 409, message: `extraction destination parent does not exist: ${parent}` }
+    }
+    return { kind: 'refused', status: 502, message: `cannot verify extraction destination parent ${parent}: ${errorText(error)}` }
+  }
+  if (parentEntry.isDir) return { kind: 'missing' }
+  if (parentEntry.isSymlink) {
+    // Follow the link only far enough to prove it resolves to a directory.
+    try {
+      await files.list(alias, parent)
+      return { kind: 'missing' }
+    } catch {
+      return { kind: 'refused', status: 409, message: `extraction destination parent is not a directory: ${parent}` }
+    }
+  }
+  return { kind: 'refused', status: 409, message: `extraction destination parent is not a directory: ${parent}` }
 }
 
 /** This plugin's version from the shipped package.json (Settings display). */
@@ -1571,6 +1658,7 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           path?: unknown
           paths?: unknown
           into?: unknown
+          confirm?: unknown
         }>(req, res, { objectOnly: true })
         if (!read.ok) return
         const body = read.body
@@ -1658,6 +1746,30 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
              * one rule in exactly one place (2026-12-02 review, SHOULD).
              */
             const into = extractDirOf(archivePath)
+            /**
+             * The destination is inspected BEFORE anything runs, on the
+             * confirmed request as well: `confirm` never skips this check, it
+             * only says the user agreed to write into an existing real
+             * directory. A symlink at `into` made `mkdir -p` succeed through
+             * the link and `tar -C` chdir into its target, overwriting files
+             * there without any confirmation box (2026-12-15 review, MUST).
+             */
+            const destination = await inspectExtractDestination(files, archiveAlias, into)
+            if (destination.kind === 'refused') {
+              writeJson(res, destination.status, { error: destination.message })
+              return
+            }
+            // An existing REAL directory is written into only after the user
+            // confirmed it. The client asks, then retries with `confirm: true`;
+            // a stale client that omits the flag fails closed here instead of
+            // silently merging. A missing destination needs no confirmation.
+            if (destination.kind === 'directory' && body.confirm !== true) {
+              writeJson(res, 409, {
+                error: `extraction destination already exists; confirmation required: ${into}`,
+                code: EXTRACT_CONFIRM_REQUIRED,
+              })
+              return
+            }
             const command = extractCommand(archivePath, into)
             const result = await pool.exec(archiveAlias, command, { timeoutMs: ARCHIVE_TIMEOUT_SECONDS * 1_000 })
             const failure = archiveRunFailure(result)

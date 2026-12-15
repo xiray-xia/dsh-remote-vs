@@ -581,6 +581,36 @@ export function reposBelowCommand(root: string): string {
 }
 
 /**
+ * Wording of the marker the pool appends when a command's stdout passes its
+ * output cap (`appendCapped` in `pool.ts`). The limit in the middle is part of
+ * the text (`2 MiB`, `9 MiB`, `120 KiB`, `512 bytes`), so this matches the
+ * sentence and its closing bracket rather than the default size. Base64 and
+ * the `@@RVS-FILE` framing cannot contain `[`, `]` or spaces, so a real block
+ * can never trip this by accident.
+ */
+const OUTPUT_TRUNCATED_RE = /\[\.\.\. truncated: output exceeded [^\]\n]*\]/
+
+/** What one {@link parseReads} reply carried, and whether it is a whole answer. */
+export interface ReadReply {
+  /** Decoded blocks, keyed by the requested path. */
+  reads: Map<string, ReadResult>
+  /**
+   * False when the reply was cut by the exec output cap, or when any path in
+   * `expectedPaths` has no block.
+   *
+   * A caller must not publish an incomplete reply as a snapshot: an `after`
+   * side that is simply missing would read as "the file became empty" (a
+   * whole-file deletion), a missing `head` side as "the file did not exist"
+   * (a whole-file addition). The blocks that DID land before a cut are still
+   * returned (with the cut one marked `truncated:true`), for diagnostics; the
+   * `complete` flag is what licenses using them.
+   */
+  complete: boolean
+  /** Requested paths that got no block at all (empty when complete). */
+  missing: string[]
+}
+
+/**
  * Parse a {@link readWorktreeCommand} / {@link readHeadCommand} reply.
  *
  * Keys are the decoded paths, exactly as requested. A marker without its
@@ -588,11 +618,32 @@ export function reposBelowCommand(root: string): string {
  * pipe); such a path is reported truncated rather than as an empty file, so an
  * aborted read never masquerades as "the file is empty".
  *
+ * The reply also carries the pool's output-cap marker when the exec hit its
+ * stdout limit (`appendCapped`). That marker, and any requested path that has
+ * no block, make the reply **incomplete** (`complete:false`) — half a base64
+ * line is never decoded into a shorter "complete" text, and the caller is told
+ * the map is not a snapshot. An `ok` block also has to account for exactly the
+ * `size` bytes its header announced; a line that does not add up is reported
+ * truncated (protection for a reply cut without a marker, e.g. a dead pipe).
+ *
  * @param stdout - raw reply of either read command.
+ * @param expectedPaths - the paths the command was asked for. Any one of them
+ *   missing from the reply sets `complete:false`; omit only for a standalone
+ *   parse with no expectation (marker detection still applies).
  */
-export function parseReads(stdout: string): Map<string, ReadResult> {
+export function parseReads(stdout: string, expectedPaths: readonly string[] = []): ReadReply {
   const results = new Map<string, ReadResult>()
-  const lines = stdout.split('\n')
+  /** A block was cut / failed its size check: the reply is not a whole answer. */
+  let cutBlock = false
+  const marker = OUTPUT_TRUNCATED_RE.exec(stdout)
+  const cutAt = marker === null ? -1 : marker.index
+  // The marker is appended on its own line. Drop that leading newline before
+  // splitting, so a block the cap cut in the middle of its content line still
+  // looks unterminated to the checks below (instead of decoding the cut prefix).
+  const body = cutAt < 0
+    ? stdout
+    : stdout.slice(0, cutAt > 0 && stdout[cutAt - 1] === '\n' ? cutAt - 1 : cutAt)
+  const lines = body.split('\n')
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]
     if (line === undefined || !line.startsWith(FILE_MARKER)) continue
@@ -623,11 +674,21 @@ export function parseReads(stdout: string): Map<string, ReadResult> {
     // a block whose content line is the very last element was cut short: an
     // aborted read must never masquerade as an empty file.
     if (encoded === undefined || index + 1 === lines.length - 1) {
+      cutBlock = true
       results.set(path, { text: null, truncated: true, binary: false, absent: false, ...stats })
       break
     }
     index += 1
     const bytes = Buffer.from(encoded, 'base64')
+    // An `ok` block promises exactly `size` bytes, and base64 of that is
+    // `4 * ceil(size / 3)` characters. A line that is shorter (or longer) was
+    // cut or corrupted: report truncated rather than decoding a shorter text.
+    if (stats.size !== undefined
+      && (encoded.length !== 4 * Math.ceil(stats.size / 3) || bytes.length !== stats.size)) {
+      cutBlock = true
+      results.set(path, { text: null, truncated: true, binary: false, absent: false, ...stats })
+      continue
+    }
     if (bytes.includes(0)) {
       results.set(path, { text: null, truncated: false, binary: true, absent: false, ...stats })
       continue
@@ -642,5 +703,6 @@ export function parseReads(stdout: string): Map<string, ReadResult> {
     }
     results.set(path, { text, truncated: false, binary: false, absent: false, ...stats })
   }
-  return results
+  const missing = expectedPaths.filter(path => !results.has(path))
+  return { reads: results, complete: cutAt < 0 && !cutBlock && missing.length === 0, missing }
 }

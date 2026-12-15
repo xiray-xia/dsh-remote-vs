@@ -298,8 +298,9 @@ const WATCHDOG_FIRED = 'watchdog-fired' as const
  *
  * A scan compares hundreds of paths and stays at 256 KiB; a single file the user
  * asked to review is a different trade — 2 MiB is enough for the large sources
- * a monorepo carries while keeping the base64 reply (≈2.7 MB) inside what one
- * exec comfortably returns.
+ * a monorepo carries. Its base64 reply is ≈2.7 MB, so `readPaths` raises this
+ * call's exec output cap to cover it (see `readOutputCap`); a reply that is cut
+ * anyway is reported as `truncated`, never diffed from half its bytes.
  */
 const DIFF_MAX_FILE_BYTES = 2 * 1024 * 1024
 
@@ -641,6 +642,37 @@ function sameStat(before: ReadResult | undefined, after: ReadResult | undefined)
   return before.mtime === after.mtime && before.size === after.size
 }
 
+/**
+ * One batched read: the blocks that came back, and whether the reply was whole.
+ *
+ * `complete:false` means the pool cut the stdout at its output cap or a
+ * requested path had no block. Callers have to treat that like a failed read —
+ * never like "the omitted file is absent/empty" (review M-01).
+ */
+interface ReadBatch {
+  reads: Map<string, ReadResult>
+  complete: boolean
+}
+
+/**
+ * Output cap a read reply needs, in characters, for its raw-content budget.
+ *
+ * `readWorktreeCommand`/`readHeadCommand` ship content as base64 (4/3 the raw
+ * bytes) after one `@@RVS-FILE` header per requested path, and the pool's
+ * default stdout cap is 2 MiB. A scan's raw budget is 8 MiB — about 10.7 MB of
+ * base64 — so a read MUST raise the per-call cap to cover its own worst case,
+ * or the pool silently cuts the tail (review M-01). The bound below: base64 of
+ * `total` bytes (with padding per block), a generous per-path header budget
+ * (token + flag + mtime/size digits + newline) and the wrapper's `RV_PID=`
+ * line. Overestimating only lets the pool accumulate more; underestimating is
+ * what let the truncation happen.
+ */
+function readOutputCap(paths: readonly string[], total: number): number {
+  let pathBytes = 0
+  for (const path of paths) pathBytes += Buffer.byteLength(path, 'utf8')
+  return Math.ceil((total * 4) / 3) + 128 * paths.length + 2 * pathBytes + 4096
+}
+
 export class SessionChanges {
   private readonly ledgers = new Map<string, Ledger>()
   private readonly deps: SessionChangesDeps
@@ -795,7 +827,14 @@ export class SessionChanges {
     let truncated = record.truncated
     const fresh = await this.readPaths(ledger, [record.display], 'worktree', DIFF_LIMITS)
     if (ledger.disposed) return null
-    const side = fresh.get(record.display)
+    if (!fresh.complete) {
+      // The reply was cut by the exec output cap (or omitted the path): there
+      // are no current bytes to compare. Same verdict as a file over the
+      // single-file budget — truncated, no hunks and no patch — never a diff
+      // of cached or half-transferred text.
+      return { kind: 'text', path, display: record.display, hunks: [], truncated: true as const, ...(status === undefined ? {} : { status }) }
+    }
+    const side = fresh.reads.get(record.display)
     let afterWithheld = false
     if (side !== undefined) {
       binary = side.binary
@@ -825,7 +864,9 @@ export class SessionChanges {
       const headPath = record.oldPath ?? record.display
       const head = await this.readPaths(ledger, [headPath], 'head', DIFF_LIMITS)
       if (ledger.disposed) return null
-      const headSide = head.get(headPath)
+      // An incomplete head reply withholds the before side, exactly like a
+      // missing/capped/binary block: a cut reply must not become a creation.
+      const headSide = head.complete ? head.reads.get(headPath) : undefined
       beforeText = headSide?.text ?? null
       // `absent` in HEAD is a real creation (a staged new file); no side at
       // all, or a capped/binary one, is a withheld read — also not a creation.
@@ -991,7 +1032,10 @@ export class SessionChanges {
      */
     const fresh = await this.readPaths(ledger, [record.display], 'worktree', DIFF_LIMITS)
     if (ledger.disposed) return null
-    const side = fresh.get(record.display)
+    // An incomplete reply is no proof that the bytes still match the cache:
+    // same answer as a failed read (unavailable), never `stale` or a hunk set
+    // built from a half-transferred file.
+    const side = fresh.complete ? fresh.reads.get(record.display) : undefined
     if (side === undefined) {
       return {
         kind: 'unavailable',
@@ -1422,16 +1466,16 @@ export class SessionChanges {
       // A newer publish already started: it owns the baseline now.
       if (ledger.publishSeq !== seq) return
       // A read that did not answer for some listed path must not be taken as
-      // the baseline: `readPaths` reports a failed/cut read by OMITTING the
-      // path, and accepting that omission would poison the baseline — the
-      // path then looks session-clean at first sight and is compared against
-      // HEAD from the next publish on, so the user's own pre-session edits
-      // get reported (and whole-file-reverted) as this session's work
-      // (review MUST-1). Same retry contract as `collectTurnSides`: any
-      // missing side keeps the boundary unconsumed and the next publish
-      // retries; the self-heal window paces it, so a dead host cannot turn
-      // this into a retry storm.
-      if (listed.length > 0 && listed.some(entry => !first.has(entry.path))) {
+      // the baseline: a failed read, a reply cut by the output cap and a reply
+      // that simply omitted a path all come back `complete:false`; accepting
+      // that as the baseline would poison it — the path then looks
+      // session-clean at first sight and is compared against HEAD from the
+      // next publish on, so the user's own pre-session edits get reported
+      // (and whole-file-reverted) as this session's work (review MUST-1).
+      // Same retry contract as `collectTurnSides`: any missing side keeps the
+      // boundary unconsumed and the next publish retries; the self-heal window
+      // paces it, so a dead host cannot turn this into a retry storm.
+      if (!first.complete || (listed.length > 0 && listed.some(entry => !first.reads.has(entry.path)))) {
         ledger.unavailable = 'file contents could not be read from the host'
         ledger.files = []
         ledger.records = new Map()
@@ -1441,7 +1485,7 @@ export class SessionChanges {
         ledger.at = Date.now()
         return
       }
-      ledger.baseline = first
+      ledger.baseline = first.reads
       ledger.baselineTaken = true
       ledger.unavailable = undefined
       ledger.files = []
@@ -1464,9 +1508,27 @@ export class SessionChanges {
     const fromHead = listed
       .filter(entry => !baseline.has(entry.path) && (entry.oldPath === undefined || !baseline.has(entry.oldPath)))
       .map(entry => headPathOf(entry))
-    const head = fromHead.length === 0 ? new Map<string, ReadResult>() : await this.readPaths(ledger, fromHead, 'head')
+    const head = fromHead.length === 0
+      ? { reads: new Map<string, ReadResult>(), complete: true }
+      : await this.readPaths(ledger, fromHead, 'head')
     const after = await this.readPaths(ledger, listed.map(entry => entry.path), 'worktree')
     if (ledger.disposed || ledger.root !== root) return
+
+    /*
+     * An incomplete batch — cut by the output cap (the truncation marker is
+     * back) or missing a requested path — is not a snapshot. Publishing it
+     * would read a missing `after` as "the file became empty" and turn a
+     * normal modification into a whole-file deletion, or a missing `head` as
+     * "the file did not exist" and turn it into an addition. Say the host did
+     * not answer and keep the last complete view; the next publish retries,
+     * and `pendingClose` stays set so a turn boundary waits for real bytes too.
+     */
+    if (!head.complete || !after.complete) {
+      if (ledger.publishSeq !== seq) return
+      ledger.unavailable = 'file contents could not be read from the host'
+      ledger.at = Date.now()
+      return
+    }
 
     const records = new Map<string, FileRecord>()
     const files: RemoteChangedFile[] = []
@@ -1480,10 +1542,10 @@ export class SessionChanges {
       // instead of announcing a whole-file creation.
       const fromBaseline = baseline.get(entry.path)
         ?? (entry.oldPath === undefined ? undefined : baseline.get(entry.oldPath))
-      const headSide = head.get(entry.path)
-      const fromHead = headSide ?? (entry.oldPath === undefined ? undefined : head.get(entry.oldPath))
+      const headSide = head.reads.get(entry.path)
+      const fromHead = headSide ?? (entry.oldPath === undefined ? undefined : head.reads.get(entry.oldPath))
       const beforeSide = fromBaseline ?? fromHead
-      const afterSide = after.get(entry.path)
+      const afterSide = after.reads.get(entry.path)
       const before = beforeSide?.text ?? null
       const afterText = afterSide?.text ?? null
       const binary = beforeSide?.binary === true || afterSide?.binary === true
@@ -1552,7 +1614,7 @@ export class SessionChanges {
     // Ask for contents and get none back: the list is empty because the host did
     // not answer, and saying so beats an empty panel that reads as "nothing
     // changed". A genuinely empty list (nothing dirty) keeps the reason clear.
-    ledger.unavailable = listed.length > 0 && after.size === 0
+    ledger.unavailable = listed.length > 0 && after.reads.size === 0
       ? 'file contents could not be read from the host'
       : undefined
     ledger.at = Date.now()
@@ -1564,9 +1626,9 @@ export class SessionChanges {
      * result instead CORRECTS the turn it already closed.
      */
     if (ledger.pendingClose !== undefined) {
-      await this.closeTurn(ledger, root, seq, entries, listed, after, records, truncated)
+      await this.closeTurn(ledger, root, seq, entries, listed, after.reads, records, truncated)
     } else if (fromSlowScan) {
-      await this.correctTurn(ledger, root, seq, entries, listed, after, records, truncated)
+      await this.correctTurn(ledger, root, seq, entries, listed, after.reads, records, truncated)
     }
   }
 
@@ -1759,9 +1821,11 @@ export class SessionChanges {
     const reads = await this.readPaths(ledger, vanished, 'worktree')
     if (ledger.disposed) return { kind: 'superseded' }
     if (ledger.root !== root || ledger.publishSeq !== seq) return { kind: 'superseded' }
-    if (reads.size === 0) return { kind: 'retry' }
+    // A cut reply is no evidence that the vanished files are gone: retry the
+    // boundary instead of recording a turn against an incomplete read.
+    if (!reads.complete || reads.reads.size === 0) return { kind: 'retry' }
     for (const display of vanished) {
-      const side = reads.get(display)
+      const side = reads.reads.get(display)
       if (side === undefined) return { kind: 'retry' }
       now.set(display, turnSideOf(side))
     }
@@ -2330,18 +2394,21 @@ export class SessionChanges {
     // A root move during the read makes the mtimes describe another tree; the
     // move itself reset `absorbed`, so dropping the batch is enough.
     if (ledger.disposed || ledger.root !== root) return
-    for (const [path, read] of reads) {
+    // An incomplete read (cut by the output cap, or missing a requested path)
+    // is not evidence that anything predates the session: fold nothing in and
+    // leave `absorbed` false so the next untracked landing retries.
+    if (!reads.complete) return
+    for (const [path, read] of reads.reads) {
       if (read.mtime === undefined) continue
       if (read.mtime * 1000 < ledger.startedAt) baseline.set(path, read)
     }
     // Only a complete read may settle the absorption (review MUST-1, same
-    // rule as the baseline branch): `readPaths` omits paths it could not
-    // read, and marking those files "folded" on no evidence would announce
-    // pre-existing untracked files as this session's creations — revertible
-    // by deletion, although git holds no copy. The reads that DID land stay
-    // folded (that direction can only suppress a row, never invent one);
-    // the next untracked landing retries the rest, paced by its cadence.
-    if (unknown.every(path => reads.has(path))) ledger.absorbed = true
+    // rule as the baseline branch): marking files "folded" on no evidence
+    // would announce pre-existing untracked files as this session's creations
+    // — revertible by deletion, although git holds no copy. The incomplete
+    // batch above already returned without folding anything; the next
+    // untracked landing retries, paced by its cadence.
+    if (unknown.every(path => reads.reads.has(path))) ledger.absorbed = true
   }
 
   /**
@@ -2373,27 +2440,44 @@ export class SessionChanges {
     }
   }
 
-  /** Read a batch of files, capped per file and in total. */
+  /**
+   * Read a batch of files, capped per file and in total.
+   *
+   * The reply is base64 (4/3 of the raw budget) plus per-path headers, so the
+   * call asks the pool for an output cap that covers that worst case
+   * (`readOutputCap`) instead of letting the default 2 MiB stdout cap cut it.
+   * If the reply is STILL incomplete — a cap marker, a missing requested path,
+   * or a transport failure — the result says `complete:false`; every caller
+   * treats that as a failed read, never as "the omitted file is absent".
+   */
   private async readPaths(
     ledger: Ledger,
     paths: readonly string[],
     side: 'worktree' | 'head',
     limits?: { perFile: number; total: number },
-  ): Promise<Map<string, ReadResult>> {
-    if (paths.length === 0) return new Map()
+  ): Promise<ReadBatch> {
+    if (paths.length === 0) return { reads: new Map(), complete: true }
     const perFile = limits?.perFile ?? this.deps.maxFileBytes ?? 256 * 1024
     const total = limits?.total ?? this.deps.maxTotalBytes ?? 8 * 1024 * 1024
     const command = side === 'worktree'
       ? readWorktreeCommand(ledger.root, paths, perFile, total)
       : readHeadCommand(ledger.root, paths, perFile, total, ledger.repoPrefix)
-    const result = await this.run(ledger.alias, command)
+    const result = await this.run(ledger.alias, command, this.execBudget(), readOutputCap(paths, total))
     if (!result.ok) {
       // A failed read is not fatal: the affected files report a truncated side
       // and the next turn retries.
       this.warn(`read failed (${side}): ${result.reason}`)
-      return new Map()
+      return { reads: new Map(), complete: false }
     }
-    return parseReads(result.stdout)
+    const reply = parseReads(result.stdout, paths)
+    if (!reply.complete) {
+      // Half a reply is not a snapshot: return no usable blocks and the
+      // incomplete flag so the caller retries instead of publishing a
+      // fabricated deletion/addition from the missing side.
+      this.warn(`read reply was cut or incomplete (${side}): ${reply.missing.length} path(s) missing`)
+      return { reads: new Map(), complete: false }
+    }
+    return { reads: reply.reads, complete: true }
   }
 
   /**
@@ -2407,11 +2491,20 @@ export class SessionChanges {
    * the reason a monitor sample, the process panel or an agent tool answers
    * "host is busy".
    */
-  private async run(alias: string, command: string, budget = this.execBudget()): Promise<
+  private async run(
+    alias: string,
+    command: string,
+    budget = this.execBudget(),
+    maxOutputBytes?: number,
+  ): Promise<
     { ok: true; stdout: string } | { ok: false; reason: string; code?: number | null }
   > {
     try {
-      const call = this.deps.pool.exec(alias, command, { timeoutMs: budget, lane: 'git' })
+      const call = this.deps.pool.exec(alias, command, {
+        timeoutMs: budget,
+        lane: 'git',
+        ...(maxOutputBytes === undefined ? {} : { maxOutputBytes }),
+      })
       const result = await this.withWatchdog(call, budget + Math.min(WATCHDOG_GRACE_MS, budget))
       if (result === WATCHDOG_FIRED) {
         // The host call never came back. Measured: `git ls-files --others` on a

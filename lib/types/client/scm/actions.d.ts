@@ -8,7 +8,7 @@
  * messages a user can act on (missing identity, no upstream, conflicts, ...).
  */
 import { REMOTE_API } from '../../protocol.ts';
-import type { GitBranch, GitCommit, GitCommitFile, GitRemote, GitStash, GitStatusDetail, RemoteExecResult, RemoteRead } from '../../protocol.ts';
+import type { GitBranch, GitCommit, GitCommitFile, GitRemote, GitStash, GitStatusDetail, RemoteExecResult, RemoteFileEntry, RemoteRead } from '../../protocol.ts';
 import { type PatchKind } from '../../git-ops.ts';
 export type { PatchKind } from '../../git-ops.ts';
 import { type BlameLine, type FileHistoryCommit } from '../blame-model.ts';
@@ -253,6 +253,43 @@ export declare function streamNetworkVerb(alias: string, root: string, kind: 'fe
 }>;
 /** Normalise a user-typed patch file name, or refuse it. */
 export declare function patchFileName(input: string): string | undefined;
+/** What an lstat answer says is at the patch destination. */
+export type PatchTargetKind = 'file' | 'symlink' | 'directory' | 'other';
+/** Classify one `fileOp.stat` (lstat) answer for a patch destination. */
+export declare function patchTargetKind(entry: Pick<RemoteFileEntry, 'isDir' | 'isSymlink' | 'mode'>): PatchTargetKind;
+/**
+ * True only when the host's stat failure positively means "no such file".
+ *
+ * A timeout, a permission error or a dropped link says nothing about whether
+ * something already exists at the path — reading those as "absent" skipped the
+ * overwrite confirmation entirely and let the command replace the file.
+ */
+export declare function isMissingStatError(error: unknown): boolean;
+/** Outcome of the preflight `fileOp.stat` before a patch is generated. */
+export type PatchTargetProbe = {
+    kind: 'missing';
+} | {
+    kind: 'file';
+} | {
+    kind: 'refused';
+    reason: Exclude<PatchTargetKind, 'file'>;
+} | {
+    kind: 'error';
+    error: string;
+};
+/**
+ * Preflight a patch destination with the host's lstat (`fileOp.stat`).
+ *
+ * A successful answer is classified: a regular file is the only node the user
+ * may be asked to overwrite, while a symlink, directory or other type is
+ * refused (a plain `>` redirect followed the link and truncated its target).
+ * Only a stat failure that positively says "no such file" is treated as
+ * absent; every other failure is returned as `error`, so the caller aborts
+ * instead of asking "overwrite?" or silently skipping the question. The
+ * generated command repeats the lstat checks on the host because this answer
+ * can go stale.
+ */
+export declare function probePatchTarget(alias: string, path: string): Promise<PatchTargetProbe>;
 /**
  * Generate a patch file through the STREAMING exec route (the panel shows
  * the command's own output live, like fetch/pull). Unary fallback for older

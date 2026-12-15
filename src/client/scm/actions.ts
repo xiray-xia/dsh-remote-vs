@@ -8,7 +8,7 @@
  * messages a user can act on (missing identity, no upstream, conflicts, ...).
  */
 import { REMOTE_API } from '../../protocol.ts'
-import type { GitBranch, GitCommit, GitCommitFile, GitRemote, GitStash, GitStatusDetail, RemoteExecResult, RemoteRead } from '../../protocol.ts'
+import type { GitBranch, GitCommit, GitCommitFile, GitRemote, GitStash, GitStatusDetail, RemoteExecResult, RemoteFileEntry, RemoteRead } from '../../protocol.ts'
 import { assertRef, messageCommand, parseLog, parseMessage, shQuote } from '../../git-format.ts'
 import {
   addRemoteCommand,
@@ -685,6 +685,59 @@ export function patchFileName(input: string): string | undefined {
   // word past the quoting in patchGenerateCommand) refuses the name.
   if (/[/\\\u0000-\u001f]/.test(name)) return undefined
   return name.endsWith('.patch') ? name : `${name}.patch`
+}
+
+/** What an lstat answer says is at the patch destination. */
+export type PatchTargetKind = 'file' | 'symlink' | 'directory' | 'other'
+
+/** Classify one `fileOp.stat` (lstat) answer for a patch destination. */
+export function patchTargetKind(entry: Pick<RemoteFileEntry, 'isDir' | 'isSymlink' | 'mode'>): PatchTargetKind {
+  if (entry.isSymlink) return 'symlink'
+  if (entry.isDir) return 'directory'
+  // The destination is replaced by a rename, so only a regular file may be
+  // overwritten; a FIFO/socket/device node is refused like a symlink.
+  return (entry.mode & 0o170000) === 0o100000 ? 'file' : 'other'
+}
+
+/**
+ * True only when the host's stat failure positively means "no such file".
+ *
+ * A timeout, a permission error or a dropped link says nothing about whether
+ * something already exists at the path — reading those as "absent" skipped the
+ * overwrite confirmation entirely and let the command replace the file.
+ */
+export function isMissingStatError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  return /no such file|no such directory|file not found|path not found|file does not exist|path does not exist|cannot find the file|\bENOENT\b/i.test(message)
+}
+
+/** Outcome of the preflight `fileOp.stat` before a patch is generated. */
+export type PatchTargetProbe =
+  | { kind: 'missing' }
+  | { kind: 'file' }
+  | { kind: 'refused'; reason: Exclude<PatchTargetKind, 'file'> }
+  | { kind: 'error'; error: string }
+
+/**
+ * Preflight a patch destination with the host's lstat (`fileOp.stat`).
+ *
+ * A successful answer is classified: a regular file is the only node the user
+ * may be asked to overwrite, while a symlink, directory or other type is
+ * refused (a plain `>` redirect followed the link and truncated its target).
+ * Only a stat failure that positively says "no such file" is treated as
+ * absent; every other failure is returned as `error`, so the caller aborts
+ * instead of asking "overwrite?" or silently skipping the question. The
+ * generated command repeats the lstat checks on the host because this answer
+ * can go stale.
+ */
+export async function probePatchTarget(alias: string, path: string): Promise<PatchTargetProbe> {
+  try {
+    const kind = patchTargetKind(await api.fileOp.stat(alias, path))
+    return kind === 'file' ? { kind: 'file' } : { kind: 'refused', reason: kind }
+  } catch (error) {
+    if (isMissingStatError(error)) return { kind: 'missing' }
+    return { kind: 'error', error: error instanceof Error ? error.message : String(error) }
+  }
 }
 
 /**

@@ -37,6 +37,7 @@ import { tabsToMarkStale, turnMarksStale, type MarksTab, type TurnStalenessView 
 import { hunkRevertClearsTurn, markTurnReverted } from './changes/turn-reverted.ts'
 import { undoContext, type UndoContext } from './changes/undo-context.ts'
 import { changeOriginForTab, forgetChangeOrigin, rememberChangeOrigin, resolveUndoTarget } from './changes/undo-target.ts'
+import { resolveRevertMode, revertRowForScope, revertScopeOf } from './changes/revert-scope.ts'
 import { applyStageOverrides, bucketStatus, buildTreeMarks, insertStagedEntry, optimisticStageDetail, type StageOverride, type StatusBuckets, type TreeMarks } from './scm/status-map.ts'
 import { loadCommitFileDiff, findRepos, loadDiff, loadHead, loadStatusDetail, probeRepoRoot, probeStatusDir, probeStatusPaths, applyHunk, stagePaths, unstagePaths, type DiffPayload } from './scm/actions.ts'
 import { StageCoordinator } from './scm/stage-queue.ts'
@@ -3982,7 +3983,12 @@ function nextChangeSetRefreshSeq(tabId: string): number {
  * 说明。本轮轴 stale 时不以累计轴 diff 重建标记：那会改变这批标记的撤销
  * 语义（见下面 turnScope 的注释），故维持清标记、只去重提示。
  */
-async function refreshChangeSet(tabId: string, context: UndoContext, quietTurnStale = false): Promise<void> {
+async function refreshChangeSet(
+  tabId: string,
+  context: UndoContext,
+  quietTurnStale = false,
+  repoSubdir = state.repoSubdir,
+): Promise<void> {
   const tab = state.tabs.find(item => item.id === tabId)
   if (tab === undefined || tab.kind !== 'file') return
   const ticket = nextChangeSetRefreshSeq(tabId)
@@ -4001,8 +4007,8 @@ async function refreshChangeSet(tabId: string, context: UndoContext, quietTurnSt
      * disagree with the turn list on every poll.
      */
     const diff = turnScope
-      ? await api.changes.turnDiff(context.sessionId, tab.fullPath, state.repoSubdir, requestedTurn)
-      : await api.changes.diff(context.sessionId, tab.fullPath, state.repoSubdir)
+      ? await api.changes.turnDiff(context.sessionId, tab.fullPath, repoSubdir, requestedTurn)
+      : await api.changes.diff(context.sessionId, tab.fullPath, repoSubdir)
     // 更新的刷新已经发起过：这份响应是旧快照，不 apply、不 toast。
     if (ticket !== changeSetRefreshSeq.get(tabId)) return
     if (turnScope && (diff === null || diff.kind === 'stale' || diff.kind === 'unavailable')) {
@@ -4318,6 +4324,14 @@ export interface RevertFileTarget {
   display: string
   mode: 'patch' | 'delete'
   /**
+   * Repository sub-directory for THIS session's ledger, when the caller already
+   * resolved it (`sessionRepoSubdir`). Omitted → resolved from `sessionId` the
+   * same way. Never the globally selected workspace's `state.repoSubdir`: that
+   * one may describe a different binding (and sending it also re-points the
+   * host ledger's root through `useRepoSubdir`).
+   */
+  repoSubdir?: string
+  /**
    * Which comparison the patch must come from.
    *
    * `turn` = "undo what THIS turn did to this file" (restore the previous turn's
@@ -4374,9 +4388,12 @@ export interface RevertFileTarget {
  *
  * The dock's row action knows its target (`RevertFileTarget` with the mode
  * read off the ledger row); an editor tab only knows its provenance, so the
- * mode is looked up from the SAME ledger list the dock renders — never
- * guessed from the marks (a creation and a heavily edited file look alike
- * in marks alone). Any missing link refuses through the existing toasts.
+ * mode is looked up from the ledger row of the SAME axis the provenance names
+ * (`revert-scope.ts`): the session total for a session tab, the turn's frozen
+ * row for a turn tab — never the cumulative row's `delete` on the turn axis.
+ * It is never guessed from the marks (a creation and a heavily edited file
+ * look alike in marks alone). Any missing link refuses through the existing
+ * toasts.
  */
 export async function revertActiveTabFile(tabId: string): Promise<boolean> {
   const tab = state.tabs.find(item => item.id === tabId)
@@ -4385,15 +4402,33 @@ export async function revertActiveTabFile(tabId: string): Promise<boolean> {
     info(t('changes.undoNoContext'))
     return false
   }
-  let row: NonNullable<Awaited<ReturnType<typeof api.changes.list>>>['files'][number] | undefined
+  const scope = revertScopeOf(origin.scope)
+  /*
+   * The repository directory for THIS tab's session: the per-binding choice the
+   * change panel polls with (`sessionRepoSubdir`), not whatever workspace is
+   * selected right now (`state.repoSubdir`). The route applies it with
+   * `useRepoSubdir`, so a foreign directory would both look in the wrong
+   * repository and re-point this session's ledger root.
+   */
+  const repoSubdir = sessionRepoSubdir(origin.sessionId)
+  let summary: Awaited<ReturnType<typeof api.changes.list>> = null
   try {
-    const summary = await api.changes.list(origin.sessionId, false, state.repoSubdir)
-    row = summary?.files.find(file => file.path === tab.fullPath)
+    summary = await api.changes.list(origin.sessionId, false, repoSubdir)
   } catch (error) {
     info(isConnectionFailure(error) ? t('connection.actionFailed') : t('changes.undoMissing'))
     return false
   }
-  if (row?.revert === undefined) {
+  /*
+   * The mode comes from the row of the SAME axis this revert targets. On the
+   * turn axis that is the turn's own frozen row, never the cumulative one: a
+   * file created and staged in turn 1 has cumulative `revert: 'delete'`, while
+   * turn 2's edit on the same path is a `patch`. Below, `revertFileChanges`
+   * refuses `delete` on the turn axis outright, so this entry can never `rm`
+   * the whole file to "undo this turn".
+   */
+  const row = revertRowForScope(summary, scope, origin.turn, tab.fullPath)
+  const mode = resolveRevertMode(scope, row)
+  if (row === undefined || mode === undefined) {
     info(t('changes.undoMissing'))
     return false
   }
@@ -4404,8 +4439,9 @@ export async function revertActiveTabFile(tabId: string): Promise<boolean> {
     root: origin.root,
     path: tab.fullPath,
     display: row.display,
-    mode: row.revert,
-    ...(origin.scope === 'turn' ? { scope: 'turn' as const } : {}),
+    mode,
+    repoSubdir,
+    ...(scope === 'turn' ? { scope: 'turn' as const } : {}),
     ...(origin.turn === undefined ? {} : { turn: origin.turn }),
   })
 }
@@ -4420,6 +4456,20 @@ export async function revertFileChanges(target: RevertFileTarget): Promise<boole
     info(t('connection.actionFailed'))
     return false
   }
+  const scope = revertScopeOf(target.scope)
+  /*
+   * Defence in depth for the turn axis: it may only reverse THIS turn's patch.
+   * Even a caller that hands over `mode: 'delete'` with `scope: 'turn'` is
+   * refused here, so the `rm` branch below is unreachable on that axis.
+   */
+  const mode = resolveRevertMode(scope, { revert: target.mode })
+  if (mode === undefined) {
+    info(t('changes.undoMissing'))
+    return false
+  }
+  // The directory the change panel polls THIS session with, not the globally
+  // selected workspace's `state.repoSubdir` (see `RevertFileTarget.repoSubdir`).
+  const repoSubdir = target.repoSubdir ?? sessionRepoSubdir(target.sessionId)
   const origin = {
     sessionId: target.sessionId,
     bindingId: target.bindingId,
@@ -4448,7 +4498,7 @@ export async function revertFileChanges(target: RevertFileTarget): Promise<boole
     return false
   }
   try {
-    if (target.mode === 'patch') {
+    if (mode === 'patch') {
       /**
        * 整文件 patch 撤销补确认（审核 NIT-8）：累计轴补丁每次都对当前磁盘
        * 重算，会话开始后用户在终端的手工编辑也在里面，一并回退且无重做。
@@ -4464,8 +4514,8 @@ export async function revertFileChanges(target: RevertFileTarget): Promise<boole
       // Fresh from the host: the panel's numbers may be a poll old, and the patch
       // must describe the file as it is NOW.
       const diff = target.scope === 'turn'
-        ? await api.changes.turnDiff(target.sessionId, target.path, state.repoSubdir, target.turn)
-        : await api.changes.diff(target.sessionId, target.path, state.repoSubdir)
+        ? await api.changes.turnDiff(target.sessionId, target.path, repoSubdir, target.turn)
+        : await api.changes.diff(target.sessionId, target.path, repoSubdir)
       if (target.scope === 'turn' && diff !== null && (diff.kind === 'stale' || diff.kind === 'unavailable')) {
         // The turn's comparison is gone (the file moved on, or the host dropped
         // the hunks): nothing was written, and saying which is better than a
@@ -4501,7 +4551,7 @@ export async function revertFileChanges(target: RevertFileTarget): Promise<boole
       const after = await api.fileOp.stat(target.alias, target.path)
       if (after.mtime !== before.mtime || after.size !== before.size) {
         info(t('changes.revertChanged'))
-        void api.changes.list(target.sessionId, true, state.repoSubdir).catch(() => undefined)
+        void api.changes.list(target.sessionId, true, repoSubdir).catch(() => undefined)
         return false
       }
       await api.fileOp.rm(target.alias, target.path, false)
@@ -4519,8 +4569,8 @@ export async function revertFileChanges(target: RevertFileTarget): Promise<boole
      * (it is one `rm`), so it keeps its own wording instead of pretending the
      * patch context drifted.
      */
-    const label = target.mode === 'delete' ? t('changes.revertFailed') : (applyFailureText(detail, t) ?? t('changes.undoConflict'))
-    info(target.mode === 'delete' && detail !== '' ? `${label} · ${detail}` : label)
+    const label = mode === 'delete' ? t('changes.revertFailed') : (applyFailureText(detail, t) ?? t('changes.undoConflict'))
+    info(mode === 'delete' && detail !== '' ? `${label} · ${detail}` : label)
     return false
   }
   /**
@@ -4546,20 +4596,20 @@ export async function revertFileChanges(target: RevertFileTarget): Promise<boole
     // Re-read the tab: the write took a round trip, and it may have been closed
     // (or replaced) meanwhile.
     const live = state.tabs.find(item => item.id === (tab?.id ?? ''))
-    if (target.mode === 'delete') {
+    if (mode === 'delete') {
       // The file is gone; a tab showing it would keep a buffer that cannot be
       // saved anywhere sensible.
       if (live !== undefined) closeTab(live.id)
     } else if (live !== undefined) {
       await reloadTab(live.id)
       // quietTurnStale：成功提示由末尾的 revertedFile 承担，不叠 stale 一句。
-      await refreshChangeSet(live.id, resolved.origin, true)
+      await refreshChangeSet(live.id, resolved.origin, true, repoSubdir)
     }
   } catch {
     // Deliberately swallowed: see above.
   }
-  void api.changes.list(target.sessionId, true, state.repoSubdir).catch(() => undefined)
-  info(target.mode === 'delete' ? t('changes.deletedCreation') : t('changes.revertedFile'))
+  void api.changes.list(target.sessionId, true, repoSubdir).catch(() => undefined)
+  info(mode === 'delete' ? t('changes.deletedCreation') : t('changes.revertedFile'))
   return true
 }
 

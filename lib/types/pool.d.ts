@@ -9,6 +9,13 @@ import type { RemoteConnectionStatus, RemoteExecResult, RemoteHostPoolStats } fr
  */
 export { DeadlineError };
 /**
+ * Default per-stream output cap (stdout/stderr each); overflow truncates with
+ * a marker. A caller that legitimately needs more raises it for that ONE call
+ * through {@link ExecOptions.maxOutputBytes} (the session-change ledger's
+ * base64 reads do — see `readPaths` in `changes/recorder.ts`).
+ */
+export declare const OUTPUT_CAP: number;
+/**
  * Whether `error` is a transport-level failure worth showing as a link problem.
  *
  * The texts live in ONE place (`CONNECTION_ERROR_RE` in protocol.ts, audit
@@ -19,6 +26,14 @@ export { DeadlineError };
 export declare function isConnectionFailure(error: unknown): boolean;
 export interface ExecOptions {
     timeoutMs?: number;
+    /**
+     * Per-stream cap on the accumulated `stdout`/`stderr`, in characters. Omitted
+     * (or invalid/zero) means {@link OUTPUT_CAP} (2 MiB). A caller whose command
+     * legitimately returns more — the session-change ledger ships file bytes as
+     * base64 at 4/3 their size — raises it for THAT call only. Overflow still
+     * ends with the ordinary truncation marker, now naming the cap that cut it.
+     */
+    maxOutputBytes?: number;
     /**
      * Live sink for the command's output (the streaming network verbs). Called
      * with already-decoded text so a multi-byte character split across ssh2
@@ -901,3 +916,10 @@ export declare class RemotePool {
      */
     private dial;
 }
+/**
+ * Append to a capped stream: keep at most `cap` characters and, once the
+ * stream passes it, end with a marker naming that cap. The default is the
+ * historical 2 MiB {@link OUTPUT_CAP}; callers raise it per exec via
+ * {@link ExecOptions.maxOutputBytes}.
+ */
+export declare function appendCapped(current: string, chunk: string, cap?: number): string;

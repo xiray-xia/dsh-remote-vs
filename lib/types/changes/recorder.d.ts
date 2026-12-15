@@ -480,7 +480,16 @@ export declare class SessionChanges {
      * for as long as the user is willing to stare at it. This bounds that wait.
      */
     private withWatchdog;
-    /** Read a batch of files, capped per file and in total. */
+    /**
+     * Read a batch of files, capped per file and in total.
+     *
+     * The reply is base64 (4/3 of the raw budget) plus per-path headers, so the
+     * call asks the pool for an output cap that covers that worst case
+     * (`readOutputCap`) instead of letting the default 2 MiB stdout cap cut it.
+     * If the reply is STILL incomplete — a cap marker, a missing requested path,
+     * or a transport failure — the result says `complete:false`; every caller
+     * treats that as a failed read, never as "the omitted file is absent".
+     */
     private readPaths;
     /**
      * Run one command on the host, normalizing failure into a reason string.
