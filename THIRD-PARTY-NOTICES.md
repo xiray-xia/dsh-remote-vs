@@ -3,7 +3,7 @@
 `dsh-remote-vs` 自身以 MIT 许可发布（见 [LICENSE](./LICENSE)）。本文件列出**随发行包分发**或**由本包声明依赖**的
 第三方组件、版权人与许可证，并说明许可证全文的获取位置。
 
-口径（2026-12-15，插件 `0.40.0`；按 `package.json`、`pnpm-lock.yaml` 与 `node_modules` 实际版本核对）：
+口径（2026-12-15，插件 `0.41.0`；按 `package.json`、`pnpm-lock.yaml` 与 `node_modules` 实际版本核对）：
 
 - **内联** = 该包的代码被构建进本包产物。宿主半（`lib/index.js`、`lib/p2-*.js`）按 `tsdown.config.ts` 的
   `noExternal: ['ssh2']` 打包（`cpu-features` 与 `sshcrypto.node` 保持 external，纯 JS 路径才是实际发布形态）；
@@ -16,7 +16,7 @@
 2026-12-07 追加：目录树的文件/目录图标改为**内联 Material Icon Theme 美术**（第 2.1 节，正文第 5.4 节）。
 它不是 npm 依赖，也不进 `node_modules/`。
 
-2026-12-15 复核：按 0.40.0 的 `package.json` / `pnpm-lock.yaml` 重核第 2–4 节——补入内联的
+2026-12-15 复核：按 0.41.0 的 `package.json` / `pnpm-lock.yaml` 重核第 2–4 节——补入内联的
 `@xterm/addon-search`（终端 Ctrl+F 查找），并把运行期依赖与开发依赖里 `dsh-ssh` / `dsh-fs-ssh` /
 `schemastery` / `dsh-client-ui-primitives` 的版本更正到当前 pin；第 2.1 节图标美术仍是 2026-12-07 的核对结果。
 
