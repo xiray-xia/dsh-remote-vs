@@ -1138,7 +1138,7 @@ let gitReadTicket = 0
  * A workspace switch must take the OLD workspace's repository walk out of the
  * browser's connection pool. The browser gives one origin six connections and
  * the walk (probe + status + branch header) is the largest thing the plugin
- * sends; measured on the reported P710/Z700 trees, the walk took 8–9 s and a
+ * sends; measured on reported large monorepo trees, the walk took 8–9 s and a
  * purely in-memory `/status` route took 2.7–4.6 s during it — that is queueing,
  * not a slow host. Aborting the HTTP request frees the connection immediately;
  * the answer of an aborted read is dropped on purpose (a newer read of that
@@ -3001,9 +3001,11 @@ export function openDiff(rel: string, staged: boolean, untracked = false): void 
         diff: payload,
         model: diffModelOf(payload),
         binary: payload.unsupported,
-        // The after pane is a prefix when the working-tree read hit the cap:
-        // it must be read-only, or saving it would truncate the real file.
-        truncated: payload.truncated === true,
+        // Two caps, one read-only gate: the after-side 8 MiB read cap
+        // (`payload.truncated`) and the 2 MB `git diff` cap
+        // (`payload.diffTruncated`). The MODEL only obeys the latter (see
+        // `diffModelOf`) — an untracked read prefix has no diff to re-align.
+        truncated: payload.truncated === true || payload.diffTruncated === true,
         /**
          * The working-tree version this pane was read from — the save baseline,
          * taken from the SAME read rather than from a later stat (a second stat
@@ -3072,8 +3074,9 @@ export function openCommitFile(hash: string, rel: string, origPath?: string): vo
         binary: payload.unsupported,
         // A commit file diff goes through the same capped `git show`: when the
         // patch hit `GIT_CAP` the tab must be read-only and refuse hunk actions
-        // (hunkBlockReason), exactly like a working-tree diff.
-        truncated: payload.truncated === true,
+        // (hunkBlockReason), exactly like a working-tree diff. This payload has
+        // no after-side read cap at all, so the patch flag is the whole truth.
+        truncated: payload.diffTruncated === true,
       })
     } catch (error) {
       patchTab(id, { loading: false, error: error instanceof Error ? error.message : String(error) })
@@ -3084,14 +3087,15 @@ export function openCommitFile(hash: string, rel: string, origPath?: string): vo
 /**
  * Build the row model for one `loadDiff` / `loadCommitFileDiff` payload.
  *
- * A capped payload (2 MB `git diff` cap or the 8 MiB after-side read) must NOT
- * go through the positional fallback: after a cut mid-hunk the old/new line
- * mapping is shifted, which would paint untouched lines as changed. Passing
- * `truncated` renders only the diff-reported lines (see `buildDiffModel`); for
- * a complete payload the model is byte-for-byte the previous one.
+ * Only a capped PATCH (`diffTruncated`, the 2 MB `git diff` cap) must skip the
+ * positional fallback: after a cut mid-hunk the old/new line mapping is shifted,
+ * which would paint untouched lines as changed. The 8 MiB after-side READ cap
+ * (`truncated`) is a different fact — an untracked file has `diff: ''`, so its
+ * prefix must go through the ordinary model (rows for the text it could read),
+ * not the truncated one (which accepted no pairs and showed "no differences").
  */
 function diffModelOf(payload: DiffPayload): DiffModel | undefined {
-  return payload.unsupported ? undefined : buildDiffModel({ ...payload, truncated: payload.truncated === true })
+  return payload.unsupported ? undefined : buildDiffModel({ ...payload, diffTruncated: payload.diffTruncated === true })
 }
 
 export function activateTab(id: string): void {
@@ -3507,7 +3511,7 @@ export async function reloadTab(id: string): Promise<void> {
       diff: payload,
       binary: payload.unsupported,
       model: diffModelOf(payload),
-      truncated: payload.truncated === true,
+      truncated: payload.truncated === true || payload.diffTruncated === true,
       dirty: false,
     })
     // The diff now shows the CURRENT working tree, so the save baseline has to

@@ -12,11 +12,11 @@
  *  - typing or pasting a path (relative or absolute inside the workspace) when
  *    the tree is deep.
  */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api } from '../api.ts'
 import { normalizeRepoSubdir, repoSubdirOf, repoWorkdir } from '../../git-ops.ts'
 import { resolveRepoRoot } from './actions.ts'
-import { IconButton, IconChevronRight, IconClose, IconFolder, IconRefresh, FolderIcon, MiniSpinner } from '../vsc/kit.tsx'
+import { IconButton, IconChevronRight, IconClose, IconFolder, IconRefresh, FolderIcon, MiniSpinner, useModalFocus } from '../vsc/kit.tsx'
 import { useExplorer } from '../store.tsx'
 
 /** What git resolves to for the directory currently being browsed. */
@@ -46,6 +46,17 @@ export function RepoPicker(props: {
   const [finding, setFinding] = useState(false)
   const [typed, setTyped] = useState('')
   const [error, setError] = useState<string | undefined>(undefined)
+  const boxRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  /**
+   * The same modal keyboard contract as the kit dialogs (audit S-32): opening
+   * focuses the path field, Escape closes even if focus slipped outside, Tab is
+   * trapped inside the picker, and closing hands focus back to the SCM button
+   * that opened it. The picker used to be a bare `aria-modal` box with none of
+   * that: Tab walked the SCM panel behind it and Escape did nothing.
+   */
+  useModalFocus({ open: true, boxRef, onClose: props.onClose, initialFocusRef: inputRef })
 
   const rel = repoSubdirOf(props.root, cwd) ?? ''
   const insideRoot = repoSubdirOf(props.root, cwd) !== undefined
@@ -136,7 +147,7 @@ export function RepoPicker(props: {
 
   return (
     <div className="rvs-modal-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) props.onClose() }}>
-      <div className="rvs-modal-box rvs-repopick" role="dialog" aria-modal="true" aria-label={t('scm.pickTitle')}>
+      <div ref={boxRef} className="rvs-modal-box rvs-repopick" role="dialog" aria-modal="true" aria-label={t('scm.pickTitle')}>
         <div className="rvs-modal-title">
           {t('scm.pickTitle')}
           <IconButton title={t('common.close')} onClick={props.onClose}><IconClose size={13} /></IconButton>
@@ -209,6 +220,7 @@ export function RepoPicker(props: {
           onSubmit={(e) => { e.preventDefault(); jump(typed) }}
         >
           <input
+            ref={inputRef}
             className="rvs-input"
             value={typed}
             spellCheck={false}

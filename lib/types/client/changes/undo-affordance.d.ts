@@ -90,6 +90,14 @@ export declare function undoBlockedByReadOnly(view: {
     };
 }): boolean;
 /**
+ * 从编辑器外面打开某一行的改动操作菜单（导航簇的「改动操作」键盘入口，审核 S-31）。
+ *
+ * `CodeEditor` 持有 `EditorView`，面板拿不到插件实例；插件在挂载时把自己登记在
+ * 这里，面板只把「当前改动点的起始行」递进来。没有挂载的浮层、只读编辑器或该行
+ * 不在任何改动块里时返回 false，调用方无需做别的。
+ */
+export declare function openChangeActionsAt(line: number): boolean;
+/**
  * 装上「改动操作」浮层（`⋯` + 菜单）。
  *
  * 没有 `onUndo`（调用方没接这个动作）时返回空扩展：不是"装上了但点了没反应"，而是

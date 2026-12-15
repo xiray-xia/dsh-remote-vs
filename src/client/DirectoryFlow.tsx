@@ -27,6 +27,7 @@ import { WorkspaceWizard } from './WorkspaceWizard.tsx'
 import { detectLang, makeT } from './i18n.ts'
 import { refreshAll } from './store.tsx'
 import { Btn, Notice } from './ui.tsx'
+import { useModalFocus } from './vsc/kit.tsx'
 
 /**
  * Opt-in trace for the directory flow, silent unless the operator sets
@@ -442,33 +443,23 @@ export function RemoteDirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFl
    * focus was already inside the dialog (right after opening it was not); and
    * closing left focus nowhere. A document-level listener while open fixes both
    * without touching the owner's dialog contract.
+   *
+   * The dialog also declared `aria-modal` without a Tab trap (audit S-33), so
+   * focus could walk out to the controls behind the overlay. `useModalFocus`
+   * adds the trap and keeps the existing contract: Escape is ignored while the
+   * owner reports `busy` (a write in flight), and closing returns focus to
+   * whatever opened the dialog.
    */
   const boxRef = useRef<HTMLDivElement>(null)
-  const openerRef = useRef<HTMLElement | null>(null)
   const cancelRef = useRef(props.onCancel)
   cancelRef.current = props.onCancel
   const busyRef = useRef(props.busy)
   busyRef.current = props.busy
-  useEffect(() => {
-    if (!props.open) return
-    openerRef.current = typeof document === 'undefined' ? null : (document.activeElement as HTMLElement | null)
-    const focusTimer = window.setTimeout(() => {
-      boxRef.current?.querySelector<HTMLElement>('button:not([disabled])')?.focus()
-    }, 0)
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.isComposing === true || e.keyCode === 229) return
-      if (e.key !== 'Escape' || busyRef.current) return
-      e.preventDefault()
-      cancelRef.current()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => {
-      window.clearTimeout(focusTimer)
-      window.removeEventListener('keydown', onKey)
-      const opener = openerRef.current
-      if (opener !== null && document.body.contains(opener)) opener.focus()
-    }
-  }, [props.open])
+  useModalFocus({
+    open: props.open,
+    boxRef,
+    onClose: () => { if (!busyRef.current) cancelRef.current() },
+  })
 
   if (!props.open) return null
 

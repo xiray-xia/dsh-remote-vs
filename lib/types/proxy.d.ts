@@ -120,11 +120,27 @@ export type SocketFactory = (host: string, port: number) => Socket;
 export interface OpenProxyOptions {
     /** Total budget for connect + handshake (default 8000 ms). */
     timeoutMs?: number;
+    /**
+     * Cap on handshake bytes buffered from the proxy before the reply completes
+     * (default {@link MAX_HANDSHAKE_BYTES}). Only a gate needs to lower it; a real
+     * proxy must never send anywhere near the default.
+     */
+    maxHandshakeBytes?: number;
     /** Test seam: replaces `net.createConnection`. */
     connect?: SocketFactory;
 }
 /** Default budget: a proxy that cannot answer in this long is not worth waiting for. */
 export declare const PROXY_TIMEOUT_MS = 8000;
+/**
+ * Most bytes a proxy may send before completing its HTTP/SOCKS handshake.
+ *
+ * S-06 (SEC-S-6): `until('\r\n\r\n')` used to keep concatenating every chunk a
+ * proxy sent, with no ceiling — a hostile/broken proxy could stream hundreds of
+ * MB inside the 8 s budget and the Host's memory (and quadratic copies) went
+ * with it. An HTTP CONNECT reply plus the SSH banner riding with it is far
+ * below this; anything above is not a proxy answer and is refused.
+ */
+export declare const MAX_HANDSHAKE_BYTES: number;
 /**
  * Dial `host:port` through `proxy` and hand back the tunnelled socket.
  *

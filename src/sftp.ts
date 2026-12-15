@@ -845,7 +845,9 @@ export class RemoteFiles {
         // with "host is busy". The first big file opens it; every later big
         // file reuses it, and a refused open is remembered (undefined) instead
         // of retried for every remaining file. The pool still closes the session
-        // and returns its slot when the batch settles.
+        // and returns its slot when the batch settles. A session that dies
+        // mid-batch is invalidated and the affected file retried once over the
+        // primary channel (SHOULD-1), so one dead channel cannot fail the rest.
         let cachedExtraSource: SFTPWrapper | undefined
         let extraSourceRequested = false
         const sharedExtraSource = async (): Promise<SFTPWrapper | undefined> => {
@@ -932,8 +934,35 @@ export class RemoteFiles {
                   ),
                 ])
                 const failed = settled.find(settledResult => settledResult.status === 'rejected')
-                if (failed !== undefined && failed.status === 'rejected') throw failed.reason
-                copied = firstBytes + secondBytes
+                if (failed !== undefined && failed.status === 'rejected') {
+                  // A cancel ends the batch; retrying would ignore the user.
+                  if (failed.reason instanceof TransferCancelled) throw failed.reason
+                  /**
+                   * SHOULD-1: the extra session is the only state shared by the
+                   * whole batch, so a session that dies mid-file would fail every
+                   * remaining >= 4 MiB file (the per-file implementation this
+                   * replaced only lost the current one). Drop the cached session
+                   * — the rest of the batch then degrades to one channel — and
+                   * retry THIS file once over the primary session.
+                   *
+                   * `copyRemoteFile` opens the side file with 'w', so the retry
+                   * truncates whatever half the failed ranges left behind: no
+                   * bytes are duplicated. A real content/target error fails the
+                   * retry too and is reported once, not retried in a loop.
+                   */
+                  cachedExtraSource = undefined
+                  copied = await copyRemoteFile(
+                    sourceSftp as unknown as Parameters<typeof copyRemoteFile>[0],
+                    item.from,
+                    targetSftp as unknown as Parameters<typeof copyRemoteFile>[2],
+                    partial,
+                    item.size,
+                    reportProgress,
+                    cancelled,
+                  )
+                } else {
+                  copied = firstBytes + secondBytes
+                }
               } else {
                 copied = await copyRemoteFile(
                   sourceSftp as unknown as Parameters<typeof copyRemoteFile>[0],

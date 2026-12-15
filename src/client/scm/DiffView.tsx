@@ -522,15 +522,16 @@ export function DiffView(props: { tab: EditorTab; visible: boolean; offline?: bo
   /** First row of every change, ascending — the prev/next jump targets. */
   const hunkRows = useMemo(() => (tab.model === undefined ? [] : tab.model.hunks.map(hunk => hunk.startRow).sort((a, b) => a - b)), [tab.model])
   /**
-   * Whether the DIFF TEXT itself hit `GIT_CAP` (as opposed to only the after-side
-   * 8 MiB read). `tab.truncated` covers both; the banner must not claim an 8 MiB
-   * file limit when what was cut is a 2 MB patch. Byte accounting (not
-   * `diff.length`), memoised on the diff so scrolling never re-encodes it.
+   * Whether the DIFF TEXT itself hit `GIT_CAP` (as opposed to only the
+   * after-side 8 MiB read cap). `tab.truncated` covers both; the banner must not
+   * claim an 8 MiB file limit when what was cut is a 2 MB patch.
+   *
+   * Read the payload FLAG the loader set; do not re-measure bytes here. The
+   * store already knows which cap fired, and re-measuring made an untracked
+   * >8 MiB file (no diff text at all, capped after-side read) look like a
+   * capped patch — its prefix model was then thrown away as "no differences".
    */
-  const diffCapped = useMemo(
-    () => tab.truncated === true && tab.diff !== undefined && diffByteLength(tab.diff.diff) >= GIT_CAP,
-    [tab.truncated, tab.diff],
-  )
+  const diffCapped = tab.diff?.diffTruncated === true
   /**
    * The change the toolbar's `n / N` reports.
    *

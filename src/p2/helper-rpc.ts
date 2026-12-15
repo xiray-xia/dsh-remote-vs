@@ -120,6 +120,19 @@ const HELPER_REQUEST_TIMEOUT_MS = (() => {
 })()
 
 /**
+ * One budget for the helper handshake after the SSH link is up.
+ *
+ * `readyTimeout` only bounds the SSH handshake itself; a helper that accepts
+ * the exec channel and then never answers `hello` (wrong binary, wedged
+ * process, a saturated request budget) left `ready` pending forever, and with
+ * it every caller and every `dropHost` on that host. The channel open (`exec`)
+ * and `hello` share this absolute deadline: a slow channel open leaves the
+ * remainder for hello instead of granting each step a full budget. Uses the
+ * same DSH_REMOTE_VS_HELPER_TIMEOUT_MS override as an ordinary request.
+ */
+const HELPER_HANDSHAKE_TIMEOUT_MS = HELPER_REQUEST_TIMEOUT_MS
+
+/**
  * Methods that are safe to send twice.
  *
  * A stalled MUTATION is deliberately NOT retried: the request may have been
@@ -186,6 +199,13 @@ export class RpcConnection {
   private heartbeat: ReturnType<typeof setTimeout> | undefined
   private dead: Error | undefined
   private disposed = false
+  /**
+   * Aborted by `dispose()` only. Every wait of a live handshake races this, so
+   * a dispose during a dial (SSH ready, exec or hello) settles at once instead
+   * of waiting out a deadline; `teardownTransport()` then closes whatever
+   * transport already exists (the dialing Client included).
+   */
+  private readonly disposeAbort = new AbortController()
   /**
    * Transport generation, bumped by every teardown.
    *
@@ -259,29 +279,36 @@ export class RpcConnection {
     const mutating = !READ_ONLY_METHODS.has(method)
     let attempt = 0
     for (;;) {
-      const peer = await this.peerReady()
-      // The link this attempt is queued against: a timeout that fires after a
-      // concurrent caller already reconnected must not invalidate the NEW dial.
-      const generation = this.generation
       // Queue rather than let the shared connection reject the call: every agent
       // on this host funnels through here, and "pending request limit reached"
       // used to fail a turn for work that only needed to wait its turn.
       await this.gate.acquire(signal)
       try {
-        return await this.withDeadline(peer.request(method, params, schema, signal), method, mutating)
-      } catch (error) {
-        // A caller abort is the caller's decision — never retry it.
-        if (!(error instanceof HelperTimeoutError)) throw error
-        // The transport this request rode was already replaced while it was in
-        // flight: its timeout describes the OLD link, so leave the current one
-        // alone (the reconnect its owner is running will report its own outcome).
-        if (generation !== this.generation) throw error
-        // Mark the connection dead so the cached fs view is dropped and the next
-        // caller dials cleanly instead of queueing behind a stuck channel.
-        this.invalidate(error)
-        if (mutating || attempt >= 1) throw error
-        attempt += 1
-        await this.reconnect()
+        // Bind to the link AFTER the wait, not before it: a reconnect triggered
+        // while this call was queued replaces `peer`/`generation`, and capturing
+        // them beforehand woke the queued call holding the CLOSED peer — every
+        // request behind a timed-out one failed on the old link even though the
+        // fresh one was already up.
+        const peer = await this.peerReady()
+        // The link this attempt is queued against: a timeout that fires after a
+        // concurrent caller already reconnected must not invalidate the NEW dial.
+        const generation = this.generation
+        try {
+          return await this.withDeadline(peer.request(method, params, schema, signal), method, mutating)
+        } catch (error) {
+          // A caller abort is the caller's decision — never retry it.
+          if (!(error instanceof HelperTimeoutError)) throw error
+          // The transport this request rode was already replaced while it was in
+          // flight: its timeout describes the OLD link, so leave the current one
+          // alone (the reconnect its owner is running will report its own outcome).
+          if (generation !== this.generation) throw error
+          // Mark the connection dead so the cached fs view is dropped and the next
+          // caller dials cleanly instead of queueing behind a stuck channel.
+          this.invalidate(error)
+          if (mutating || attempt >= 1) throw error
+          attempt += 1
+          await this.reconnect()
+        }
       } finally {
         this.gate.release()
       }
@@ -300,6 +327,48 @@ export class RpcConnection {
     } finally {
       if (timer !== undefined) clearTimeout(timer)
     }
+  }
+
+  /**
+   * Await one handshake step under the connection lifetime and, when
+   * `deadlineAt` is given, the shared handshake deadline.
+   *
+   * Resolves/rejects exactly once and clears both the timer and the abort
+   * listener on every outcome: an abandoned handshake must not keep the Host
+   * event loop alive for the rest of its budget. `dispose()` rejects at once
+   * even though the dialing step itself has no cancellation hook.
+   */
+  private waitForHandshake<T>(work: Promise<T>, what: string, deadlineAt?: number): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      let settled = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let removeAbort: (() => void) | undefined
+      const finish = (settle: () => void): void => {
+        if (settled) return
+        settled = true
+        if (timer !== undefined) clearTimeout(timer)
+        removeAbort?.()
+        settle()
+      }
+      const onDispose = (): void => finish(() => reject(new Error('helper RPC was disposed')))
+      if (this.disposeAbort.signal.aborted) {
+        onDispose()
+        return
+      }
+      this.disposeAbort.signal.addEventListener('abort', onDispose, { once: true })
+      removeAbort = () => this.disposeAbort.signal.removeEventListener('abort', onDispose)
+      if (deadlineAt !== undefined) {
+        timer = setTimeout(
+          () => finish(() => reject(new HelperTimeoutError(what, false))),
+          Math.max(0, deadlineAt - Date.now()),
+        )
+        if (typeof timer === 'object' && 'unref' in timer) timer.unref()
+      }
+      work.then(
+        value => finish(() => resolve(value)),
+        (error: unknown) => finish(() => reject(error)),
+      )
+    })
   }
 
   /**
@@ -339,13 +408,14 @@ export class RpcConnection {
   async dispose(): Promise<void> {
     if (this.disposed) return
     this.disposed = true
-    // A dial in flight has no peer/channel yet: the ssh2 `Client` belongs to the
-    // handshake, and ending it here would strand that promise — ssh2 clears its
-    // own ready timer on close and emits 'close' WITHOUT an 'error', so the
-    // awaiting `dialAndHello` would never settle (and a concurrent `dial()` that
-    // disposes a reconnect would hang the retry forever). `open()` sees
-    // `disposed` when the attempt settles and releases it there.
-    if (this.peer === undefined && this.channel === undefined && this.conn !== undefined) return
+    // Abort FIRST: a handshake waiting on SSH ready, `exec` or `hello` must
+    // reject now rather than wait out its deadline; then release whatever
+    // transport this connection holds, whatever state it is in. A dial in
+    // flight owns only `conn` (no peer/channel yet), and releasing it used to be
+    // skipped on the theory that ending the ssh2 Client would strand the
+    // handshake — but the close/error handlers settle a pre-ready close and the
+    // wait above is bound to this signal, so the teardown cannot strand it.
+    this.disposeAbort.abort()
     this.teardownTransport()
   }
 
@@ -442,7 +512,11 @@ export class RpcConnection {
      */
     const routed = this.opts.openSocket === undefined ? undefined : await this.opts.openSocket()
     if (routed !== undefined) this.releaseRoute = routed.release
-    await new Promise<void>((resolve, reject) => {
+    // `dispose()` can arrive while the route is being acquired: the transport
+    // it tore down had no route yet, so the one that just arrived is released
+    // by `open()`'s catch (through `releaseRoute`) instead of leaking.
+    if (this.disposed) throw new Error('helper RPC was disposed')
+    await this.waitForHandshake(new Promise<void>((resolve, reject) => {
       let settled = false
       conn.on('ready', () => {
         if (!settled) {
@@ -501,9 +575,14 @@ export class RpcConnection {
       } catch (error) {
         reject(error instanceof Error ? error : new Error(String(error)))
       }
-    })
-    if (this.disposed) throw new Error('disposed')
-    const channel = await new Promise<ClientChannel>((resolve, reject) => {
+    }), 'ssh connection')
+    if (this.disposed) throw new Error('helper RPC was disposed')
+    // One absolute deadline for both post-SSH steps: a channel open that hangs
+    // leaves the remaining budget to hello (and vice versa), and a helper that
+    // accepts exec without ever answering hello fails in bounded time instead
+    // of leaving `ready` — and every caller on this host — pending forever.
+    const handshakeDeadlineAt = Date.now() + HELPER_HANDSHAKE_TIMEOUT_MS
+    const channel = await this.waitForHandshake(new Promise<ClientChannel>((resolve, reject) => {
       // Quoted: the path is assembled from a probed $HOME plus stored
       // version/platform segments, and `exec` hands the whole string to the
       // remote login shell — a space or quote in any segment must stay data.
@@ -511,7 +590,7 @@ export class RpcConnection {
         if (error !== undefined && error !== null) reject(error)
         else resolve(stream)
       })
-    })
+    }), 'exec', handshakeDeadlineAt)
     this.channel = channel
     channel.stderr.on('data', (chunk: Buffer) => {
       // A late chunk describes the previous transport's reason; attributing it
@@ -528,11 +607,11 @@ export class RpcConnection {
     const leaseMs = this.opts.leaseMs ?? 30000
     const peer = new SshRpcPeer(channel, channel, MAX_FRAME, MAX_PENDING)
     this.peer = peer
-    const hello = await peer.request('hello', {
+    const hello = await this.waitForHandshake(peer.request('hello', {
       protocol: SSH_PROTOCOL_VERSION,
       workspace: this.opts.workspace,
       leaseMs,
-    }, helloSchema)
+    }, helloSchema), 'hello', handshakeDeadlineAt)
     if (hello.protocol !== SSH_PROTOCOL_VERSION) {
       throw new Error(`helper protocol mismatch: got ${hello.protocol}, want ${SSH_PROTOCOL_VERSION}`)
     }
@@ -601,11 +680,10 @@ export class RpcConnection {
    * report "the helper wrote nothing to stderr".
    *
    * Only an ESTABLISHED transport is released here. While `open()` is still
-   * dialing, `conn` is alive and `channel`/`peer` are not, and ending that Client
-   * would strand the handshake: ssh2 clears its own ready timer when the socket
-   * closes and emits 'close' without an 'error', so the promise `open()` awaits
-   * would never settle. `open()` itself releases the attempt instead, once it has
-   * a definitive outcome.
+   * dialing, `conn` is alive and `channel`/`peer` are not: this method is driven
+   * by those handles' own events and has nothing to release yet. A `dispose()`
+   * during a dial goes through the lifetime abort (see `dispose()`), and
+   * `open()` releases its attempt once it has a definitive outcome.
    */
   private invalidate(error: Error): void {
     if (this.dead !== undefined || this.disposed) return

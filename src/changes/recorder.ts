@@ -1796,8 +1796,11 @@ export class SessionChanges {
     ledger.turnAfter = this.turnSnapshotOf(listed, collected.now)
     // A coalesced close has not observed the slow scan behind the merged span
     // yet, so until its correction lands the snapshot must not license
-    // "newcomer = changed this turn" for the NEXT turn either.
-    ledger.turnAfterTruncated = coalesced ? true : truncated
+    // "newcomer = changed this turn" for the NEXT turn either. The same holds
+    // whenever the new-file walk is written off: the snapshot then lists tracked
+    // files only, so a file it misses must not become the next turn's newcomer
+    // (review F2 — use `capTruncated`, not the tracked-only `truncated`).
+    ledger.turnAfterTruncated = coalesced ? true : capTruncated
     /**
      * Consume exactly the boundaries this close represented. Ones that arrived
      * while `collectTurnSides` was awaiting remain queued for the next publish.
@@ -2388,6 +2391,10 @@ export class SessionChanges {
    * corrected by it. Declare the gap (`truncated`) so the panel stops saying
    * "still filling in" forever (review S-27).
    *
+   * The close that is waiting ALSO kept a snapshot without any new files: the
+   * flag moves with it, or the next turn would treat the files a manual rescan
+   * finally lists as its own newcomers (review F2, the S-27/S-24 interaction).
+   *
    * `turnProvisional` is deliberately KEPT: a later manual refresh clears
    * `untrackedGivenUp`, and a successful walk may still rebuild the same turn.
    * Until then, `summary()` hides `pending` because the walk is written off and
@@ -2397,6 +2404,7 @@ export class SessionChanges {
     if (!ledger.turnProvisional) return
     const delta = ledger.turnDelta
     if (delta !== undefined) delta.truncated = true
+    ledger.turnAfterTruncated = true
   }
 
   /**

@@ -4,7 +4,7 @@ import type { ConfinedArgv, SandboxExecutionPolicy } from '@deepseek-ai/dsh-sand
 import type { SessionId } from '@deepseek-ai/dsh-session';
 import type { RemoteStore } from '../store.ts';
 import type { RemotePool } from '../pool.ts';
-import { RpcConnection } from './helper-rpc.ts';
+import { RpcConnection, type RpcDialOpts } from './helper-rpc.ts';
 import { SshProcRuntime } from './ssh-proc.ts';
 export type RoutingMode = 'off' | 'shadow' | 'enforce';
 export type WorldRoute = {
@@ -30,6 +30,20 @@ export interface WorldsDeps {
     pool: RemotePool;
     /** Live kill-switch (volatile config ref). */
     mode: () => RoutingMode;
+    /**
+     * Host platform, defaulting to `process.platform`.
+     *
+     * A seam for the routing gates, not a runtime switch: the path rules for a
+     * non-Windows Host cannot be exercised on a Windows maintenance machine
+     * otherwise. Production never sets it.
+     */
+    platform?: NodeJS.Platform;
+    /**
+     * The ssh2 client factory handed to `RpcConnection` (same seam as its own
+     * `makeClient`): lets the lifecycle gate drive a handshake that never answers
+     * `hello`/`exec` without a real remote. Production never sets it.
+     */
+    makeClient?: RpcDialOpts['makeClient'];
 }
 /**
  * Untyped service read, the read half of {@link provideRaw}: the sibling names
@@ -58,6 +72,12 @@ export declare class RemoteWorlds {
     private readonly dialingRpc;
     private readonly fsViews;
     /**
+     * Dials currently in flight, so a host edit/delete can cancel them (dispose
+     * their handshaking connections) without awaiting a promise that may never
+     * settle. See {@link DialAttempt}.
+     */
+    private readonly dialAttempts;
+    /**
      * Native Workspace registration id -> alias dir, refreshed by every
      * `syncWorkspaces()`. DSH reports a sidebar workspace deletion by its own id,
      * which carries no path, so this is the only way back to the binding.
@@ -67,6 +87,7 @@ export declare class RemoteWorlds {
     private readonly procs;
     /** Consecutive dial failures per alias; while the cooldown is set, no dial is attempted. */
     private readonly dialFailures;
+    private readonly platform;
     constructor(ctx: Context, deps: WorldsDeps);
     get mode(): RoutingMode;
     aliasPathFor(bindingId: string): string;
@@ -95,9 +116,24 @@ export declare class RemoteWorlds {
      * same world.
      *
      * Windows-only on purpose: on a Linux Host a genuinely local `/home/...` would
-     * otherwise be mistaken for a binding's remote directory.
+     * otherwise be mistaken for a binding's remote directory. The non-Windows Host
+     * therefore never commits a remote spelling as a session path —
+     * `toSessionPath` always returns the unique alias spelling there, so the next
+     * `routeDir` does not need this recognition. See {@link underRemoteRoot} for
+     * containment of a path already known to belong to one remote world.
      */
     private containsRemote;
+    /**
+     * Remote-path containment (POSIX spelling), independent of the Host platform.
+     *
+     * For a path already known to belong to one binding's remote world — that
+     * binding's own fs view output, or a session path derived from it — the
+     * spelling is remote data, not a Host path. `containsRemote` stays
+     * platform-gated because it answers the different question "may this arbitrary
+     * cwd/path be a remote spelling?", where a Linux Host cannot tell `/home/a`
+     * from a local directory.
+     */
+    private underRemoteRoot;
     private aliasFor;
     private tombstoneFor;
     /** Route one directory (a session cwd): local, remote, or tombstone-throw. */
@@ -158,6 +194,14 @@ export declare class RemoteWorlds {
      * switch to the alias spelling only where the remote one cannot answer.
      * Paths outside the binding root keep the remote spelling — they name no alias
      * location and are only reached through a session cwd that already routes.
+     *
+     * On a NON-Windows Host the alias spelling is used for EVERY in-root path:
+     * `routeDir` cannot recognise a remote-spelled cwd there (a POSIX Host cannot
+     * tell `/srv/app` from a local directory, so `containsRemote` stays
+     * Windows-only), and committing one would silently move the session — and any
+     * subagent inheriting its cwd — onto the Host. The alias is unique per
+     * binding and always routes back; the cost is that workingDirectory/display
+     * shows the alias path instead of the remote absolute on those Hosts.
      */
     toSessionPath(route: Extract<WorldRoute, {
         kind: 'remote';
@@ -317,6 +361,8 @@ export declare class RemoteWorlds {
      * must not change.
      */
     private openRpc;
+    /** The error a `dropHost`-cancelled dial rejects with (never counted as a failure). */
+    private dialCancelled;
     /** Fail fast while an alias is inside its cooldown; the cooldown never dials. */
     private assertDialAllowed;
     private noteDialFailure;

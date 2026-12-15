@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs'
 import { StringDecoder } from 'node:string_decoder'
 import type { Duplex } from 'node:stream'
 import { Client, type ClientChannel, type SFTPWrapper } from 'ssh2'
-import type { RemoteStore, ResolvedProxy } from './store.ts'
+import { CORRUPT_HOST_FINGERPRINT, type RemoteStore, type ResolvedProxy } from './store.ts'
 import { openProxySocket, ProxyError, type ProxyConfig, type ProxyFailure } from './proxy.ts'
 import { DeadlineError, envTimeoutMs } from './timeouts.ts'
 import { CONNECTION_ERROR_RE } from './protocol.ts'
@@ -555,6 +555,17 @@ interface Health {
   error?: string
 }
 
+/**
+ * What the durable store says about one alias's pinned host key.
+ *
+ * `unreadable` is deliberately distinct from `absent`: only a definite "no pin
+ * was ever recorded" may start the TOFU flow (S-03).
+ */
+type StoredFingerprint =
+  | { state: 'pinned'; fingerprint: string }
+  | { state: 'absent' }
+  | { state: 'unreadable'; error: string }
+
 export interface ExecOptions {
   timeoutMs?: number
   /**
@@ -690,6 +701,17 @@ interface ControlGate {
   active: number
   queue: ControlWaiter[]
 }
+
+/**
+ * The control lane did not free up within {@link CONTROL_WAIT_MS}.
+ *
+ * Tagged (rather than matched by message text) because `execControl` must be
+ * able to try the OTHER connection's reserved control lane when this one is
+ * wedged: a cancel that only warns can leave the remote process group running.
+ * A host edit while queued throws a plain `Error` instead — that kill belongs to
+ * the OLD host and must not be re-sent down the next endpoint's link.
+ */
+class ControlLaneBusyError extends Error {}
 
 export class RemotePool {
   private readonly conns = new Map<string, Pooled>()
@@ -928,14 +950,21 @@ export class RemotePool {
     // Seed the durable TOFU record so a restart (or a second process sharing
     // the store file) still judges a changed key against the first-seen one,
     // instead of trusting whatever the next dial presents. Guarded because
-    // gates drive the pool with partial fake stores.
+    // gates drive the pool with partial fake stores. A failure here does NOT
+    // open a first-use window: every verifier re-reads the pin through
+    // `readStoredFingerprint`, and an unreadable store is refused there (S-03).
     try {
       const stored = typeof store.hostFingerprints === 'function' ? store.hostFingerprints() : undefined
       if (stored !== undefined) {
-        for (const [alias, fingerprint] of Object.entries(stored)) this.hostKeys.set(alias, fingerprint)
+        for (const [alias, fingerprint] of Object.entries(stored)) {
+          // A corrupt marker is not a pin: keep it OUT of memory so a fixed
+          // store file takes effect on the next dial (the verifier still reads
+          // and refuses it until then, per S-03).
+          if (fingerprint !== CORRUPT_HOST_FINGERPRINT) this.hostKeys.set(alias, fingerprint)
+        }
       }
     } catch {
-      // In-memory TOFU only this boot; dials still record (and persist) below.
+      // Dials consult the store again and fail closed while it stays unreadable.
     }
   }
 
@@ -1046,6 +1075,11 @@ export class RemotePool {
    * a verifier answers `false` (ssh2 aborts the stale handshake) and writes
    * nothing — neither memory nor store. The endpoint snapshot also catches a
    * store edit made without `pool.forget` (a sibling process sharing the store).
+   *
+   * Fail closed (S-03, SEC-S-3): "no pin" and "cannot read the pin" are NOT the
+   * same thing. A store read error, or a pinned record `loadDoc` could not
+   * trust, refuses the handshake instead of falling through to first-use — a
+   * changed key must never be accepted because the pin was unreadable/corrupt.
    */
   hostVerifierFor(alias: string): (key: Buffer) => boolean {
     const generation = this.dropGenerations.get(alias) ?? 0
@@ -1059,12 +1093,29 @@ export class RemotePool {
       // A miss in memory may still be recorded in the store (written by this
       // pool before a restart — seeded above — or by a sibling process
       // sharing the store file), so consult it before calling this "first use".
-      const known = this.hostKeys.get(alias) ?? this.storedFingerprint(alias)
+      let known = this.hostKeys.get(alias)
+      if (known === undefined) {
+        const stored = this.readStoredFingerprint(alias)
+        if (stored.state === 'unreadable') {
+          console.warn(`[dsh-remote-vs] refusing ${alias}: its pinned host key cannot be read (${stored.error}); fix ${this.storePathForLog()} instead of trusting a changed key`)
+          return false
+        }
+        if (stored.state === 'pinned') {
+          known = stored.fingerprint
+          // Do not cache a corrupt marker: re-reading it each dial keeps the
+          // refusal while letting a repaired store file clear it without a restart.
+          if (known !== CORRUPT_HOST_FINGERPRINT) this.hostKeys.set(alias, known)
+        }
+      }
       if (known === undefined) {
         this.hostKeys.set(alias, fingerprint)
         this.persistFingerprint(alias, fingerprint)
         console.warn(`[dsh-remote-vs] host key recorded for ${alias}: ${fingerprint} (trusted on first use; a changed key will be refused)`)
         return true
+      }
+      if (known === CORRUPT_HOST_FINGERPRINT) {
+        console.warn(`[dsh-remote-vs] refusing ${alias}: its pinned host key record is corrupt/unreadable; fix the fingerprint in ${this.storePathForLog()} (or delete the host entry) to re-trust`)
+        return false
       }
       if (known === fingerprint) {
         this.hostKeys.set(alias, fingerprint)
@@ -1095,13 +1146,25 @@ export class RemotePool {
     return this.endpointSnapshot(alias) === endpoint
   }
 
-  /** The store's pinned fingerprint for one alias (undefined when none/unreadable). */
-  private storedFingerprint(alias: string): string | undefined {
+  /**
+   * The store's pinned fingerprint for one alias, WITHOUT conflating the two
+   * "no usable pin" cases: `absent` (first use — TOFU may record) and
+   * `unreadable` (fail closed, never record). See `hostVerifierFor` (S-03).
+   */
+  private readStoredFingerprint(alias: string): StoredFingerprint {
     try {
-      return typeof this.store.hostFingerprint === 'function' ? this.store.hostFingerprint(alias) : undefined
-    } catch {
-      return undefined
+      if (typeof this.store.hostFingerprint !== 'function') return { state: 'absent' }
+      const fingerprint = this.store.hostFingerprint(alias)
+      return fingerprint === undefined ? { state: 'absent' } : { state: 'pinned', fingerprint }
+    } catch (error) {
+      return { state: 'unreadable', error: error instanceof Error ? error.message : String(error) }
     }
+  }
+
+  /** Best-effort store path for the operator-facing log line (never throws). */
+  private storePathForLog(): string {
+    const file = (this.store as { filePath?: unknown }).filePath
+    return typeof file === 'string' ? file : 'dsh-remote.json'
   }
 
   /** Persist a first-seen fingerprint; a failed write degrades to in-memory TOFU. */
@@ -1440,6 +1503,29 @@ export class RemotePool {
     }
     try {
       return await this.runExec(alias, command, opts, connMap)
+    } finally {
+      this.releaseControl(connMap, alias, gate)
+    }
+  }
+
+  /**
+   * Take one connection's control lane, run `fn`, and give the lane back however
+   * `fn` ends.
+   *
+   * `execControl` uses this directly (instead of `runBare`) so it can tell the
+   * two "no lane" stories apart: {@link ControlLaneBusyError} means "the lane
+   * stayed wedged — try the other connection's reserved lane", while any other
+   * error means the host changed under the queued kill (that pgid belongs to the
+   * old host and must never be re-sent down the successor's link).
+   */
+  private async withControlLane<T>(
+    alias: string,
+    connMap: Map<string, Pooled>,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const gate = await this.acquireControl(alias, connMap)
+    try {
+      return await fn()
     } finally {
       this.releaseControl(connMap, alias, gate)
     }
@@ -2162,18 +2248,43 @@ export class RemotePool {
    * reaches the remote process.
    *
    * FALLBACK: the dedicated link has two spare `MaxSessions` slots for these
-   * channels, but "usually fits" is not "always fits" — a stray transient channel
-   * or a link blip can make the channel open fail. A cancel that cannot reach the
-   * remote process is worse than a cancel that rides the wrong connection, so a
-   * connection-level failure retries ONCE on the shared connection's `bare` slot.
-   * A plain command failure (kill's own non-zero exit) is returned as-is:
-   * retrying it would just send the same signal twice.
+   * channels, but "usually fits" is not "always fits". Two shapes can cost the
+   * kill: a channel-open failure or a link blip (a CONNECTION-level failure), and
+   * a proc control lane that stays wedged for `CONTROL_WAIT_MS` (both spare slots
+   * held by long controls — the wait is bounded, so returning the failure would
+   * mean the cancel never landed). A cancel that cannot reach the remote process
+   * is worse than a cancel that rides the wrong connection, so BOTH shapes retry
+   * ONCE on the shared connection's reserved control slot. That slot is its own
+   * bound (shared: 9 counted + 1 control = 10) and it is the same host/ssh
+   * session tree, so `kill -- -<pgid>` is just as valid there. A plain command
+   * failure (kill's own non-zero exit) is returned as-is: retrying it would just
+   * send the same signal twice. A host edit while queued is neither shape: it
+   * reports instead of retrying, because the pgid belongs to the old host.
    */
   async execControl(alias: string, command: string, opts: { timeoutMs?: number } = {}): Promise<RemoteExecResult> {
+    const started = Date.now()
     const proc = this.procConns.get(alias)
     if (proc !== undefined && proc.connecting === undefined) {
-      const onProc = await this.runBare(alias, command, { timeoutMs: opts.timeoutMs, bare: true }, this.procConns)
-      if (onProc.error === undefined || !isConnectionFailure(onProc.error)) return this.reportControl(alias, command, onProc)
+      try {
+        const onProc = await this.withControlLane(alias, this.procConns, () =>
+          this.runExec(alias, command, { timeoutMs: opts.timeoutMs, bare: true }, this.procConns))
+        // Only a CONNECTION-level failure retries on the shared link; a plain
+        // non-zero exit must not send the same signal down a second connection.
+        if (onProc.error === undefined || !isConnectionFailure(onProc.error)) return this.reportControl(alias, command, onProc)
+      } catch (error) {
+        if (!(error instanceof ControlLaneBusyError)) {
+          // A host edit (or an unexpected failure) while queued: the pgid belongs
+          // to the OLD host, so re-sending the kill down the next endpoint's link
+          // would signal an unrelated process. Report it instead.
+          const detail = error instanceof Error ? error.message : String(error)
+          return this.reportControl(alias, command, {
+            success: false, exitCode: null, timedOut: false, stdout: '', stderr: '',
+            durationMs: Date.now() - started, error: detail,
+          })
+        }
+        // The proc control lane stayed wedged: fall through and land the cancel
+        // on the shared connection's reserved control slot (see FALLBACK above).
+      }
     }
     const fallback = await this.runBare(alias, command, { timeoutMs: opts.timeoutMs, bare: true }, this.conns)
     return this.reportControl(alias, command, fallback)
@@ -3030,7 +3141,7 @@ export class RemotePool {
         waiter.granted = true
         const index = gate.queue.indexOf(waiter)
         if (index >= 0) gate.queue.splice(index, 1)
-        reject(new Error(`remote host ${alias} is busy: the control channel lane did not free up within ${CONTROL_WAIT_MS / 1000}s`))
+        reject(new ControlLaneBusyError(`remote host ${alias} is busy: the control channel lane did not free up within ${CONTROL_WAIT_MS / 1000}s`))
       }, CONTROL_WAIT_MS)
       waiter.timer.unref?.()
       gate.queue.push(waiter)

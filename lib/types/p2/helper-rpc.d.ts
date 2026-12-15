@@ -76,6 +76,13 @@ export declare class RpcConnection {
     private dead;
     private disposed;
     /**
+     * Aborted by `dispose()` only. Every wait of a live handshake races this, so
+     * a dispose during a dial (SSH ready, exec or hello) settles at once instead
+     * of waiting out a deadline; `teardownTransport()` then closes whatever
+     * transport already exists (the dialing Client included).
+     */
+    private readonly disposeAbort;
+    /**
      * Transport generation, bumped by every teardown.
      *
      * ssh2 does not close synchronously: `Channel.close()` is a PROTOCOL message
@@ -133,6 +140,16 @@ export declare class RpcConnection {
     /** Race one request against the stall deadline. */
     private withDeadline;
     /**
+     * Await one handshake step under the connection lifetime and, when
+     * `deadlineAt` is given, the shared handshake deadline.
+     *
+     * Resolves/rejects exactly once and clears both the timer and the abort
+     * listener on every outcome: an abandoned handshake must not keep the Host
+     * event loop alive for the rest of its budget. `dispose()` rejects at once
+     * even though the dialing step itself has no cancellation hook.
+     */
+    private waitForHandshake;
+    /**
      * Dial again under the same identity.
      *
      * The `ssh` provider handed to fs-ssh captures THIS object, so replacing the
@@ -181,11 +198,10 @@ export declare class RpcConnection {
      * report "the helper wrote nothing to stderr".
      *
      * Only an ESTABLISHED transport is released here. While `open()` is still
-     * dialing, `conn` is alive and `channel`/`peer` are not, and ending that Client
-     * would strand the handshake: ssh2 clears its own ready timer when the socket
-     * closes and emits 'close' without an 'error', so the promise `open()` awaits
-     * would never settle. `open()` itself releases the attempt instead, once it has
-     * a definitive outcome.
+     * dialing, `conn` is alive and `channel`/`peer` are not: this method is driven
+     * by those handles' own events and has nothing to release yet. A `dispose()`
+     * during a dial goes through the lifetime abort (see `dispose()`), and
+     * `open()` releases its attempt once it has a definitive outcome.
      */
     private invalidate;
 }

@@ -314,12 +314,29 @@ export type SocketFactory = (host: string, port: number) => Socket
 export interface OpenProxyOptions {
   /** Total budget for connect + handshake (default 8000 ms). */
   timeoutMs?: number
+  /**
+   * Cap on handshake bytes buffered from the proxy before the reply completes
+   * (default {@link MAX_HANDSHAKE_BYTES}). Only a gate needs to lower it; a real
+   * proxy must never send anywhere near the default.
+   */
+  maxHandshakeBytes?: number
   /** Test seam: replaces `net.createConnection`. */
   connect?: SocketFactory
 }
 
 /** Default budget: a proxy that cannot answer in this long is not worth waiting for. */
 export const PROXY_TIMEOUT_MS = 8_000
+
+/**
+ * Most bytes a proxy may send before completing its HTTP/SOCKS handshake.
+ *
+ * S-06 (SEC-S-6): `until('\r\n\r\n')` used to keep concatenating every chunk a
+ * proxy sent, with no ceiling — a hostile/broken proxy could stream hundreds of
+ * MB inside the 8 s budget and the Host's memory (and quadratic copies) went
+ * with it. An HTTP CONNECT reply plus the SSH banner riding with it is far
+ * below this; anything above is not a proxy answer and is refused.
+ */
+export const MAX_HANDSHAKE_BYTES = 64 * 1024
 
 /** Buffered reads over one socket, keeping every byte it saw. */
 class Reader {
@@ -329,12 +346,29 @@ class Reader {
   private failure: Error | undefined
   /** Bound handlers, kept so `detach` can remove exactly what was added. */
   private readonly onData = (chunk: Buffer): void => {
+    // A refused/oversized handshake already failed: keep ignoring bytes until
+    // the caller destroys the socket (throwing from an event handler would
+    // crash the Host instead of surfacing a ProxyError).
+    if (this.failure !== undefined || this.ended) return
+    if (this.buffer.length + chunk.length > this.maxBytes) {
+      this.failure = new ProxyError(
+        'protocol',
+        `the proxy sent more than ${this.maxBytes} bytes without completing the handshake; refusing to buffer it`,
+        this.kind,
+      )
+      // Do not keep the oversized prefix alive while the socket is torn down.
+      this.buffer = Buffer.alloc(0)
+      this.wake()
+      return
+    }
     this.buffer = Buffer.concat([this.buffer, chunk])
     this.wake()
   }
 
   private readonly onError = (error: Error): void => {
-    this.failure = error
+    // First failure wins: an oversized handshake must keep reporting the
+    // protocol refusal even if the teardown then emits its own socket error.
+    if (this.failure === undefined) this.failure = error
     this.wake()
   }
 
@@ -343,7 +377,11 @@ class Reader {
     this.wake()
   }
 
-  constructor(private readonly socket: Socket) {
+  constructor(
+    private readonly socket: Socket,
+    private readonly maxBytes: number = MAX_HANDSHAKE_BYTES,
+    private readonly kind?: ProxyKind,
+  ) {
     socket.on('data', this.onData)
     socket.once('error', this.onError)
     socket.once('close', this.onClose)
@@ -549,9 +587,13 @@ export async function openProxySocket(
     throw new ProxyError('target', `destination must be host:port, got ${JSON.stringify(`${host}:${port}`)}`)
   }
   const budget = options.timeoutMs ?? PROXY_TIMEOUT_MS
+  const requestedMax = options.maxHandshakeBytes
+  const maxHandshakeBytes = typeof requestedMax === 'number' && Number.isFinite(requestedMax) && requestedMax > 0
+    ? Math.min(Math.floor(requestedMax), MAX_HANDSHAKE_BYTES)
+    : MAX_HANDSHAKE_BYTES
   const connect = options.connect ?? ((target, targetPort) => createConnection({ host: target, port: targetPort }))
   const socket = connect(proxy.host, proxy.port)
-  const reader = new Reader(socket)
+  const reader = new Reader(socket, maxHandshakeBytes, proxy.kind)
   const timer = setTimeout(() => {
     socket.destroy(new ProxyError('timeout', `the proxy ${proxy.host}:${proxy.port} did not answer within ${budget / 1000}s`, proxy.kind))
   }, budget)

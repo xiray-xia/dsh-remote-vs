@@ -3,7 +3,7 @@
 `dsh-remote-vs` 自身以 MIT 许可发布（见 [LICENSE](./LICENSE)）。本文件列出**随发行包分发**或**由本包声明依赖**的
 第三方组件、版权人与许可证，并说明许可证全文的获取位置。
 
-口径（2026-11-25，插件 `0.27.0`；按 `package.json`、`pnpm-lock.yaml` 与 `node_modules` 实际版本核对）：
+口径（2026-12-15，插件 `0.40.0`；按 `package.json`、`pnpm-lock.yaml` 与 `node_modules` 实际版本核对）：
 
 - **内联** = 该包的代码被构建进本包产物。宿主半（`lib/index.js`、`lib/p2-*.js`）按 `tsdown.config.ts` 的
   `noExternal: ['ssh2']` 打包（`cpu-features` 与 `sshcrypto.node` 保持 external，纯 JS 路径才是实际发布形态）；
@@ -14,7 +14,11 @@
   不会有这些目录，因此正文直接给出其版权行，并在第 5 节附上许可证正文。
 
 2026-12-07 追加：目录树的文件/目录图标改为**内联 Material Icon Theme 美术**（第 2.1 节，正文第 5.4 节）。
-它不是 npm 依赖，也不进 `node_modules/`；其余条目的口径仍为上面的 2026-11-25 核对结果。
+它不是 npm 依赖，也不进 `node_modules/`。
+
+2026-12-15 复核：按 0.40.0 的 `package.json` / `pnpm-lock.yaml` 重核第 2–4 节——补入内联的
+`@xterm/addon-search`（终端 Ctrl+F 查找），并把运行期依赖与开发依赖里 `dsh-ssh` / `dsh-fs-ssh` /
+`schemastery` / `dsh-client-ui-primitives` 的版本更正到当前 pin；第 2.1 节图标美术仍是 2026-12-07 的核对结果。
 
 ## 1. 内联进宿主产物（`lib/index.js`、`lib/p2-*.js`）
 
@@ -28,14 +32,14 @@
 
 ## 2. 内联进浏览器产物（`lib/client.js`）
 
-以下 41 个包全部为 MIT；版权行统一为“`Copyright (C) <年份> by Marijn Haverbeke <marijn@haverbeke.berlin> and others`”
+以下 42 个包全部为 MIT；版权行统一为“`Copyright (C) <年份> by Marijn Haverbeke <marijn@haverbeke.berlin> and others`”
 一族，个别包的年份/邮箱/共同作者不同，逐包原文见其 `LICENSE`。
 
 | 组件族 | 版本 | 许可证 | 版权行（原文要点） |
 |---|---|---|---|
 | `@codemirror/*`：autocomplete、commands、lang-cpp、lang-css、lang-go、lang-html、lang-java、lang-javascript、lang-json、lang-markdown、lang-python、lang-rust、lang-xml、lang-yaml、language、legacy-modes、search、state、streamparser、view | 6.x：autocomplete 6.20.3、commands 6.11.1、lang-cpp 6.0.3、lang-css 6.3.1、lang-go 6.0.1、lang-html 6.4.12、lang-java 6.0.2、lang-javascript 6.2.5、lang-json 6.0.2、lang-markdown 6.5.2、lang-python 6.2.1、lang-rust 6.0.2、lang-xml 6.1.0、lang-yaml 6.1.3、language 6.13.1、legacy-modes 6.5.3、search 6.5.11、state 6.7.6、streamparser 6.0.0、view 6.43.14 | MIT | `Copyright (C) 2018-2021`（lang-go、lang-yaml 为 `2024`）`by Marijn Haverbeke <marijn@haverbeke.berlin> and others` |
 | `@lezer/*`：common、cpp、css、go、highlight、html、java、javascript、json、lr、markdown、python、rust、xml、yaml | common 1.5.3、cpp 1.1.6、css 1.3.9、go 1.0.1、highlight 1.2.3、html 1.3.13、java 1.1.5、javascript 1.5.6、json 1.0.3、lr 1.4.11、markdown 1.8.0、python 1.1.19、rust 1.0.3、xml 1.0.6、yaml 1.0.4 | MIT | `Copyright (C) <2018 或 2020> by Marijn Haverbeke <marijn@haverbeke.berlin> and others`；`@lezer/yaml` 写的是 `<marijnh@gmail.com>`；`@lezer/json` 还列 `Arun Srinivasan <rulfzid@gmail.com>` |
-| `@xterm/xterm`、`@xterm/addon-fit` | 6.0.0、0.11.0 | MIT | `Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)`、`Copyright (c) 2014-2016, SourceLair Private Company`、`Copyright (c) 2012-2013, Christopher Jeffrey`；addon-fit 为 `Copyright (c) 2019, The xterm.js authors`。内联的 `xterm.css` 头部另保留经作者许可 fork 自 Fabrice Bellard jslinux vt100 的设计出处说明（`Copyright (c) 2011 Fabrice Bellard`） |
+| `@xterm/xterm`、`@xterm/addon-fit`、`@xterm/addon-search` | 6.0.0、0.11.0、0.16.0 | MIT | `Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)`、`Copyright (c) 2014-2016, SourceLair Private Company`、`Copyright (c) 2012-2013, Christopher Jeffrey`；addon-fit 为 `Copyright (c) 2019, The xterm.js authors`；addon-search 为 `Copyright (c) 2017, The xterm.js authors (https://github.com/xtermjs/xterm.js)`。内联的 `xterm.css` 头部另保留经作者许可 fork 自 Fabrice Bellard jslinux vt100 的设计出处说明（`Copyright (c) 2011 Fabrice Bellard`） |
 | style-mod、crelt、w3c-keyname、@marijn/find-cluster-break | 4.1.4、1.0.7、2.2.8、1.0.4 | MIT | 依次为 `Copyright (C) 2018 ... and others`、`Copyright (C) 2020`、`Copyright (C) 2016 ... and others`、`Copyright (C) 2024`，作者均为 Marijn Haverbeke |
 
 注：`@codemirror/lint` 虽在依赖树里（由 `@codemirror/lang-javascript` 声明），但产物没有任何代码引用它，故未内联、不列入上表。
@@ -59,9 +63,9 @@
 |---|---|---|---|
 | ws | 8.22.0（`package.json` 声明 `^8.18.0`） | MIT | `Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>`、`Copyright (c) 2013 Arnout Kazemier and contributors`、`Copyright (c) 2016 Luigi Pinca and contributors` |
 | zod | 4.6.6（精确 pin） | MIT | `Copyright (c) 2025 Colin McDonnell` |
-| `@deepseek-ai/dsh-ssh` | 0.2.3-alpha.3（精确 pin） | MIT（DSH 项目） | 见 npm 包内 `LICENSE` |
-| `@deepseek-ai/dsh-fs-ssh` | 0.2.3-alpha.3（精确 pin） | MIT（DSH 项目） | 见 npm 包内 `LICENSE` |
-| `@deepseek-ai/schemastery` | 3.20.0-alpha.2（精确 pin） | MIT（DSH 项目） | 见 npm 包内 `LICENSE` |
+| `@deepseek-ai/dsh-ssh` | 0.3.0-rc.1（精确 pin） | MIT（DSH 项目） | 见 npm 包内 `LICENSE` |
+| `@deepseek-ai/dsh-fs-ssh` | 0.3.0-rc.1（精确 pin） | MIT（DSH 项目） | 见 npm 包内 `LICENSE` |
+| `@deepseek-ai/schemastery` | 3.20.0（精确 pin） | MIT（DSH 项目） | 见 npm 包内 `LICENSE` |
 
 ## 4. 由宿主提供的平台依赖（不随本包分发）
 
@@ -69,7 +73,7 @@
 （`cordis`、`dsh-*`；DSH 以 MIT 发布）由 DSH 宿主提供，本包只声明 peer、不打包其代码；§3 里的三个
 `@deepseek-ai/*` 是本包的**运行期依赖**（非 peer），由 npm 随包安装、同样不内联。
 
-`@deepseek-ai/dsh-client-ui-primitives`（`0.2.3-alpha.3`，MIT，`Copyright (c) 2026 DeepSeek`）是
+`@deepseek-ai/dsh-client-ui-primitives`（`0.3.0-rc.1`，MIT，`Copyright (c) 2026 DeepSeek`）是
 **客户端平台模块表提供的组件**（Markdown 预览使用其 `MarkdownText`）：本包只在 `devDependencies`
 声明它以便类型检查/构建，客户端构建按 external 解析，不内联、也不随本包安装；运行时由 DSH web shell
 的模块表提供。

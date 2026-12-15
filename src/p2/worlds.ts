@@ -22,7 +22,7 @@ import { EXPECTED_HELPER_PROTOCOL, HELPER_PLATFORMS, HELPER_VERSION_RE, deployFa
 import { pushHostNotice } from '../notices.ts'
 import { aliasRoot } from '../paths.ts'
 import type { RemoteHostEntry, RemoteWorkspaceBinding } from '../protocol.ts'
-import { RpcConnection } from './helper-rpc.ts'
+import { RpcConnection, type RpcDialOpts } from './helper-rpc.ts'
 import { confinedArgvSchema } from './remote-sandbox.ts'
 import { SshProcRuntime } from './ssh-proc.ts'
 import { spillDirSweepCommand, spillSweepCommand } from './spill-retention.ts'
@@ -52,6 +52,20 @@ export interface WorldsDeps {
   pool: RemotePool
   /** Live kill-switch (volatile config ref). */
   mode: () => RoutingMode
+  /**
+   * Host platform, defaulting to `process.platform`.
+   *
+   * A seam for the routing gates, not a runtime switch: the path rules for a
+   * non-Windows Host cannot be exercised on a Windows maintenance machine
+   * otherwise. Production never sets it.
+   */
+  platform?: NodeJS.Platform
+  /**
+   * The ssh2 client factory handed to `RpcConnection` (same seam as its own
+   * `makeClient`): lets the lifecycle gate drive a handshake that never answers
+   * `hello`/`exec` without a real remote. Production never sets it.
+   */
+  makeClient?: RpcDialOpts['makeClient']
 }
 
 interface FsView {
@@ -59,6 +73,24 @@ interface FsView {
   fs: FileSystem
   /** Connection the view's `ssh` provider is bound to (cache-hit liveness gate). */
   conn: RpcConnection
+}
+
+/**
+ * One in-flight helper dial: a cancellation token plus the connections it has
+ * created so far.
+ *
+ * `rpcs` holds the dialing PROMISE, so a host edit/delete cannot wait for it or
+ * reach inside it. `dropHost` flips `cancelled` and disposes the registered
+ * connections, which aborts a handshake stuck in ready/exec/hello; the dial
+ * checks the flag after every await so a deploy/probe that outlives the drop
+ * never installs a connection under the old host coordinates. A cancelled dial
+ * is not counted as a failure (the cooldown belongs to the host that failed, not
+ * to whatever the edit replaced it with).
+ */
+interface DialAttempt {
+  readonly alias: string
+  cancelled: boolean
+  readonly conns: Set<RpcConnection>
 }
 
 /** Untyped provide: 'ssh' has no Context key in compositions without official dsh-ssh. */
@@ -107,6 +139,12 @@ export class RemoteWorlds {
   private readonly dialingRpc = new Map<string, Promise<RpcConnection>>()
   private readonly fsViews = new Map<string, Promise<FsView>>()
   /**
+   * Dials currently in flight, so a host edit/delete can cancel them (dispose
+   * their handshaking connections) without awaiting a promise that may never
+   * settle. See {@link DialAttempt}.
+   */
+  private readonly dialAttempts = new Set<DialAttempt>()
+  /**
    * Native Workspace registration id -> alias dir, refreshed by every
    * `syncWorkspaces()`. DSH reports a sidebar workspace deletion by its own id,
    * which carries no path, so this is the only way back to the binding.
@@ -116,11 +154,14 @@ export class RemoteWorlds {
   private readonly procs = new Map<string, SshProcRuntime>()
   /** Consecutive dial failures per alias; while the cooldown is set, no dial is attempted. */
   private readonly dialFailures = new Map<string, { failures: number; retryAt: number; lastFailureAt: number; reason: string }>()
+  private readonly platform: NodeJS.Platform
 
   constructor(
     private readonly ctx: Context,
     private readonly deps: WorldsDeps,
-  ) {}
+  ) {
+    this.platform = deps.platform ?? process.platform
+  }
 
   get mode(): RoutingMode {
     try {
@@ -138,7 +179,7 @@ export class RemoteWorlds {
 
   /** Compare paths with platform semantics (case-insensitive on Windows). */
   private same(left: string, right: string): boolean {
-    if (process.platform === 'win32') return left.toLowerCase() === right.toLowerCase()
+    if (this.platform === 'win32') return left.toLowerCase() === right.toLowerCase()
     return left === right
   }
 
@@ -178,10 +219,28 @@ export class RemoteWorlds {
    * same world.
    *
    * Windows-only on purpose: on a Linux Host a genuinely local `/home/...` would
-   * otherwise be mistaken for a binding's remote directory.
+   * otherwise be mistaken for a binding's remote directory. The non-Windows Host
+   * therefore never commits a remote spelling as a session path —
+   * `toSessionPath` always returns the unique alias spelling there, so the next
+   * `routeDir` does not need this recognition. See {@link underRemoteRoot} for
+   * containment of a path already known to belong to one remote world.
    */
   private containsRemote(root: string, target: string): boolean {
-    if (process.platform !== 'win32') return false
+    if (this.platform !== 'win32') return false
+    return this.underRemoteRoot(root, target)
+  }
+
+  /**
+   * Remote-path containment (POSIX spelling), independent of the Host platform.
+   *
+   * For a path already known to belong to one binding's remote world — that
+   * binding's own fs view output, or a session path derived from it — the
+   * spelling is remote data, not a Host path. `containsRemote` stays
+   * platform-gated because it answers the different question "may this arbitrary
+   * cwd/path be a remote spelling?", where a Linux Host cannot tell `/home/a`
+   * from a local directory.
+   */
+  private underRemoteRoot(root: string, target: string): boolean {
     const dir = root.endsWith('/') && root !== '/' ? root.slice(0, -1) : root
     return target === dir || target.startsWith(dir === '/' ? '/' : `${dir}/`)
   }
@@ -322,7 +381,7 @@ export class RemoteWorlds {
 
   /** True when a remote-spelling path sits at/inside one binding's remote root. */
   private underRemoteBase(route: Extract<WorldRoute, { kind: 'remote' }>, remoteAbsPath: string): boolean {
-    return this.containsRemote(route.remotePath, remoteAbsPath)
+    return this.underRemoteRoot(route.remotePath, remoteAbsPath)
   }
 
   /**
@@ -346,9 +405,18 @@ export class RemoteWorlds {
    * switch to the alias spelling only where the remote one cannot answer.
    * Paths outside the binding root keep the remote spelling — they name no alias
    * location and are only reached through a session cwd that already routes.
+   *
+   * On a NON-Windows Host the alias spelling is used for EVERY in-root path:
+   * `routeDir` cannot recognise a remote-spelled cwd there (a POSIX Host cannot
+   * tell `/srv/app` from a local directory, so `containsRemote` stays
+   * Windows-only), and committing one would silently move the session — and any
+   * subagent inheriting its cwd — onto the Host. The alias is unique per
+   * binding and always routes back; the cost is that workingDirectory/display
+   * shows the alias path instead of the remote absolute on those Hosts.
    */
   toSessionPath(route: Extract<WorldRoute, { kind: 'remote' }>, remoteAbsPath: string): string {
     if (!this.underRemoteBase(route, remoteAbsPath)) return remoteAbsPath
+    if (this.platform !== 'win32') return this.toAliasPath(route, remoteAbsPath)
     // alpha.3: a Session's cwd is now validated by the HOST filesystem when the
     // Session is attached to (and indexed under) a Workspace — dsh-workspace
     // realpaths the header spelling and requires it to equal the workspace
@@ -379,9 +447,9 @@ export class RemoteWorlds {
   /** Inverse of {@link toRemotePath}: the alias spelling of a remote path. */
   toAliasPath(route: Extract<WorldRoute, { kind: 'remote' }>, remoteAbsPath: string): string {
     const base = this.remoteRoot(route)
-    if (!this.containsRemote(base, remoteAbsPath)) return remoteAbsPath
+    if (!this.underRemoteRoot(base, remoteAbsPath)) return remoteAbsPath
     if (remoteAbsPath === base) return route.aliasPath
-    // `containsRemote` already guarded the boundary, so the remainder is a
+    // `underRemoteRoot` already guarded the boundary, so the remainder is a
     // relative POSIX path beneath the binding root.
     const rel = remoteAbsPath.slice(base === '/' ? 1 : base.length + 1)
     return rel === '' ? route.aliasPath : join(route.aliasPath, ...rel.split('/'))
@@ -677,26 +745,50 @@ export class RemoteWorlds {
     // Host edit/delete: what failed before says nothing about the new
     // coordinates, so the dial cooldown starts over too.
     this.dialFailures.delete(alias)
+    // Cancel every in-flight dial for this alias FIRST: a handshake still waiting
+    // for ready/exec/hello must stop now, not wait out its deadline while the
+    // rest of this method runs. Marking `cancelled` also stops a dial that is
+    // still in deploy/probe from installing a connection after the drop.
+    for (const attempt of this.dialAttempts) {
+      if (attempt.alias !== alias) continue
+      attempt.cancelled = true
+      this.dialAttempts.delete(attempt)
+      for (const conn of attempt.conns) void conn.dispose().catch(() => undefined)
+    }
+    const rpc = this.rpcs.get(alias)
+    this.rpcs.delete(alias)
+    // The "still dialing" mark belongs to the record just dropped: a host edit
+    // must not leave the monitor saying "cannot say" for a dial nobody will use.
+    if (rpc !== undefined && this.dialingRpc.get(alias) === rpc) this.dialingRpc.delete(alias)
+    if (rpc !== undefined) {
+      // Do NOT await the pending dial. It may still sit in deploy/probe (nothing
+      // to abort there) or in a handshake whose promise ignores cancellation,
+      // and a host edit/delete must not hang on it. A connection that arrives
+      // after the drop is closed here instead of being orphaned.
+      void rpc.then(
+        conn => conn.dispose().catch(() => undefined),
+        () => undefined,
+      )
+    }
     const proc = this.procs.get(alias)
     this.procs.delete(alias)
     if (proc !== undefined) await proc.dispose().catch(() => undefined)
-    const rpc = this.rpcs.get(alias)
-    this.rpcs.delete(alias)
-    if (rpc !== undefined) {
-      const conn = await rpc.catch(() => undefined)
-      if (conn !== undefined) await conn.dispose().catch(() => undefined)
-    }
     const view = this.fsViews.get(alias)
     this.fsViews.delete(alias)
     if (view !== undefined) {
-      const resolved = await view.catch(() => undefined)
-      if (resolved !== undefined) {
-        try {
-          await resolved.child.fiber.dispose()
-        } catch {
-          // Teardown is best-effort: the resource is going away either way.
-        }
-      }
+      // Same rule as the RPC pending: a view built on a cancelled dial rejects
+      // promptly, but a never-settling view must not hold up the drop. Its
+      // child fiber is still torn down when it arrives.
+      void view.then(
+        async resolved => {
+          try {
+            await resolved.child.fiber.dispose()
+          } catch {
+            // Teardown is best-effort: the resource is going away either way.
+          }
+        },
+        () => undefined,
+      )
     }
   }
 
@@ -846,28 +938,45 @@ export class RemoteWorlds {
     for (;;) {
       this.assertDialAllowed(alias)
       let pending = this.rpcs.get(alias)
+      let attempt: DialAttempt | undefined
       if (pending === undefined) {
-        pending = this.openRpc(alias)
+        attempt = { alias, cancelled: false, conns: new Set() }
+        const started = attempt
+        this.dialAttempts.add(started)
+        pending = this.openRpc(alias, started)
         this.rpcs.set(alias, pending)
         this.dialingRpc.set(alias, pending)
-        void pending.then(
+        const settled = pending
+        void settled.then(
           () => {
+            this.dialAttempts.delete(started)
             // Identity guard: a host edit (`dropHost`) can start a SECOND dial while
             // this one settles, and an unconditional delete would clear the new
             // dial's mark — `helperLane` would then wait out that dial and the
             // monitor would freeze for it, the exact thing this set prevents.
-            if (this.dialingRpc.get(alias) === pending) this.dialingRpc.delete(alias)
-            this.dialFailures.delete(alias)
+            if (this.dialingRpc.get(alias) === settled) this.dialingRpc.delete(alias)
+            // A cancelled chain that still resolved describes the OLD host: it
+            // must not clear a failure the NEW dial has already recorded.
+            if (!started.cancelled) this.dialFailures.delete(alias)
           },
           (error: unknown) => {
-            if (this.dialingRpc.get(alias) === pending) this.dialingRpc.delete(alias)
-            if (this.rpcs.get(alias) === pending) this.rpcs.delete(alias)
-            this.noteDialFailure(alias, error)
+            this.dialAttempts.delete(started)
+            if (this.dialingRpc.get(alias) === settled) this.dialingRpc.delete(alias)
+            if (this.rpcs.get(alias) === settled) this.rpcs.delete(alias)
+            // A dial cancelled by a host edit/delete says nothing about the new
+            // coordinates: no failure count, no cooldown for the replacement.
+            if (!started.cancelled) this.noteDialFailure(alias, error)
           },
         )
       }
       const conn = await pending
       if (conn.alive) return conn
+      // A host edit (`dropHost`) cancelled this chain: it owns the cleanup, so do
+      // not start another dial behind its back.
+      if (attempt?.cancelled === true) {
+        void conn.dispose().catch(() => undefined)
+        throw this.dialCancelled(alias)
+      }
       // Still the current entry: this caller owns the eviction. Delete and
       // install the replacement synchronously before yielding, so every waiter
       // that woke on the same dead promise sees the new entry and joins it
@@ -910,9 +1019,15 @@ export class RemoteWorlds {
    * awaited — it completes synchronously (no transport I/O) and retry pacing
    * must not change.
    */
-  private async openRpc(alias: string): Promise<RpcConnection> {
+  private async openRpc(alias: string, dial: DialAttempt): Promise<RpcConnection> {
     for (let attempt = 0; ; attempt += 1) {
-      const conn = await this.createRpc(alias)
+      if (dial.cancelled) throw this.dialCancelled(alias)
+      const conn = await this.createRpc(alias, dial)
+      // `createRpc` already refuses to return a connection after a drop (it
+      // checks the token after every await and after `ready`). A connection that
+      // resolves inside the tiny window after that last check is disposed by
+      // `dropHost`'s own `rpc.then` handler, and still returned here so a caller
+      // already awaiting the chain sees the same live object the P1 gate pins.
       if (conn.alive) return conn
       const detail = conn.diagnostics
       void conn.dispose().catch(() => undefined)
@@ -921,6 +1036,11 @@ export class RemoteWorlds {
         + (detail === '' ? ' (the helper wrote nothing to stderr)' : ` — helper stderr: ${detail}`)
       throw new Error(`helper RPC for ${alias} is unavailable after ${attempt + 1} attempt(s): ${reason}`)
     }
+  }
+
+  /** The error a `dropHost`-cancelled dial rejects with (never counted as a failure). */
+  private dialCancelled(alias: string): Error {
+    return new Error(`helper RPC dial for ${alias} was cancelled because the host was updated or removed`)
   }
 
   /** Fail fast while an alias is inside its cooldown; the cooldown never dials. */
@@ -967,7 +1087,8 @@ export class RemoteWorlds {
     })
   }
 
-  private async createRpc(alias: string, allowRedeploy = true): Promise<RpcConnection> {
+  private async createRpc(alias: string, dial: DialAttempt, allowRedeploy = true): Promise<RpcConnection> {
+    if (dial.cancelled) throw this.dialCancelled(alias)
     const entry: RemoteHostEntry = this.deps.store.require(alias)
     let deploy = entry.deploy
     if (deploy?.artifact === undefined || !deploy.artifact.startsWith('dsh-ssh-helper/') || deploy.helper === undefined) {
@@ -986,6 +1107,7 @@ export class RemoteWorlds {
       }
       // First contact (or legacy marker): auto-deploy, VSCode-style.
       const report = await pushPipeline(this.deps.pool, this.deps.store, alias)
+      if (dial.cancelled) throw this.dialCancelled(alias)
       if (report.action === 'failed') {
         throw new Error(`helper auto-deploy failed: ${report.detail}`)
       }
@@ -999,6 +1121,7 @@ export class RemoteWorlds {
     if (home === undefined || home === '' || platform === undefined || platform === '') {
       // Pre-P2 deploy record: backfill coordinates with one probe.
       const probed = await probe(this.deps.pool, alias)
+      if (dial.cancelled) throw this.dialCancelled(alias)
       if (!probed.ok || probed.home === undefined || probed.home === '') {
         throw new Error(`cannot locate remote home for ${alias}: ${probed.error ?? 'probe failed'}`)
       }
@@ -1025,13 +1148,14 @@ export class RemoteWorlds {
         // Logging must never prevent the heal.
       }
       const report = await pushPipeline(this.deps.pool, this.deps.store, alias)
+      if (dial.cancelled) throw this.dialCancelled(alias)
       if (report.action === 'failed') {
         throw new Error(`helper re-deploy after a wire-protocol change failed: ${report.detail}`)
       }
       if (report.action === 'pushed') this.notifyHelperPush(alias, report)
       // Re-read the refreshed record; a second mismatch is handed to the
       // handshake so its error explains what the pipeline could not fix.
-      return this.createRpc(alias, false)
+      return this.createRpc(alias, dial, false)
     }
     // The stored version/platform are assembled into a path the remote login
     // shell will execute (and worlds re-reads them from a store file a
@@ -1044,6 +1168,7 @@ export class RemoteWorlds {
     if (!HELPER_PLATFORMS.has(platform)) {
       throw new Error(`invalid helper platform stored for ${alias}; re-deploy the helper from Settings`)
     }
+    if (dial.cancelled) throw this.dialCancelled(alias)
     const helperPath = `${home}/.dsh-helpers/dsh-ssh-helper-${helper.version}-${platform}/dsh-ssh-helper`
     const conn = new RpcConnection({
       entry: this.deps.store.require(alias),
@@ -1061,12 +1186,24 @@ export class RemoteWorlds {
       // refuse a changed key exactly like the pool (it carries the same
       // stored password/key).
       hostVerifier: this.deps.pool.hostVerifierFor(alias),
+      // Test seam mirrored from `RpcConnection`: never set in production.
+      makeClient: this.deps.makeClient,
     })
+    dial.conns.add(conn)
     try {
       await conn.ready
     } catch (error) {
+      dial.conns.delete(conn)
       await conn.dispose().catch(() => undefined)
       throw error
+    }
+    dial.conns.delete(conn)
+    // A host edit/delete can land between `hello` and this return. The
+    // connection is already up, so dispose it here rather than installing it for
+    // coordinates that no longer exist.
+    if (dial.cancelled) {
+      await conn.dispose().catch(() => undefined)
+      throw this.dialCancelled(alias)
     }
     return conn
   }

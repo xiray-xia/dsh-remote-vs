@@ -30,6 +30,7 @@ import { useRemoteChatTarget } from './use-remote-chat-target.ts'
 import { useExplorer, gotoChange, markChangeStale, repoRelative, revertActiveTabFile, undoChange, type EditorTab } from './store.tsx'
 import { blockIdForMark, confirmAllStoredBlocks, isStoredBlockConfirmed, loadConfirmedBlocks, toggleStoredBlock, type ConfirmStorage, type ConfirmedBlocks } from './changes/block-confirm.ts'
 import { changeOriginForTab } from './changes/undo-target.ts'
+import { openChangeActionsAt } from './changes/undo-affordance.ts'
 import type { ChangeMark } from './vsc/change-marks.ts'
 import { DiffView } from './scm/DiffView.tsx'
 import { loadBlame, loadFileHistory } from './scm/actions.ts'
@@ -416,6 +417,12 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
     : ({ '--rvs-editor-font-size': `${settings.fontSize}px` } as CSSProperties)
   // Jump targets of the file on screen; empty when it carries no change data.
   const changeHunks = activeTab?.changeSet?.hunks ?? []
+  /**
+   * 导航簇「改动操作」作用的行：与计数显示的是同一处改动（`activeHunk` 是
+   * `changeSet.hunks` 的下标，缺省即第 1 处）。真实菜单在 `undo-affordance` 里，
+   * 这里只把行号递过去 —— 悬停唤出的 `⋯` 菜单与它共用同一份动作。
+   */
+  const changeActionLine = changeHunks[Math.min(activeTab?.activeHunk ?? 0, Math.max(0, changeHunks.length - 1))]
   const chat = useRemoteChatTarget(store.ctx)
   const viewedAliasPath = store.workspace !== undefined ? store.aliasPaths[store.workspace.id] : undefined
   const chatEnabled = chat.sessionId !== undefined
@@ -1730,6 +1737,18 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
                 <span className="rvs-change-nav-count" title={t('changes.navLabel')}>
                   {Math.min((activeTab.activeHunk ?? 0) + 1, changeHunks.length)}/{changeHunks.length}
                 </span>
+                {/*
+                  键盘/读屏进入逐块「撤销 / 确认保留」的入口（审核 S-31）：悬停那枚
+                  `⋯` 只有鼠标够得着，这里给导航簇加一枚同语义的按钮 —— 打开后菜单
+                  支持 ↑/↓/Home/End、Enter/Space 与 Esc，焦点进菜单、Esc 回编辑器。
+                */}
+                <button
+                  type="button"
+                  className="rvs-change-nav-btn"
+                  title={t('changes.actions')}
+                  aria-label={t('changes.actions')}
+                  onClick={() => { openChangeActionsAt(changeActionLine ?? 0) }}
+                >⋯</button>
                 <button
                   type="button"
                   className="rvs-change-nav-btn"

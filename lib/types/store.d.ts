@@ -1,5 +1,16 @@
 import { type ProxyConfig } from './proxy.ts';
 import type { RemoteDeployState, RemoteHostEntry, RemoteHostProxySetting, RemoteProxySettingsPatch, RemoteProxySettingsView, RemoteHostSummary, RemoteWorkspaceBinding } from './protocol.ts';
+/**
+ * Placeholder for a pinned fingerprint that cannot be trusted.
+ *
+ * S-03 (SEC-S-3): `loadDoc` used to DROP a malformed `hostFingerprints[alias]`
+ * entry, which turned a corrupt pin into "this host was never seen" — the next
+ * dial then recorded (and accepted) whatever key arrived. Keeping the fact that
+ * a pin EXISTED is what makes the verifier fail closed: this marker is not valid
+ * base64, so it can never equal a computed SHA-256 fingerprint. Only an endpoint
+ * change / host removal discards it, the same lifecycle as a real pin.
+ */
+export declare const CORRUPT_HOST_FINGERPRINT = "!corrupt";
 /** Payload accepted by create/update (secrets included, host-side only). */
 export interface HostPayload {
     alias: string;
@@ -170,7 +181,13 @@ export declare class RemoteStore {
     resolveProxy(alias: string): ResolvedProxy;
     private requireStoredProxy;
     setDeploy(alias: string, state: RemoteDeployState): void;
-    /** Every pinned host-key fingerprint (alias -> sha256 base64); `{}` when none. */
+    /**
+     * Every pinned host-key fingerprint (alias -> sha256 base64); `{}` when none.
+     *
+     * An entry that could not be trusted as a fingerprint is reported with
+     * {@link CORRUPT_HOST_FINGERPRINT} instead of being dropped, so callers can
+     * tell "no pin" from "a pin exists but is unusable" (see `RemotePool.hostVerifierFor`).
+     */
     hostFingerprints(): Record<string, string>;
     /** The pinned fingerprint for one alias, or undefined when none is recorded. */
     hostFingerprint(alias: string): string | undefined;

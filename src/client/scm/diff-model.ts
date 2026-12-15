@@ -77,8 +77,10 @@ export interface DiffInput {
   /** Right side (index blob or worktree; '' for a deleted file). */
   newText: string
   /**
-   * True when the payload was CAPPED (the diff and/or the after-side text is
-   * only a prefix — see `DiffPayload.truncated`, `GIT_CAP`).
+   * True when the DIFF ITSELF was capped (`DiffPayload.diffTruncated`, the
+   * 2 MB `git diff | head -c` cap). Deliberately NOT set for the after-side
+   * 8 MiB read cap: an untracked file has `diff: ''`, so its readable prefix
+   * must still render through the ordinary model below.
    *
    * A `git diff | head -c 2 MB` can stop in the middle of a hunk, so the
    * old→new line mapping no longer holds for everything after the cut. The
@@ -89,7 +91,7 @@ export interface DiffInput {
    *
    * Default false: a complete diff builds exactly the model it did before.
    */
-  truncated?: boolean
+  diffTruncated?: boolean
 }
 
 /**
@@ -108,7 +110,7 @@ export function buildDiffModel(input: DiffInput): DiffModel {
 
   const rows: DiffRow[] = []
   let id = 0
-  if (input.truncated === true) {
+  if (input.diffTruncated === true) {
     /**
      * CAPPED payload: render only what the diff itself states.
      *
@@ -144,7 +146,7 @@ export function buildDiffModel(input: DiffInput): DiffModel {
     rows.push({ ...row, id: id++, hunk: -1 })
   }
 
-  if (input.truncated !== true) {
+  if (input.diffTruncated !== true) {
     for (let i = 1; i <= oldLines.length; i++) {
       const oldText = oldLines[i - 1] as string
       const paired = oldToNew.has(i) ? oldToNew.get(i) : undefined

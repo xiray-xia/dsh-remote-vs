@@ -228,6 +228,19 @@ class UndoAffordanceView {
   private hovered: Hovered | undefined
   /** 正在屏幕上显示的那一处改动。 */
   private shown: Hovered | undefined
+  /**
+   * 浮层是被谁唤出的：悬停、光标落在改动块里，还是导航簇的键盘入口。
+   *
+   * 只影响「滚动/改尺寸之后要不要重新贴到当前光标行」：悬停浮层随滚动收起（指针已
+   * 不在那一行上），光标驱动的浮层则跟着光标块走。`keyboard` 同时表示菜单正由键盘
+   * 拥有（焦点在菜单项里）。
+   */
+  private shownFrom: 'hover' | 'caret' | 'keyboard' | undefined
+  /**
+   * 鼠标正按着（拖选区）。拖动时 `mousemove` 会收起浮层，而选区更新不应该把它又
+   * 拉出来（审核 S-31：拖选不是"停在改动行上"）。
+   */
+  private pointerDown = false
 
   /**
    * 收起用的全局监听：任何时候按下鼠标（触发按钮与菜单自己除外）、按 Escape、页面切到
@@ -246,10 +259,23 @@ class UndoAffordanceView {
 
   private readonly onGlobalKeyDown = (event: KeyboardEvent): void => {
     if (event.key !== 'Escape' || this.shown === undefined) return
+    if (event.isComposing === true || event.keyCode === 229) return
+    const active = document.activeElement
+    const owned = this.menuHasFocus() || (this.trigger !== undefined && active === this.trigger)
+    // 焦点在浮层里时这枚 Esc 属于菜单：别让宿主的 Esc 再顺手关掉别的东西。
+    if (owned) {
+      event.preventDefault()
+      event.stopPropagation()
+    }
     this.reset()
   }
 
-  private readonly onWindowBlur = (): void => this.reset()
+  private readonly onGlobalMouseUp = (): void => { this.pointerDown = false }
+
+  private readonly onWindowBlur = (): void => {
+    this.pointerDown = false
+    this.reset()
+  }
 
   private readonly onVisibilityChange = (): void => {
     if (document.hidden) this.reset()
@@ -263,9 +289,11 @@ class UndoAffordanceView {
     this.hoverTime = options.hoverTime ?? DEFAULT_HOVER_MS
     this.confirm = options.confirm
     document.addEventListener('mousedown', this.onGlobalMouseDown, true)
+    document.addEventListener('mouseup', this.onGlobalMouseUp, true)
     document.addEventListener('keydown', this.onGlobalKeyDown, true)
     document.addEventListener('visibilitychange', this.onVisibilityChange)
     window.addEventListener('blur', this.onWindowBlur)
+    liveAffordance = this
   }
 
   /** 鼠标在编辑器内容里移动：命中一处改动就（重新）开始悬停计时。 */
@@ -318,6 +346,133 @@ class UndoAffordanceView {
     this.scheduleLeave()
   }
 
+  /** 鼠标在编辑器内容里按下：拖动期间不跟随选区弹浮层（见 `pointerDown`）。 */
+  handleMouseDown(): void {
+    this.pointerDown = true
+  }
+
+  /** 鼠标在编辑器内容里松开：如果光标停在改动块里，补上一次光标跟随。 */
+  handleMouseUp(): void {
+    this.pointerDown = false
+    this.followCaret()
+  }
+
+  /**
+   * 光标（或选区头）进入一处改动块时，让 `⋯` 跟着它出现（审核 S-31）。
+   *
+   * 键盘用户把光标移到某个改动点（「上一个/下一个修改点」或直接在改动行里移动）
+   * 后，行尾那枚按钮才存在、才可聚焦；鼠标悬停那条路完全不变。这里**从不抢焦点**：
+   * 只挂出按钮，焦点仍在编辑器里；要进菜单得按导航簇的「改动操作」或把焦点移到
+   * 按钮上（Tab/读屏）。只读编辑器与展开着的键盘菜单不被打扰。
+   */
+  private followCaret(): void {
+    if (this.pointerDown) return
+    if (undoBlockedByReadOnly(this.view)) {
+      this.reset()
+      return
+    }
+    if (this.menuHasFocus()) return
+    const selection = this.view.state.selection.main
+    const line = this.view.state.doc.lineAt(selection.head).number
+    const mark = markAtLine(this.view.state, line)
+    if (mark === undefined) {
+      // 光标离开了改动块：原来那枚由光标唤出的按钮随之收起（悬停唤出的也收，
+      // 因为键盘已经接管了光标）。
+      if (this.shownFrom !== undefined) this.reset()
+      return
+    }
+    const current = this.shown
+    if (current !== undefined && current.mark === mark && current.line === line) return
+    this.reset()
+    const next: Hovered = { mark, line, element: this.elementForLine(line) }
+    this.hovered = next
+    this.shown = next
+    this.shownFrom = 'caret'
+    this.show(next)
+  }
+
+  /**
+   * 1-based 行号对应的 `.cm-line` 元素（只在该行已渲染时拿得到）。
+   *
+   * 悬停路径从鼠标事件拿元素；光标/键盘路径没有事件，只能从文档位置反查 —— 拿不到
+   * 时 `rectFor` 还能走 `coordsAtPos`，再不行就等滚动落地后由 `update` 重贴。
+   */
+  private elementForLine(line: number): Element | null {
+    try {
+      const doc = this.view.state.doc
+      const number = Math.min(Math.max(1, Math.round(line)), doc.lines)
+      const dom = this.view.domAtPos(doc.line(number).from)
+      let node: Node | null = dom.node
+      while (node !== null && node !== this.view.dom) {
+        if (node instanceof Element && node.classList.contains('cm-line')) return node
+        node = node.parentNode
+      }
+    } catch {
+      // 没有布局/位置映射（或视图已销毁）：交给 rectFor 的文本坐标退路。
+    }
+    return null
+  }
+
+  /**
+   * 打开指定行的改动操作菜单（导航簇「改动操作」按钮的入口，审核 S-31）。
+   *
+   * 会把光标落到该行并把它滚进视野（与「上一个/下一个修改点」同一跳转语义），
+   * 然后展开菜单、把焦点放到第一项 —— 菜单里的方向键与 Esc 由键盘模型负责。
+   * 量不到行（还没滚动落地、编辑器被隐藏）时在下一拍重试几次。
+   */
+  openAtLine(target: number): boolean {
+    if (undoBlockedByReadOnly(this.view)) return false
+    const doc = this.view.state.doc
+    const line = Math.min(Math.max(1, Math.round(target)), doc.lines)
+    if (markAtLine(this.view.state, line) === undefined) return false
+    const pos = doc.line(line).from
+    // 只在行还没进视口时才带滚动：已经在屏幕里的行不必让整页跳一下（也避免
+    // 无布局环境里调用 scrollIntoView 的副作用）。
+    const inViewport = pos >= this.view.viewport.from && pos <= this.view.viewport.to
+    try {
+      this.view.dispatch({
+        selection: { anchor: pos },
+        ...(inViewport ? {} : { effects: EditorView.scrollIntoView(pos, { y: 'center' }) }),
+      })
+    } catch {
+      return false
+    }
+    let attempts = 0
+    const open = (): void => {
+      const mark = markAtLine(this.view.state, line)
+      if (mark === undefined) return
+      if (this.shown === undefined || this.shown.line !== line || this.shown.mark !== mark || this.trigger?.parentNode !== document.body) {
+        this.reset()
+        const next: Hovered = { mark, line, element: this.elementForLine(line) }
+        this.hovered = next
+        this.shown = next
+        this.shownFrom = 'keyboard'
+        if (!this.show(next)) {
+          // 行还没渲染：保留光标位置，等滚动落地再试。
+          this.shown = undefined
+          this.shownFrom = undefined
+          this.hovered = undefined
+          if (attempts < 4) {
+            attempts += 1
+            window.setTimeout(open, 40)
+          }
+          return
+        }
+      } else {
+        this.shownFrom = 'keyboard'
+      }
+      if (!this.menuOpen) this.openMenu()
+      this.focusItem(0)
+      this.placeMenu()
+    }
+    open()
+    // 滚动/测量可能在本拍之后才落地：菜单已开时再对齐一次位置。
+    window.setTimeout(() => {
+      if (this.menuOpen && this.shown?.line === line) this.placeMenu()
+    }, 0)
+    return true
+  }
+
   /**
    * 悬停计时到点：再确认一次命中才真的弹。
    *
@@ -341,6 +496,7 @@ class UndoAffordanceView {
       return
     }
     this.shown = hover
+    this.shownFrom = 'hover'
     this.show(hover)
   }
 
@@ -380,6 +536,32 @@ class UndoAffordanceView {
     button.addEventListener('focus', () => {
       if (this.shown !== undefined && !this.menuOpen) this.openMenu()
     })
+    /**
+     * 菜单按钮的键盘模型（审核 S-31）：Enter/Space/↓ 展开并把焦点交给第一项，
+     * ↑ 展开并落到最后一项；Tab 在没有菜单可进时把焦点还给编辑器。焦点进菜单后
+     * 由 `ensureMenu` 的监听接管方向键/Home/End/Tab，Esc 由全局监听收口。
+     */
+    button.addEventListener('keydown', (event) => {
+      if (event.isComposing === true || event.keyCode === 229) return
+      if (this.shown === undefined) return
+      if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault()
+        if (!this.menuOpen) this.openMenu()
+        this.focusItem(0)
+        return
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        if (!this.menuOpen) this.openMenu()
+        this.focusItem(-1)
+        return
+      }
+      if (event.key === 'Tab' && !this.menuOpen) {
+        // 菜单没开时这枚按钮是 body 末尾的孤儿：Tab 出去只会落到浏览器 UI 上。
+        event.preventDefault()
+        this.reset()
+      }
+    })
     button.addEventListener('click', () => {
       if (this.shown === undefined) return
       if (this.menuOpen) this.closeMenu()
@@ -404,6 +586,43 @@ class UndoAffordanceView {
     menu.addEventListener('mousedown', (event) => {
       // 点菜单项不抢焦点（编辑器里的选区不该因为一次操作丢掉）。
       event.preventDefault()
+    })
+    /**
+     * 菜单的键盘模型（审核 S-31）：↑/↓ 在两项间循环（到边绕回），Home/End 到两
+     * 端，Tab（正/反向）退出菜单并把焦点还给编辑器 —— 浮层挂在 body 末尾，继续
+     * Tab 只会走到浏览器 chrome。Enter/Space 是 `<button>` 的原生激活；Esc 由
+     * 全局捕获监听收口（焦点在菜单里时关闭并把焦点还给编辑器）。
+     */
+    menu.addEventListener('keydown', (event) => {
+      if (event.isComposing === true || event.keyCode === 229) return
+      const items = this.menuItems()
+      if (items.length === 0) return
+      const active = document.activeElement
+      const at = active instanceof HTMLElement ? items.indexOf(active as HTMLButtonElement) : -1
+      if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        items[(at + 1 + items.length) % items.length]?.focus()
+        return
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        items[(at - 1 + items.length) % items.length]?.focus()
+        return
+      }
+      if (event.key === 'Home') {
+        event.preventDefault()
+        items[0]?.focus()
+        return
+      }
+      if (event.key === 'End') {
+        event.preventDefault()
+        items[items.length - 1]?.focus()
+        return
+      }
+      if (event.key === 'Tab') {
+        event.preventDefault()
+        this.reset()
+      }
     })
 
     const undo = document.createElement('button')
@@ -511,6 +730,22 @@ class UndoAffordanceView {
     return menu.contains(document.activeElement)
   }
 
+  /** 菜单里的两项（按 DOM 顺序）：撤销、可选的确认保留。 */
+  private menuItems(): HTMLButtonElement[] {
+    const items: HTMLButtonElement[] = []
+    if (this.undoItem !== undefined) items.push(this.undoItem)
+    if (this.confirmItem !== undefined) items.push(this.confirmItem)
+    return items
+  }
+
+  /** 把焦点放到菜单第 `index` 项（负数是倒数，越界夹取）。 */
+  private focusItem(index: number): void {
+    const items = this.menuItems()
+    if (items.length === 0) return
+    const at = index < 0 ? items.length + index : index
+    items[Math.min(Math.max(0, at), items.length - 1)]?.focus()
+  }
+
   /**
    * 把 `⋯` 放到这一行的右侧（贴行尾，视口内）。
    *
@@ -519,7 +754,7 @@ class UndoAffordanceView {
    * 指针必然先经过上一行，而上一行不是改动行会立刻触发 `reset()`，按钮永远点不到
    * （2026-11-26 复核实测）。行尾贴到视口边缘时只做横向夹取，绝不上下移动。
    */
-  private show(hover: Hovered): void {
+  private show(hover: Hovered): boolean {
     const trigger = this.ensureTrigger()
     const label = this.triggerLabel()
     trigger.title = label
@@ -533,7 +768,9 @@ class UndoAffordanceView {
       // 丢到屏幕左上角去。
       trigger.remove()
       menu.remove()
+      return false
     }
+    return true
   }
 
   /** 按行尾计算 `⋯` 的位置；量不到位置时返回 false。 */
@@ -628,6 +865,12 @@ class UndoAffordanceView {
 
   /** 收起浮层并清掉悬停/计时状态（幂等）。 */
   private reset(): void {
+    // 焦点在我们这层浮层里时（键盘正在菜单项上，或按钮刚被聚焦），收起后要把焦点
+    // 还给编辑器 —— 否则它落到 <body>，键盘用户得从页面开头重新 Tab（审核 S-31）。
+    const active = document.activeElement
+    const hadFocus = active !== null
+      && ((this.trigger !== undefined && this.trigger.contains(active))
+        || (this.menu !== undefined && this.menu.contains(active)))
     if (this.timer !== undefined) {
       window.clearTimeout(this.timer)
       this.timer = undefined
@@ -636,22 +879,49 @@ class UndoAffordanceView {
     this.cancelOpenIntent()
     this.hovered = undefined
     this.shown = undefined
+    this.shownFrom = undefined
     this.closeMenu()
     const trigger = this.trigger
     if (trigger !== undefined && trigger.parentNode !== null) trigger.remove()
     const menu = this.menu
     if (menu !== undefined && menu.parentNode !== null) menu.remove()
+    if (hadFocus) {
+      try {
+        this.view.focus()
+      } catch {
+        // 视图已经销毁：没有什么可还焦点的了。
+      }
+    }
   }
 
   update(update: ViewUpdate): void {
-    // 滚动、尺寸变化、文档被改：按钮锚定的那一行已经不是屏幕上那行了 —— 直接收掉，
-    // 等用户重新悬停。
-    if (update.docChanged || update.viewportChanged || update.geometryChanged) {
+    // 文档被改 / 改动数据换了：旧的行号与补丁都对不上了，整组收掉。
+    if (update.docChanged) {
       this.reset()
       return
     }
-    // 换了一份改动数据（重新统计）：旧的行号与补丁都可能对不上。
-    if (changeSetOf(update.startState) !== changeSetOf(update.state)) this.reset()
+    if (changeSetOf(update.startState) !== changeSetOf(update.state)) {
+      this.reset()
+      return
+    }
+    // 键盘拥有的菜单：滚动/改尺寸时别把它收掉（焦点在里面），只重新对齐位置。
+    if (this.menuHasFocus()) {
+      if (update.viewportChanged || update.geometryChanged) {
+        if (this.shown !== undefined) this.placeTrigger(this.shown)
+        if (this.menuOpen) this.placeMenu()
+      }
+      return
+    }
+    // 滚动、尺寸变化：按钮锚定的那一行可能已经移走 —— 收掉再按当前光标重贴。
+    // 光标在改动块里时（键盘用户刚跳到某个改动点）它应该跟着出现；悬停浮层没有
+    // 这个待遇（指针已不在那一行上）。文档与数据的变化在上面已处理。
+    if (update.viewportChanged || update.geometryChanged) {
+      this.reset()
+      this.followCaret()
+      return
+    }
+    // 光标/选区移动：进入改动块就挂出按钮，离开就收起（审核 S-31）。
+    if (update.selectionSet) this.followCaret()
   }
 
   destroy(): void {
@@ -663,10 +933,29 @@ class UndoAffordanceView {
     this.undoItem = undefined
     this.confirmItem = undefined
     document.removeEventListener('mousedown', this.onGlobalMouseDown, true)
+    document.removeEventListener('mouseup', this.onGlobalMouseUp, true)
     document.removeEventListener('keydown', this.onGlobalKeyDown, true)
     document.removeEventListener('visibilitychange', this.onVisibilityChange)
     window.removeEventListener('blur', this.onWindowBlur)
+    if (liveAffordance === this) liveAffordance = undefined
   }
+}
+
+/**
+ * 当前挂载的那个改动操作浮层（只有 `EditorPane` 会给编辑器传 `onUndoChange`，
+ * 所以整页至多一个实例；`EditorPane` 的挂载点本身就是独占的）。
+ */
+let liveAffordance: UndoAffordanceView | undefined
+
+/**
+ * 从编辑器外面打开某一行的改动操作菜单（导航簇的「改动操作」键盘入口，审核 S-31）。
+ *
+ * `CodeEditor` 持有 `EditorView`，面板拿不到插件实例；插件在挂载时把自己登记在
+ * 这里，面板只把「当前改动点的起始行」递进来。没有挂载的浮层、只读编辑器或该行
+ * 不在任何改动块里时返回 false，调用方无需做别的。
+ */
+export function openChangeActionsAt(line: number): boolean {
+  return liveAffordance?.openAtLine(line) ?? false
 }
 
 /**
@@ -688,6 +977,14 @@ export function undoAffordance(options: UndoAffordanceOptions = {}): Extension {
       },
       mouseleave() {
         this.handleLeave()
+        return false
+      },
+      mousedown() {
+        this.handleMouseDown()
+        return false
+      },
+      mouseup() {
+        this.handleMouseUp()
         return false
       },
     },

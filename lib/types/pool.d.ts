@@ -1,6 +1,6 @@
 import type { Duplex } from 'node:stream';
 import { type ClientChannel, type SFTPWrapper } from 'ssh2';
-import type { RemoteStore } from './store.ts';
+import { type RemoteStore } from './store.ts';
 import { DeadlineError } from './timeouts.ts';
 import type { RemoteConnectionStatus, RemoteExecResult, RemoteHostPoolStats } from './protocol.ts';
 /**
@@ -369,6 +369,11 @@ export declare class RemotePool {
      * a verifier answers `false` (ssh2 aborts the stale handshake) and writes
      * nothing — neither memory nor store. The endpoint snapshot also catches a
      * store edit made without `pool.forget` (a sibling process sharing the store).
+     *
+     * Fail closed (S-03, SEC-S-3): "no pin" and "cannot read the pin" are NOT the
+     * same thing. A store read error, or a pinned record `loadDoc` could not
+     * trust, refuses the handshake instead of falling through to first-use — a
+     * changed key must never be accepted because the pin was unreadable/corrupt.
      */
     hostVerifierFor(alias: string): (key: Buffer) => boolean;
     /**
@@ -378,8 +383,14 @@ export declare class RemotePool {
     private endpointSnapshot;
     /** A verifier may only record/judge while its endpoint generation is current. */
     private verifierStillCurrent;
-    /** The store's pinned fingerprint for one alias (undefined when none/unreadable). */
-    private storedFingerprint;
+    /**
+     * The store's pinned fingerprint for one alias, WITHOUT conflating the two
+     * "no usable pin" cases: `absent` (first use — TOFU may record) and
+     * `unreadable` (fail closed, never record). See `hostVerifierFor` (S-03).
+     */
+    private readStoredFingerprint;
+    /** Best-effort store path for the operator-facing log line (never throws). */
+    private storePathForLog;
     /** Persist a first-seen fingerprint; a failed write degrades to in-memory TOFU. */
     private persistFingerprint;
     /**
@@ -490,6 +501,17 @@ export declare class RemotePool {
      * always observe the failure instead of losing it in a floating promise.
      */
     private runBare;
+    /**
+     * Take one connection's control lane, run `fn`, and give the lane back however
+     * `fn` ends.
+     *
+     * `execControl` uses this directly (instead of `runBare`) so it can tell the
+     * two "no lane" stories apart: {@link ControlLaneBusyError} means "the lane
+     * stayed wedged — try the other connection's reserved lane", while any other
+     * error means the host changed under the queued kill (that pgid belongs to the
+     * old host and must never be re-sent down the successor's link).
+     */
+    private withControlLane;
     /**
      * Deliver one group signal over the connection's control lane.
      *
@@ -632,12 +654,18 @@ export declare class RemotePool {
      * reaches the remote process.
      *
      * FALLBACK: the dedicated link has two spare `MaxSessions` slots for these
-     * channels, but "usually fits" is not "always fits" — a stray transient channel
-     * or a link blip can make the channel open fail. A cancel that cannot reach the
-     * remote process is worse than a cancel that rides the wrong connection, so a
-     * connection-level failure retries ONCE on the shared connection's `bare` slot.
-     * A plain command failure (kill's own non-zero exit) is returned as-is:
-     * retrying it would just send the same signal twice.
+     * channels, but "usually fits" is not "always fits". Two shapes can cost the
+     * kill: a channel-open failure or a link blip (a CONNECTION-level failure), and
+     * a proc control lane that stays wedged for `CONTROL_WAIT_MS` (both spare slots
+     * held by long controls — the wait is bounded, so returning the failure would
+     * mean the cancel never landed). A cancel that cannot reach the remote process
+     * is worse than a cancel that rides the wrong connection, so BOTH shapes retry
+     * ONCE on the shared connection's reserved control slot. That slot is its own
+     * bound (shared: 9 counted + 1 control = 10) and it is the same host/ssh
+     * session tree, so `kill -- -<pgid>` is just as valid there. A plain command
+     * failure (kill's own non-zero exit) is returned as-is: retrying it would just
+     * send the same signal twice. A host edit while queued is neither shape: it
+     * reports instead of retrying, because the pgid belongs to the old host.
      */
     execControl(alias: string, command: string, opts?: {
         timeoutMs?: number;

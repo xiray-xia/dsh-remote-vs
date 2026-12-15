@@ -58,6 +58,23 @@ function emptyDoc(): StoreDoc {
   return { version: 1, hosts: [], workspaces: [], tombstones: [] }
 }
 
+/**
+ * Placeholder for a pinned fingerprint that cannot be trusted.
+ *
+ * S-03 (SEC-S-3): `loadDoc` used to DROP a malformed `hostFingerprints[alias]`
+ * entry, which turned a corrupt pin into "this host was never seen" — the next
+ * dial then recorded (and accepted) whatever key arrived. Keeping the fact that
+ * a pin EXISTED is what makes the verifier fail closed: this marker is not valid
+ * base64, so it can never equal a computed SHA-256 fingerprint. Only an endpoint
+ * change / host removal discards it, the same lifecycle as a real pin.
+ */
+export const CORRUPT_HOST_FINGERPRINT = '!corrupt'
+
+/** What a fingerprint string must look like to be trusted as a SHA-256 pin. */
+function isValidHostFingerprint(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 128 && /^[A-Za-z0-9+/]+={0,2}$/.test(value)
+}
+
 /** The proxy modes a stored host decision may name. */
 const PROXY_MODES: readonly RemoteProxyMode[] = ['inherit', 'direct', 'proxy', 'jump']
 
@@ -245,9 +262,9 @@ export class RemoteStore {
         if (typeof raw !== 'object' || raw === null) return {}
         const clean: Record<string, string> = {}
         for (const [alias, fingerprint] of Object.entries(raw)) {
-          if (typeof fingerprint === 'string' && fingerprint.length <= 128 && /^[A-Za-z0-9+/]+={0,2}$/.test(fingerprint)) {
-            clean[alias] = fingerprint
-          }
+          // An unusable record is kept as a marker, never dropped: dropping it
+          // would make the verifier treat the host as first-use (S-03).
+          clean[alias] = isValidHostFingerprint(fingerprint) ? fingerprint : CORRUPT_HOST_FINGERPRINT
         }
         return Object.keys(clean).length > 0 ? { hostFingerprints: clean } : {}
       })(),
@@ -807,7 +824,13 @@ export class RemoteStore {
 
   // ------------------------------------------------------ host fingerprints
 
-  /** Every pinned host-key fingerprint (alias -> sha256 base64); `{}` when none. */
+  /**
+   * Every pinned host-key fingerprint (alias -> sha256 base64); `{}` when none.
+   *
+   * An entry that could not be trusted as a fingerprint is reported with
+   * {@link CORRUPT_HOST_FINGERPRINT} instead of being dropped, so callers can
+   * tell "no pin" from "a pin exists but is unusable" (see `RemotePool.hostVerifierFor`).
+   */
   hostFingerprints(): Record<string, string> {
     this.reload()
     return { ...this.doc.hostFingerprints }
@@ -827,9 +850,7 @@ export class RemoteStore {
    * never touches disk.
    */
   setHostFingerprint(alias: string, fingerprint: string): void {
-    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(fingerprint) || fingerprint.length > 128) {
-      throw new Error('invalid host fingerprint')
-    }
+    if (!isValidHostFingerprint(fingerprint)) throw new Error('invalid host fingerprint')
     this.mutate(() => {
       if (this.doc.hostFingerprints === undefined) this.doc.hostFingerprints = {}
       this.doc.hostFingerprints[alias] = fingerprint

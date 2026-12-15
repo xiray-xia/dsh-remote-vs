@@ -31,7 +31,7 @@ import {
   updateSnippets,
   type TerminalSnippet,
 } from './terminal-snippets.ts'
-import { confirmDialog, focusables } from './vsc/kit.tsx'
+import { confirmDialog, focusables, useModalFocus } from './vsc/kit.tsx'
 
 /** Props of the panel (plus the button that opens it). */
 export interface TerminalSnippetsProps {
@@ -367,28 +367,16 @@ function SnippetForm(props: {
   const [command, setCommand] = useState(props.snippet?.command ?? props.initialCommand ?? '')
   const [error, setError] = useState<string | undefined>(undefined)
   const nameRef = useRef<HTMLInputElement>(null)
-  const openerRef = useRef<HTMLElement | null>(document.activeElement as HTMLElement | null)
-
-  useEffect(() => {
-    nameRef.current?.focus()
-    nameRef.current?.select()
-    return () => {
-      const opener = openerRef.current
-      if (opener !== null && document.body.contains(opener)) opener.focus()
-    }
-  }, [])
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.isComposing === true || event.keyCode === 229) return
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        props.onCancel()
-      }
-    }
-    document.addEventListener('keydown', onKey, true)
-    return () => document.removeEventListener('keydown', onKey, true)
-  }, [props])
+  const boxRef = useRef<HTMLDivElement>(null)
+  /**
+   * The form declared `aria-modal` without a focus trap (audit S-33): Tab could
+   * walk out of the portaled box onto the page behind it. `useModalFocus` gives
+   * it the same contract as the shared dialogs — name field focused and
+   * selected on open, Tab/Shift+Tab cycled inside, Escape closes (IME-guarded,
+   * capture phase so the terminal's Esc fallback cannot eat it first), and
+   * closing returns focus to the opener.
+   */
+  useModalFocus({ open: true, boxRef, onClose: props.onCancel, initialFocusRef: nameRef, selectInitial: true })
 
   const submit = (): void => {
     if (name.trim() === '') { setError(t('term.snippetNameRequired')); return }
@@ -398,7 +386,7 @@ function SnippetForm(props: {
 
   return createPortal(
     <div className="rvs-portal rvs-modal-mask" onMouseDown={(event) => { if (event.target === event.currentTarget) props.onCancel() }}>
-      <div className="rvs-modal-box" role="dialog" aria-modal="true" aria-label={props.mode === 'add' ? t('term.snippetAdd') : t('term.snippetEdit')}>
+      <div ref={boxRef} className="rvs-modal-box" role="dialog" aria-modal="true" aria-label={props.mode === 'add' ? t('term.snippetAdd') : t('term.snippetEdit')}>
         <div className="rvs-modal-title">{props.mode === 'add' ? t('term.snippetAdd') : t('term.snippetEdit')}</div>
         <label className="rvs-snips-field">
           <span>{t('term.snippetName')}</span>

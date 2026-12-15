@@ -18,7 +18,7 @@
  * registered icon theme). That plugin publishes none today, so with the local
  * sidebar installed the SVG sets above are what actually render.
  */
-import { type ReactNode } from 'react';
+import { type RefObject, type ReactNode } from 'react';
 type IconProps = {
     size?: number;
     className?: string;
@@ -191,6 +191,33 @@ export declare function DialogHost(): ReactNode;
  * `copyText`, which `check-doctor.mjs` pins).
  */
 export declare function focusables(root: HTMLElement | null): HTMLElement[];
+/** Options of {@link useModalFocus}: the modal-focus contract shared by the non-kit dialogs. */
+export interface ModalFocusOptions {
+    /** Whether the dialog is on screen; the trap and the focus hand-back live only while true. */
+    open: boolean;
+    /** The dialog box whose focusables are cycled (its overlay/mask is NOT part of the trap). */
+    boxRef: RefObject<HTMLElement | null>;
+    /** Escape (ignoring IME composition): the dialog's own close action. */
+    onClose: () => void;
+    /** Element focused on open; defaults to the first focusable inside the box. */
+    initialFocusRef?: RefObject<HTMLElement | null>;
+    /** Focus AND select the initial field (prompt-style), for a text input. */
+    selectInitial?: boolean;
+}
+/**
+ * The focus contract every `aria-modal` dialog owes the keyboard (audit S-32/S-33).
+ *
+ * The SCM repository picker, the directory-flow dialog and the terminal snippet
+ * form each declared `aria-modal="true"` while focus could still walk out to the
+ * page behind them, Escape did nothing, and closing dropped focus on `<body>`.
+ * This is the same model as `ModalCard`: capture the opener, focus the first
+ * control, wrap Tab/Shift+Tab inside the box (pulling focus back in when it
+ * somehow escaped), close on Escape, and hand focus back to the opener when the
+ * dialog goes away. Listeners are capture-phase so a shell/terminal handler
+ * cannot swallow the keystroke first; IME composition is left alone (acting on
+ * Escape/Enter mid-composition would cancel a half-typed candidate list).
+ */
+export declare function useModalFocus(options: ModalFocusOptions): void;
 export interface MenuEntry {
     label: string;
     onSelect: () => void;

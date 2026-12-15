@@ -133,6 +133,18 @@ export interface DiffPayload {
      */
     truncated?: boolean;
     /**
+     * True when the DIFF TEXT itself hit `GIT_CAP` (2 MB): `diffCommand` /
+     * `commitFileDiffCommand` pipe through `head -c`, so the patch can stop in the
+     * middle of a hunk. This is a DIFFERENT fact from `truncated` (the after-side
+     * read cap): only a cut PATCH makes the old→new line mapping untrustworthy,
+     * so only this flag reaches `buildDiffModel` (see `store.diffModelOf`).
+     *
+     * An untracked file has no diff at all (`diff: ''`), so it never sets this —
+     * its `newText` prefix must still render through the ordinary model, not be
+     * mistaken for a cut patch (which showed "no differences" for >8 MiB files).
+     */
+    diffTruncated?: boolean;
+    /**
      * The working-tree VERSION `newText` was read from (mtime in ms + size).
      *
      * The after pane of a working-tree diff is editable and saving it writes the
@@ -217,6 +229,14 @@ export declare function discardPaths(alias: string, root: string, tracked: reado
  * block-redo replay of a just-reverted patch). The patch travels as a temp
  * file because the exec route has no stdin channel — which also keeps the
  * patch text away from shell quoting entirely.
+ *
+ * S-07 (SEC-S-7): the temp file used to be `/tmp/dsh-rvs-<ts>-<rand>.patch`
+ * (shared `/tmp`, default 0644, left behind when the transfer/exec died). The
+ * patch carries repository source, so it now lives in a per-operation PRIVATE
+ * directory: `mktemp -d` creates it 0700 (only this SSH user can traverse it)
+ * and the directory is removed in `finally`. The mktemp answer is the one bit
+ * of remote shell output this code acts on, so it is validated against the
+ * exact template before it becomes a path.
  */
 export declare function applyHunk(alias: string, root: string, patch: string, mode: 'stage' | 'unstage' | 'revert' | 'forward'): Promise<void>;
 /** Create a commit. */

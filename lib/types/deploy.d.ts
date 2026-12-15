@@ -62,17 +62,61 @@ export declare const HELPER_VERSION_RE: RegExp;
 /** Platforms `mapPlatform()` can produce; a cache entry must name one of them. */
 export declare const HELPER_PLATFORMS: Set<string>;
 /**
- * Pinned sha256 of the vendored tarball(s) shipped with this build, keyed by
- * file name (values taken from `vendor/dsh-remote-helpers/*.tar.gz.sha256`).
+ * Identity of one vendored helper build shipped with this package.
  *
- * The sidecar in the cache is self-attesting: a cache directory rewritten
- * consistently (tarball + `.helper.json` together) satisfies every
- * sidecar-relative check. This pin is the one expectation that does NOT live
- * in the cache, so a vendored NAME whose bytes hash elsewhere is refused.
- * A self-built helper under a NEW tarball name is not pinned. Bump together
- * with the vendor set.
+ * S-05 (SEC-S-5): the pin must NOT be keyed by the cache file name. A cache
+ * directory rewritten consistently (tarball + `.helper.json`) satisfies every
+ * sidecar-relative check, and the old name-keyed pin was skipped entirely by
+ * copying those bytes to a new name — so a local rewrite could be uploaded as
+ * the helper the plugin then trusts on the remote host. The identity below is
+ * CONTENT-based (tarball bytes + binary) and applies under any file name.
+ * `name` is kept only for `seedHelperCache`, which stages the vendor set under
+ * its shipped names. Bump this table together with the vendor set.
+ */
+export interface VendoredHelperIdentity {
+    /** Shipped file name — seed/verification only, NOT a trust key. */
+    name: string;
+    tarballSha256: string;
+    binarySha256: string;
+}
+/** The vendored helper build(s) this package ships (values from `.tar.gz.sha256`). */
+export declare const VENDORED_HELPERS: readonly VendoredHelperIdentity[];
+/**
+ * Name-keyed view of the vendored pins, kept for the seed path.
+ *
+ * The upload path no longer trusts a name (see `classifyHelperTarball`); the
+ * seed still has to answer "which shipped name must hash to what" while it
+ * copies the vendor set into the cache.
  */
 export declare const VENDORED_HELPER_TARBALL_SHA256: Readonly<Record<string, string>>;
+/**
+ * What the out-of-cache pins say about one cached helper tarball.
+ *
+ * `mismatch` = the bytes claim a vendored identity they do not have (a shipped
+ * name whose content changed, or vendored bytes with a different binary hash);
+ * `self-built` = no pin can know this build (needs the explicit opt-in).
+ */
+export type HelperTarballPin = {
+    kind: 'vendored';
+    identity: VendoredHelperIdentity;
+} | {
+    kind: 'self-built';
+} | {
+    kind: 'mismatch';
+    reason: string;
+};
+/** Classify a cached tarball against the vendored pins (name-independent). */
+export declare function classifyHelperTarball(tarball: string, actualTarballSha256: string, binarySha256: string): HelperTarballPin;
+/**
+ * Explicit opt-in for pushing a self-built (unpinned) helper.
+ *
+ * The cache directory is writable by the same local user as this plugin, so an
+ * unpinned build in it is indistinguishable from a consistently tampered one.
+ * A maintainer who really built a helper still needs a way to stage it, and the
+ * environment variable is deliberately OUTSIDE the cache so it is a separate,
+ * explicit decision. Read per call so a gate can flip it.
+ */
+export declare function selfBuiltHelperAllowed(env?: NodeJS.ProcessEnv): boolean;
 /**
  * Wire protocol this plugin's `dsh-ssh` generation speaks (see MAINTENANCE §2.7).
  *

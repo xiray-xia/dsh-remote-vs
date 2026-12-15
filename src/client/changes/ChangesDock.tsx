@@ -969,9 +969,10 @@ export function ChangesDock(props: ChangesDockProps): React.ReactNode {
     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
     reviewMenu.open(rect.left, rect.bottom + 4, [
       { label: t('changes.reviewAll'), onSelect: () => { setReviewed(setAllReviewed(files, true)) } },
-      { label: t('changes.reviewNone'), onSelect: () => { setReviewed(setAllReviewed(files, false)) } },
+      // 一条都没标过时「清除」没有可清的东西：置灰而不是点下去毫无变化。
+      { label: t('changes.reviewNone'), disabled: done === 0, onSelect: () => { setReviewed(setAllReviewed(files, false)) } },
     ])
-  }, [files, reviewMenu, t])
+  }, [done, files, reviewMenu, t])
 
   /**
    * 「跳到下一个未审阅」：把下一行滚进视野并打开它。
@@ -1108,7 +1109,13 @@ export function ChangesDock(props: ChangesDockProps): React.ReactNode {
             >›</button>
           </span>
         )}
-        {done > 0 && (
+        {/*
+          The entry must exist from the first frame: a fresh list starts at
+          0/N, and gating this on `done > 0` hid 「mark all」 until the user had
+          already marked one row by hand (audit S-36). It shows the progress
+          either way; only 「clear」 inside the menu is disabled at zero.
+        */}
+        {files.length > 0 && (
           <button
             type="button"
             className="rvs-changes-reviewed"

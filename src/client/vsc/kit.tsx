@@ -27,6 +27,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type RefObject,
   type ReactNode,
 } from 'react'
 import { isBytePreview, previewKindOf } from './preview-model.ts'
@@ -687,6 +688,95 @@ export function focusables(root: HTMLElement | null): HTMLElement[] {
   ))
 }
 
+/** Options of {@link useModalFocus}: the modal-focus contract shared by the non-kit dialogs. */
+export interface ModalFocusOptions {
+  /** Whether the dialog is on screen; the trap and the focus hand-back live only while true. */
+  open: boolean
+  /** The dialog box whose focusables are cycled (its overlay/mask is NOT part of the trap). */
+  boxRef: RefObject<HTMLElement | null>
+  /** Escape (ignoring IME composition): the dialog's own close action. */
+  onClose: () => void
+  /** Element focused on open; defaults to the first focusable inside the box. */
+  initialFocusRef?: RefObject<HTMLElement | null>
+  /** Focus AND select the initial field (prompt-style), for a text input. */
+  selectInitial?: boolean
+}
+
+/**
+ * The focus contract every `aria-modal` dialog owes the keyboard (audit S-32/S-33).
+ *
+ * The SCM repository picker, the directory-flow dialog and the terminal snippet
+ * form each declared `aria-modal="true"` while focus could still walk out to the
+ * page behind them, Escape did nothing, and closing dropped focus on `<body>`.
+ * This is the same model as `ModalCard`: capture the opener, focus the first
+ * control, wrap Tab/Shift+Tab inside the box (pulling focus back in when it
+ * somehow escaped), close on Escape, and hand focus back to the opener when the
+ * dialog goes away. Listeners are capture-phase so a shell/terminal handler
+ * cannot swallow the keystroke first; IME composition is left alone (acting on
+ * Escape/Enter mid-composition would cancel a half-typed candidate list).
+ */
+export function useModalFocus(options: ModalFocusOptions): void {
+  const { open, boxRef, onClose, initialFocusRef, selectInitial } = options
+  const openerRef = useRef<HTMLElement | null>(null)
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
+  const initialRef = useRef(initialFocusRef)
+  initialRef.current = initialFocusRef
+  const selectRef = useRef(selectInitial)
+  selectRef.current = selectInitial
+  useEffect(() => {
+    if (!open) return
+    openerRef.current = typeof document === 'undefined' ? null : (document.activeElement as HTMLElement | null)
+    // One tick so the dialog's own first render (and a parent that re-renders on
+    // open) has committed its controls before we pick one.
+    const focusTimer = window.setTimeout(() => {
+      const box = boxRef.current
+      if (box === null) return
+      const target = initialRef.current?.current ?? focusables(box)[0]
+      target?.focus()
+      // `tagName` instead of `instanceof HTMLInputElement`: some jsdom gates only
+      // install a subset of the DOM globals, and the behaviour is the same.
+      if (selectRef.current === true && target !== undefined && target.tagName === 'INPUT') {
+        (target as HTMLInputElement).select()
+      }
+    }, 0)
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.isComposing === true || e.keyCode === 229) return
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        closeRef.current()
+        return
+      }
+      if (e.key !== 'Tab') return
+      const box = boxRef.current
+      if (box === null) return
+      const items = focusables(box)
+      if (items.length === 0) return
+      const first = items[0] as HTMLElement
+      const last = items[items.length - 1] as HTMLElement
+      const active = document.activeElement
+      const inside = active !== null && box.contains(active)
+      if (e.shiftKey) {
+        // Shift+Tab at the first control (or focus already outside) wraps to the last.
+        if (!inside || active === first) {
+          e.preventDefault()
+          last.focus()
+        }
+      } else if (!inside || active === last) {
+        e.preventDefault()
+        first.focus()
+      }
+    }
+    document.addEventListener('keydown', onKey, true)
+    return () => {
+      window.clearTimeout(focusTimer)
+      document.removeEventListener('keydown', onKey, true)
+      const opener = openerRef.current
+      if (opener !== null && document.body.contains(opener)) opener.focus()
+    }
+  }, [open, boxRef])
+}
+
 function ModalCard(props: { request: ModalRequest }): ReactNode {
   const { request } = props
   const [value, setValue] = useState(request.initial)
@@ -1036,6 +1126,7 @@ export function Segmented<T extends string>(props: SegmentedProps<T>): ReactNode
         key: option.id,
         type: 'button',
         title: option.title,
+        'aria-pressed': props.value === option.id,
         className: props.value === option.id ? 'active' : '',
         onClick: () => props.onChange(option.id),
       }, option.label))}

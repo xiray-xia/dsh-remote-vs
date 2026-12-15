@@ -74,6 +74,55 @@ const MSG_KEY = 'dsh-remote-vs.commitMsg'
 /** Remembered custom push refspec (Gerrit shape); absent = never customized. */
 const PUSH_REFSPEC_KEY = 'dsh-remote-vs.pushRefspec'
 
+/**
+ * 折叠分区标题栏：真正的 `<button aria-expanded>` + 平级 actions。
+ *
+ * 原来整行是 `<div onClick>`：鼠标能折，键盘既不能聚焦也不知道当前是展开还是收起
+ * （审核 S-34）。标题按钮与动作按钮必须平级 —— `IconButton` 不能嵌进 `<button>`
+ * 里（交互元素嵌套既无效又会被读屏读乱），所以 `actions` 由调用方传入、渲染在
+ * 按钮旁边。`.rvs-scm-head` 仍是原来的 flex 行（hover 底色/高度/内边距不动），
+ * 按钮只做无边框透明的复位并占满剩余宽度，整行看上去仍是可点的标题栏。
+ */
+export function ScmSectionHead(props: {
+  title: string
+  count?: string | number | undefined
+  collapsed: boolean
+  actions: ReactNode
+  onToggle: () => void
+}): ReactNode {
+  const { title, count, collapsed, actions, onToggle } = props
+  return (
+    <div className="rvs-scm-head">
+      <button
+        type="button"
+        className="rvs-scm-head-toggle"
+        aria-expanded={!collapsed}
+        onClick={onToggle}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 4,
+          flex: 1,
+          minWidth: 0,
+          height: '100%',
+          padding: 0,
+          border: 'none',
+          background: 'transparent',
+          color: 'inherit',
+          font: 'inherit',
+          textAlign: 'left',
+          cursor: 'pointer',
+        }}
+      >
+        <span className={`rvs-chevron${collapsed ? '' : ' open'}`}><IconChevronRight size={12} /></span>
+        <span>{title}</span>
+      </button>
+      <span className="rvs-scm-head-actions">{actions}</span>
+      {count !== undefined && count !== '' && count !== 0 && <span className="rvs-count">{count}</span>}
+    </div>
+  )
+}
+
 function readPushRefspec(): string {
   try {
     return localStorage.getItem(PUSH_REFSPEC_KEY) ?? ''
@@ -1194,12 +1243,7 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
     const collapsed = folded[id] === true
     return (
       <div className={`rvs-scm-section${collapsed ? ' collapsed' : ''}`}>
-        <div className="rvs-scm-head" onClick={() => fold(id)}>
-          <span className={`rvs-chevron${collapsed ? '' : ' open'}`}><IconChevronRight size={12} /></span>
-          <span>{title}</span>
-          <span className="rvs-scm-head-actions" onClick={(e) => e.stopPropagation()}>{actions}</span>
-          {count !== undefined && count !== '' && count !== 0 && <span className="rvs-count">{count}</span>}
-        </div>
+        <ScmSectionHead title={title} count={count} collapsed={collapsed} actions={actions} onToggle={() => fold(id)} />
         {/*
           `body` is a thunk, and neither a folded nor a parked section calls it.
           As a plain argument the whole change list — up to the 4000 entries

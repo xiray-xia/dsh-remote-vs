@@ -946,6 +946,7 @@ export function HostsView(props: {
           <button
             type="button"
             className={`rvs-chip${tagFilter === undefined ? ' primary' : ''}`}
+            aria-pressed={tagFilter === undefined}
             onClick={() => { setTagFilter(undefined) }}
           >
             {t('hosts.tagAll')}
@@ -955,6 +956,7 @@ export function HostsView(props: {
               key={tag}
               type="button"
               className={`rvs-chip${tagFilter === tag ? ' primary' : ''}`}
+              aria-pressed={tagFilter === tag}
               onClick={() => { setTagFilter(tagFilter === tag ? undefined : tag) }}
             >
               {`${tag} (${count})`}

@@ -429,6 +429,10 @@ export declare class SessionChanges {
      * corrected by it. Declare the gap (`truncated`) so the panel stops saying
      * "still filling in" forever (review S-27).
      *
+     * The close that is waiting ALSO kept a snapshot without any new files: the
+     * flag moves with it, or the next turn would treat the files a manual rescan
+     * finally lists as its own newcomers (review F2, the S-27/S-24 interaction).
+     *
      * `turnProvisional` is deliberately KEPT: a later manual refresh clears
      * `untrackedGivenUp`, and a successful walk may still rebuild the same turn.
      * Until then, `summary()` hides `pending` because the walk is written off and

@@ -345,6 +345,18 @@ export interface DiffPayload {
    */
   truncated?: boolean
   /**
+   * True when the DIFF TEXT itself hit `GIT_CAP` (2 MB): `diffCommand` /
+   * `commitFileDiffCommand` pipe through `head -c`, so the patch can stop in the
+   * middle of a hunk. This is a DIFFERENT fact from `truncated` (the after-side
+   * read cap): only a cut PATCH makes the old→new line mapping untrustworthy,
+   * so only this flag reaches `buildDiffModel` (see `store.diffModelOf`).
+   *
+   * An untracked file has no diff at all (`diff: ''`), so it never sets this —
+   * its `newText` prefix must still render through the ordinary model, not be
+   * mistaken for a cut patch (which showed "no differences" for >8 MiB files).
+   */
+  diffTruncated?: boolean
+  /**
    * The working-tree VERSION `newText` was read from (mtime in ms + size).
    *
    * The after pane of a working-tree diff is editable and saving it writes the
@@ -363,6 +375,9 @@ export async function loadDiff(alias: string, root: string, path: string, staged
   if (untracked) {
     const read = await api.fileOp.read(alias, joinRemote(root, path))
     if (read.binary) return { diff: '', oldText: '', newText: '', unsupported: true }
+    // No diff exists for an untracked file, so `diffTruncated` is intentionally
+    // absent: a capped read must keep the ordinary prefix model (the whole
+    // `newText` shown as added), never the "only diff-reported rows" model.
     return { diff: '', oldText: '', newText: read.text ?? '', unsupported: false, truncated: read.truncated, mtime: read.mtime, size: read.size }
   }
   const diffOut = await run(alias, diffCommand(root, { staged, path }))
@@ -405,10 +420,13 @@ export async function loadDiff(alias: string, root: string, path: string, staged
     oldText: stripTrailingNewline(oldText),
     newText: stripTrailingNewline(newText),
     unsupported: false,
-    // `truncated` also covers the after-side 8 MiB read cap (that pane must be
-    // read-only); `diffTruncated` makes the same flag cover a capped PATCH, so
-    // the view refuses hunk writes and the model stops positionally guessing.
-    truncated: truncated || diffTruncated,
+    // Two separate facts: `truncated` is the after-side 8 MiB read cap (the
+    // pane is read-only), `diffTruncated` is the 2 MB patch cap (the MODEL must
+    // stop positionally guessing and hunk writes are refused). The store ORs
+    // them onto `tab.truncated` for the view, but only `diffTruncated` may
+    // change how the rows are built.
+    truncated,
+    diffTruncated,
     ...(mtime === undefined ? {} : { mtime, size }),
   }
 }
@@ -443,8 +461,9 @@ export async function loadCommitFileDiff(alias: string, root: string, hash: stri
     newText: stripTrailingNewline(newText),
     unsupported: /^Binary files .* differ$/m.test(out.stdout),
     // Same `head -c` cap as the worktree diff: a commit with a huge file
-    // patch arrives cut and must be marked read-only (S-16).
-    truncated: diffByteLength(out.stdout) >= GIT_CAP,
+    // patch arrives cut and must be marked read-only (S-16). This is the PATCH
+    // flag — there is no after-side read here at all.
+    diffTruncated: diffByteLength(out.stdout) >= GIT_CAP,
   }
 }
 
@@ -583,6 +602,14 @@ export async function discardPaths(
  * block-redo replay of a just-reverted patch). The patch travels as a temp
  * file because the exec route has no stdin channel — which also keeps the
  * patch text away from shell quoting entirely.
+ *
+ * S-07 (SEC-S-7): the temp file used to be `/tmp/dsh-rvs-<ts>-<rand>.patch`
+ * (shared `/tmp`, default 0644, left behind when the transfer/exec died). The
+ * patch carries repository source, so it now lives in a per-operation PRIVATE
+ * directory: `mktemp -d` creates it 0700 (only this SSH user can traverse it)
+ * and the directory is removed in `finally`. The mktemp answer is the one bit
+ * of remote shell output this code acts on, so it is validated against the
+ * exact template before it becomes a path.
  */
 export async function applyHunk(
   alias: string,
@@ -591,14 +618,43 @@ export async function applyHunk(
   mode: 'stage' | 'unstage' | 'revert' | 'forward',
 ): Promise<void> {
   if (patch.trim() === '') throw new GitOpError('empty patch')
-  const remotePath = `/tmp/dsh-rvs-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.patch`
-  await api.fileOp.write(alias, remotePath, patch)
+  const remoteDir = await createPrivatePatchDir(alias)
+  const remotePath = `${remoteDir}/hunk.patch`
   try {
+    await api.fileOp.write(alias, remotePath, patch)
     await run(alias, applyPatchCommand(root, remotePath, mode), 60_000)
   } catch (error) {
-    // The `rm -f` rides the same command line, so a failure still cleans up.
     throw error instanceof GitOpError ? error : new GitOpError(String(error))
+  } finally {
+    // Best effort only: the patch file may not exist (transfer failed) and the
+    // link may be gone, but the private directory must not accumulate. A failed
+    // cleanup never overrides the real outcome.
+    await run(alias, `rm -rf ${shQuote(remoteDir)}`, 30_000).catch(() => undefined)
   }
+}
+
+/** Template `mktemp` fills in; `mktemp -d` creates it with mode 0700. */
+const PRIVATE_PATCH_DIR_TEMPLATE = '/tmp/dsh-rvs.XXXXXXXXXX'
+const PRIVATE_PATCH_DIR_RE = /^\/tmp\/dsh-rvs\.[A-Za-z0-9]{10}$/
+
+/**
+ * Create the private directory one patch file lives in (see `applyHunk`).
+ *
+ * `mktemp -d` is the portable way to get a 0700 directory with an unpredictable
+ * name (GNU/POSIX/BSD all create it owner-only). The printed path is validated
+ * against the template: everything later in this function — the SFTP write and
+ * the `rm -rf` — is derived from it.
+ */
+async function createPrivatePatchDir(alias: string): Promise<string> {
+  const out = await run(alias, `mktemp -d ${PRIVATE_PATCH_DIR_TEMPLATE}`, 30_000)
+  // The shell may print a banner/MOTD before mktemp's own line: accept only a
+  // line that IS the template (the last one, which mktemp writes last).
+  const candidates = out.stdout.split('\n').map(line => line.trim()).filter(line => PRIVATE_PATCH_DIR_RE.test(line))
+  const dir = candidates.at(-1)
+  if (dir === undefined) {
+    throw new GitOpError(`unexpected mktemp output: ${JSON.stringify(out.stdout.slice(0, 80))}`)
+  }
+  return dir
 }
 
 /** Create a commit. */

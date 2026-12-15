@@ -126,18 +126,93 @@ export const HELPER_VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$/
 export const HELPER_PLATFORMS = new Set(['linux-x64', 'linux-arm64', 'macos-x64', 'macos-arm64'])
 
 /**
- * Pinned sha256 of the vendored tarball(s) shipped with this build, keyed by
- * file name (values taken from `vendor/dsh-remote-helpers/*.tar.gz.sha256`).
+ * Identity of one vendored helper build shipped with this package.
  *
- * The sidecar in the cache is self-attesting: a cache directory rewritten
- * consistently (tarball + `.helper.json` together) satisfies every
- * sidecar-relative check. This pin is the one expectation that does NOT live
- * in the cache, so a vendored NAME whose bytes hash elsewhere is refused.
- * A self-built helper under a NEW tarball name is not pinned. Bump together
- * with the vendor set.
+ * S-05 (SEC-S-5): the pin must NOT be keyed by the cache file name. A cache
+ * directory rewritten consistently (tarball + `.helper.json`) satisfies every
+ * sidecar-relative check, and the old name-keyed pin was skipped entirely by
+ * copying those bytes to a new name — so a local rewrite could be uploaded as
+ * the helper the plugin then trusts on the remote host. The identity below is
+ * CONTENT-based (tarball bytes + binary) and applies under any file name.
+ * `name` is kept only for `seedHelperCache`, which stages the vendor set under
+ * its shipped names. Bump this table together with the vendor set.
  */
-export const VENDORED_HELPER_TARBALL_SHA256: Readonly<Record<string, string>> = {
-  'dsh-ssh-helper-0.2.3-alpha.3-linux-x64.tar.gz': '5429ff8e390a5ac29e5aa72bfd7c3dea2bbb5b03335e4210bb56d0e82572e4f0',
+export interface VendoredHelperIdentity {
+  /** Shipped file name — seed/verification only, NOT a trust key. */
+  name: string
+  tarballSha256: string
+  binarySha256: string
+}
+
+/** The vendored helper build(s) this package ships (values from `.tar.gz.sha256`). */
+export const VENDORED_HELPERS: readonly VendoredHelperIdentity[] = [
+  {
+    name: 'dsh-ssh-helper-0.2.3-alpha.3-linux-x64.tar.gz',
+    tarballSha256: '5429ff8e390a5ac29e5aa72bfd7c3dea2bbb5b03335e4210bb56d0e82572e4f0',
+    binarySha256: 'be00e22ad38269645ff638c4853bb5100b2ed9660d2dfd49a6f4aca1c5b5d46a',
+  },
+]
+
+const VENDORED_HELPER_BY_NAME = new Map(VENDORED_HELPERS.map(identity => [identity.name, identity]))
+const VENDORED_HELPER_BY_TARBALL_SHA256 = new Map(VENDORED_HELPERS.map(identity => [identity.tarballSha256, identity]))
+
+/**
+ * Name-keyed view of the vendored pins, kept for the seed path.
+ *
+ * The upload path no longer trusts a name (see `classifyHelperTarball`); the
+ * seed still has to answer "which shipped name must hash to what" while it
+ * copies the vendor set into the cache.
+ */
+export const VENDORED_HELPER_TARBALL_SHA256: Readonly<Record<string, string>> = Object.fromEntries(
+  VENDORED_HELPERS.map(identity => [identity.name, identity.tarballSha256]),
+)
+
+/**
+ * What the out-of-cache pins say about one cached helper tarball.
+ *
+ * `mismatch` = the bytes claim a vendored identity they do not have (a shipped
+ * name whose content changed, or vendored bytes with a different binary hash);
+ * `self-built` = no pin can know this build (needs the explicit opt-in).
+ */
+export type HelperTarballPin =
+  | { kind: 'vendored'; identity: VendoredHelperIdentity }
+  | { kind: 'self-built' }
+  | { kind: 'mismatch'; reason: string }
+
+/** Classify a cached tarball against the vendored pins (name-independent). */
+export function classifyHelperTarball(tarball: string, actualTarballSha256: string, binarySha256: string): HelperTarballPin {
+  const byName = VENDORED_HELPER_BY_NAME.get(tarball)
+  if (byName !== undefined && actualTarballSha256 !== byName.tarballSha256) {
+    return {
+      kind: 'mismatch',
+      reason: `vendored tarball name ${tarball} hashes ${actualTarballSha256}, pinned ${byName.tarballSha256}`,
+    }
+  }
+  const byContent = VENDORED_HELPER_BY_TARBALL_SHA256.get(actualTarballSha256)
+  if (byContent !== undefined) {
+    if (binarySha256 !== byContent.binarySha256) {
+      return {
+        kind: 'mismatch',
+        reason: `vendored tarball ${actualTarballSha256} claims binary ${binarySha256}, pinned ${byContent.binarySha256}`,
+      }
+    }
+    return { kind: 'vendored', identity: byContent }
+  }
+  return { kind: 'self-built' }
+}
+
+/**
+ * Explicit opt-in for pushing a self-built (unpinned) helper.
+ *
+ * The cache directory is writable by the same local user as this plugin, so an
+ * unpinned build in it is indistinguishable from a consistently tampered one.
+ * A maintainer who really built a helper still needs a way to stage it, and the
+ * environment variable is deliberately OUTSIDE the cache so it is a separate,
+ * explicit decision. Read per call so a gate can flip it.
+ */
+export function selfBuiltHelperAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env.DSH_REMOTE_VS_ALLOW_SELF_BUILT_HELPER
+  return raw === '1' || raw === 'true'
 }
 
 /** sha256 hex of one local file — the single recompute every deploy check shares. */
@@ -652,8 +727,11 @@ async function pushHelper(
     // SFTP; the browser never touches bytes). The remote `sha256sum -c`
     // only proves the uploaded bytes match the sidecar — which a rewritten
     // pair also satisfies — so the bytes are recomputed here against the
-    // sidecar (and the vendored pin, when this tarball carries a shipped
-    // name) and a mismatch refuses the upload outright.
+    // sidecar, and then classified against the OUT-OF-CACHE pins by CONTENT
+    // (S-05: a name-keyed pin was skipped by renaming the tarball). A shipped
+    // name or vendored bytes that do not match are refused; an unpinned
+    // self-built build needs the explicit opt-in, because the cache directory
+    // is writable by whoever could also rewrite a vendored copy.
     const tarballPath = helperTarballPath(helper)
     const actualTarballSha256 = tarballSha256Of(tarballPath)
     if (actualTarballSha256 !== helper.tarballSha256) {
@@ -661,10 +739,16 @@ async function pushHelper(
         `helper tarball sha256 mismatch for ${helper.tarball}: local ${actualTarballSha256} != sidecar ${helper.tarballSha256}; refusing to upload`,
       )
     }
-    const pinnedTarballSha256 = VENDORED_HELPER_TARBALL_SHA256[helper.tarball]
-    if (pinnedTarballSha256 !== undefined && actualTarballSha256 !== pinnedTarballSha256) {
+    const pin = classifyHelperTarball(helper.tarball, actualTarballSha256, helper.binarySha256)
+    if (pin.kind === 'mismatch') {
       throw new Error(
-        `helper tarball sha256 mismatch for vendored ${helper.tarball}: local ${actualTarballSha256} != pinned ${pinnedTarballSha256}; refusing to upload`,
+        `helper tarball pin mismatch: ${pin.reason}; refusing to upload`,
+      )
+    }
+    if (pin.kind === 'self-built' && !selfBuiltHelperAllowed()) {
+      throw new Error(
+        `helper tarball ${helper.tarball} (sha256 ${actualTarballSha256}) is not a vendored build; refusing to upload an unpinned helper`
+        + ' (set DSH_REMOTE_VS_ALLOW_SELF_BUILT_HELPER=1 to allow a self-built helper)',
       )
     }
     await pool.putFile(alias, tarballPath, paths.tmpFile)
