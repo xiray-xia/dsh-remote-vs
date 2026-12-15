@@ -402,7 +402,12 @@ export declare class RemotePool {
      * does not make an in-flight verifier stale (audit S-04).
      */
     private endpointSnapshot;
-    /** A verifier may only record/judge while its endpoint generation is current. */
+    /**
+     * A verifier may only judge/record while its endpoint generation and
+     * destination are current. If the destination was unreadable when the verifier
+     * was built, the only allowed state is "still unreadable": the verifier then
+     * classifies the pin and refuses via the endpoint-undefined branch (fail closed).
+     */
     private verifierStillCurrent;
     /**
      * The store's pinned fingerprint for one alias, WITHOUT conflating the two

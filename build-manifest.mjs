@@ -13,8 +13,11 @@
  *
  * This script records what `pnpm run build` consumed and produced:
  *
- *   inputs   every file under `src/` plus the build configuration and this
- *            script itself — sorted repo-relative POSIX paths, sha256 each;
+ *   inputs   every file under `src/` plus the build configuration, the
+ *            dependency manifest/lockfile (`package.json`, `pnpm-lock.yaml`),
+ *            and this script itself — sorted repo-relative POSIX paths, sha256
+ *            each. A dependency bump changes the bundle even when no `src/`
+ *            file moved, so it must invalidate the build just like a source edit;
  *   outputs  every file under `lib/` except `lib/build-manifest.json` and the
  *            gitignored, unshipped `*.map` source maps — same shape.
  *
@@ -41,8 +44,19 @@ const repo = dirname(fileURLToPath(import.meta.url))
 const manifestPath = join(repo, 'lib', 'build-manifest.json')
 const SCHEMA = 1
 
-/** Build configuration that shapes `lib/` but lives outside `src/`. */
-const CONFIG_INPUTS = ['tsconfig.json', 'tsconfig.build.json', 'tsdown.config.ts', 'build-manifest.mjs']
+/**
+ * Build inputs that shape `lib/` but live outside `src/`: the toolchain config,
+ * the dependency manifest/lockfile (a version bump can change what gets bundled
+ * or the runtime package identity) and this script itself.
+ */
+const CONFIG_INPUTS = [
+  'package.json',
+  'pnpm-lock.yaml',
+  'tsconfig.json',
+  'tsconfig.build.json',
+  'tsdown.config.ts',
+  'build-manifest.mjs',
+]
 
 /** The manifest cannot hash itself; source maps are gitignored and not shipped. */
 const OUTPUT_EXCLUSIONS = ['lib/build-manifest.json', 'lib/**/*.map']

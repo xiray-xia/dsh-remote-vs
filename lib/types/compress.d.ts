@@ -107,6 +107,15 @@ export declare function extractDirOf(archivePath: string): string;
  * (e.g. `/tmp` on macOS), so the route's destination inspection covers the
  * parent separately.
  *
+ * GNU tar also UNQUOTES the `-C` directory argument: `-C 'n\ntdir'` chdirs into
+ * a directory whose name contains a newline, not the literal one `mkdir`/`-L`
+ * just checked. An existing sibling at that escaped name would receive the
+ * files — and a symlink there is one the literal `-L` guard never saw. When
+ * `into` contains `\`, the extraction therefore uses the same `--no-unquote`
+ * probe as archiving, keeping `-C` the exact literal path. The `-f` argument is
+ * the private copy and member names come from the archive, so neither is
+ * affected by the probe (and a plain `into` keeps the old command shape).
+ *
  * @param archivePath - absolute remote path of the archive.
  * @param intoDir - absolute remote directory to extract into (created first).
  */

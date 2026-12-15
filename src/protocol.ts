@@ -14,7 +14,10 @@ export const REMOTE_API = {
    *
    * `GET /hosts` reports a pending `hostKeyIssue`; this POST accepts it only
    * with `{alias, accept: true, fingerprint}` where `fingerprint` is the exact
-   * `now` value the verifier refused. Nothing else clears the pin.
+   * `now` value the verifier refused, the stored pin is still the recorded
+   * `was`, and the host still targets the recorded endpoint. It PINS `now`
+   * directly (no first-use window in which an old or third key could win the
+   * race); no other request changes a pin.
    */
   hostKey: '/api/dsh-remote/hostkey',
   test: '/api/dsh-remote/test',
@@ -207,17 +210,27 @@ export interface RemoteHostEntry {
   updatedAt: number
 }
 
+/** The destination (host/port) a changed-key refusal was observed against. */
+export interface RemoteHostKeyEndpoint {
+  host: string
+  port: number
+}
+
 /**
  * Why the last dial of one host was refused on its host key (audit S-01).
  *
  * `changed` is actionable: the server presented `now` while the pinned key was
  * `was`, and the user may explicitly trust `now` through {@link REMOTE_API.hostKey}
- * after checking it. `corrupt` / `unreadable` are the S-03 fail-closed pin
- * states — the pin cannot be judged, so no key is trusted and there is nothing
- * to accept; the store or the host entry has to be repaired.
+ * after checking it. `endpoint` is the destination the refusal was recorded for:
+ * an accept only succeeds while the stored pin is still `was` AND the host still
+ * targets that same endpoint, and it PINS `now` immediately (no first-use window
+ * in which the old key or a third key could be accepted first).
+ * `corrupt` / `unreadable` are the S-03 fail-closed pin states — the pin cannot
+ * be judged, so no key is trusted and there is nothing to accept; the store or
+ * the host entry has to be repaired.
  */
 export type RemoteHostKeyIssue =
-  | { kind: 'changed'; was: string; now: string; at: number }
+  | { kind: 'changed'; was: string; now: string; at: number; endpoint: RemoteHostKeyEndpoint }
   | { kind: 'corrupt'; at: number }
   | { kind: 'unreadable'; at: number }
 

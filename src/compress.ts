@@ -47,21 +47,25 @@ function archiveTarget(raw: string): string {
 }
 
 /**
+ * Command substitution that expands to `--no-unquote` only where `tar --help`
+ * advertises it (GNU tar), and to nothing on tars that take names literally
+ * (busybox/BSD, which reject the option). It is a single word inside one simple
+ * `tar …` command, so `timeout -k 3 600 <command>` wrappers and `pool.exec`
+ * keep working.
+ */
+const NO_UNQUOTE = "$(tar --help 2>&1 | grep -q no-unquote && printf '%s' --no-unquote) "
+
+/**
  * Build a `tar -c` invocation that can address a MEMBER name containing `\`.
  *
  * GNU tar UNQUOTES backslashes in command-line member names: `./a\b.txt` is
  * looked up as `a\b.txt` (or `ab.txt`) and the archive fails with "Cannot
- * stat". `--no-unquote` (GNU tar) turns that off, but busybox/BSD tar take the
- * name literally and busybox rejects the option. The command substitution below
- * expands to `--no-unquote` only where `tar --help` advertises it and to nothing
- * elsewhere; the result stays ONE simple `tar …` command, so the download
- * route's `timeout -k 3 600 <command>` wrapper (and `pool.exec`) still work.
- * A name without a backslash keeps exactly the old command, so no existing host
- * pays for the probe.
+ * stat". `--no-unquote` turns that off; a name without a backslash keeps
+ * exactly the old command, so no existing host pays for the probe.
  */
 function tarCreate(members: readonly string[], build: (options: string) => string): string {
   if (!members.some(member => member.includes('\\'))) return build('')
-  return build("$(tar --help 2>&1 | grep -q no-unquote && printf '%s' --no-unquote) ")
+  return build(NO_UNQUOTE)
 }
 
 /**
@@ -206,6 +210,15 @@ export function extractDirOf(archivePath: string): string {
  * (e.g. `/tmp` on macOS), so the route's destination inspection covers the
  * parent separately.
  *
+ * GNU tar also UNQUOTES the `-C` directory argument: `-C 'n\ntdir'` chdirs into
+ * a directory whose name contains a newline, not the literal one `mkdir`/`-L`
+ * just checked. An existing sibling at that escaped name would receive the
+ * files — and a symlink there is one the literal `-L` guard never saw. When
+ * `into` contains `\`, the extraction therefore uses the same `--no-unquote`
+ * probe as archiving, keeping `-C` the exact literal path. The `-f` argument is
+ * the private copy and member names come from the archive, so neither is
+ * affected by the probe (and a plain `into` keeps the old command shape).
+ *
  * @param archivePath - absolute remote path of the archive.
  * @param intoDir - absolute remote directory to extract into (created first).
  */
@@ -322,6 +335,10 @@ export function extractCommand(archivePath: string, intoDir: string): string {
   const intoQ = shQuote(into)
   const notSymlink = `[ -L ${intoQ} ] && { echo ${shQuote(`refusing to extract into a symbolic link: ${into}`)} >&2; exit 1; }`
   const intoIsDir = `[ -d ${intoQ} ] || exit 1`
+  // Only a backslash in `into` can make `-C` resolve elsewhere; the archive is
+  // the private copy (no special characters) and members are not command-line
+  // inputs, so neither triggers the probe.
+  const noUnquote = into.includes('\\') ? NO_UNQUOTE : ''
   return [
     tmpDir,
     cleanup,
@@ -334,7 +351,7 @@ export function extractCommand(archivePath: string, intoDir: string): string {
     `mkdir -p ${intoQ}`,
     notSymlink,
     intoIsDir,
-    `tar -xzf ${archiveC} -C ${intoQ} --no-same-owner --no-overwrite-dir`,
+    `tar ${noUnquote}-xzf ${archiveC} -C ${intoQ} --no-same-owner --no-overwrite-dir`,
   ].join('; ')
 }
 

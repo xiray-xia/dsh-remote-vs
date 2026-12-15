@@ -27,6 +27,7 @@ import type {
   RemoteConnectionStatus,
   RemoteExecResult,
   RemoteHostEntry,
+  RemoteHostKeyEndpoint,
   RemoteHostKeyIssue,
   RemoteHostPoolStats,
   RemotePoolLane,
@@ -1122,6 +1123,20 @@ export class RemotePool {
         console.warn(`[dsh-remote-vs] ignoring stale host key check for ${alias}: the host was changed while dialing`)
         return false
       }
+      if (endpoint === undefined) {
+        // The host entry could not be read when this verifier was built and is
+        // still unreadable. Classify the pin for the UI (S-03), then refuse: no
+        // key is judged or accepted without a known destination.
+        const stored = this.readStoredFingerprint(alias)
+        if (stored.state === 'unreadable') {
+          this.keyIssues.set(alias, { kind: 'unreadable', at: Date.now() })
+          console.warn(`[dsh-remote-vs] refusing ${alias}: its pinned host key cannot be read (${stored.error}); fix ${this.storePathForLog()} instead of trusting a changed key`)
+        } else {
+          this.keyIssues.set(alias, { kind: 'unreadable', at: Date.now() })
+          console.warn(`[dsh-remote-vs] refusing ${alias}: the host entry cannot be read while checking its host key; fix ${this.storePathForLog()}`)
+        }
+        return false
+      }
       const fingerprint = createHash('sha256').update(key).digest('base64')
       // A miss in memory may still be recorded in the store (written by this
       // pool before a restart — seeded above — or by a sibling process
@@ -1158,7 +1173,7 @@ export class RemotePool {
         this.keyIssues.delete(alias)
         return true
       }
-      this.keyIssues.set(alias, { kind: 'changed', was: known, now: fingerprint, at: Date.now() })
+      this.keyIssues.set(alias, { kind: 'changed', was: known, now: fingerprint, at: Date.now(), endpoint })
       console.warn(`[dsh-remote-vs] host key changed for ${alias}: was ${known}, now ${fingerprint}; rejecting connection`)
       return false
     }
@@ -1170,20 +1185,28 @@ export class RemotePool {
    * proxy/jump change reroutes the SAME destination, so it keeps the pin and
    * does not make an in-flight verifier stale (audit S-04).
    */
-  private endpointSnapshot(alias: string): string | undefined {
+  private endpointSnapshot(alias: string): RemoteHostKeyEndpoint | undefined {
     try {
       const host = this.store.require(alias)
-      return JSON.stringify([host.host, host.port])
+      return { host: host.host, port: host.port }
     } catch {
       return undefined
     }
   }
 
-  /** A verifier may only record/judge while its endpoint generation is current. */
-  private verifierStillCurrent(alias: string, generation: number, endpoint: string | undefined): boolean {
+  /**
+   * A verifier may only judge/record while its endpoint generation and
+   * destination are current. If the destination was unreadable when the verifier
+   * was built, the only allowed state is "still unreadable": the verifier then
+   * classifies the pin and refuses via the endpoint-undefined branch (fail closed).
+   */
+  private verifierStillCurrent(alias: string, generation: number, endpoint: RemoteHostKeyEndpoint | undefined): boolean {
     if ((this.dropGenerations.get(alias) ?? 0) !== generation) return false
-    if (endpoint === undefined) return true
-    return this.endpointSnapshot(alias) === endpoint
+    const current = this.endpointSnapshot(alias)
+    // Unreadable at creation: only keep going while it is STILL unreadable, so
+    // the verifier can record the S-03 unreadable state (it still refuses).
+    if (endpoint === undefined) return current === undefined
+    return current !== undefined && current.host === endpoint.host && current.port === endpoint.port
   }
 
   /**

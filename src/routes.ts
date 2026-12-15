@@ -871,12 +871,15 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
       },
     },
     // -------------------------------------------------------- host key trust
-    // Explicit trust for a CHANGED host key (audit S-01). The verifier refuses
-    // a changed key and records was/now in the pool; only this loopback-only,
-    // user-confirmed request may clear the pin, and only when the submitted
-    // fingerprint is the exact key the server just presented. Corrupt/unreadable
-    // pins are fail-closed states (S-03): they cannot be "accepted", only fixed
-    // in the store or removed with the host.
+    // Explicit trust for a CHANGED host key (audit S-01). The verifier refuses a
+    // changed key and records was/now plus the destination it was observed
+    // against. Only this loopback-only, user-confirmed request may trust it, and
+    // only while the stored pin is still `was` and the destination is unchanged
+    // (an expired refusal must not clear a pin that was fixed/rotated since).
+    // Accept PINS `now` directly instead of clearing the pin: the old key or any
+    // third key that dials first is still refused, with no first-use window.
+    // Corrupt/unreadable pins are fail-closed states (S-03): they cannot be
+    // "accepted", only fixed in the store or removed with the host.
     {
       kind: 'exact',
       path: REMOTE_API.hostKey,
@@ -912,17 +915,8 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
         }
         try {
           const issue = typeof pool.hostKeyIssue === 'function' ? pool.hostKeyIssue(alias) : undefined
-          // S-03 fail-closed: an unreadable store may not even answer `store.get`,
-          // but the verifier already recorded why the host key was refused, so
-          // answer the actionable 409 (repair the store) instead of a generic
-          // store error. This state is never acceptable.
-          if (issue !== undefined && issue.kind === 'unreadable') {
-            writeJson(res, 409, {
-              code: 'host-key-unreadable',
-              error: 'the pinned host key cannot be read; repair the stored fingerprint instead of trusting a key',
-            })
-            return
-          }
+          // Unknown alias is always a 404. A whole-store read failure lands in the
+          // catch below, where an unreadable issue still answers the actionable 409.
           if (store.get(alias) === undefined) {
             writeJson(res, 404, { error: `unknown host alias: ${alias}` })
             return
@@ -947,12 +941,49 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
             })
             return
           }
-          // Clear the persisted pin first, then the pool's in-memory pin + issue:
-          // the next dial sees "no pin" and records the new key as first use.
-          store.clearHostFingerprint(alias)
+          // A refusal is only valid while the state it judged is still current.
+          // Re-read the pin: a sibling/desktop process may have repaired or
+          // rotated it since (or a corrupt marker replaced it). Clearing that pin
+          // would reopen first-use; report the stale issue instead.
+          const pinned = store.hostFingerprint(alias)
+          if (pinned !== issue.was) {
+            writeJson(res, 409, {
+              code: 'host-key-issue-stale',
+              error: 'the pinned host key changed since this refusal was recorded; refresh the host list and retry',
+            })
+            return
+          }
+          // Same for the destination: a host edit to a new host/port (even if a
+          // sibling re-pinned it to the same `was` value) makes this issue stale.
+          const currentHost = store.get(alias)
+          if (currentHost === undefined
+            || currentHost.host !== issue.endpoint.host
+            || currentHost.port !== issue.endpoint.port) {
+            writeJson(res, 409, {
+              code: 'host-key-issue-stale',
+              error: 'the host destination changed since this refusal was recorded; refresh the host list and retry',
+            })
+            return
+          }
+          // Pin exactly the fingerprint the user verified, THEN drop the pool's
+          // in-memory verdict/issue. A dial that arrives next (old key A, a third
+          // key C, or the accepted B) is judged against this pin, so only B wins;
+          // a restart sees the same pin.
+          store.setHostFingerprint(alias, issue.now)
           pool.forget(alias)
           writeJson(res, 200, { ok: true })
         } catch (error) {
+          // S-03 fail-closed: an unreadable store may not even answer `store.get`,
+          // but the verifier already recorded that fact. Prefer the actionable 409
+          // (repair the store) over a generic store error; nothing is written.
+          const issue = typeof pool.hostKeyIssue === 'function' ? pool.hostKeyIssue(alias) : undefined
+          if (issue !== undefined && issue.kind === 'unreadable') {
+            writeJson(res, 409, {
+              code: 'host-key-unreadable',
+              error: 'the pinned host key cannot be read; repair the stored fingerprint instead of trusting a key',
+            })
+            return
+          }
           if (isStoreError(error)) writeStoreError(res, error)
           else writeJson(res, 500, { error: error instanceof Error ? error.message : String(error) })
         }
