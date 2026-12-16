@@ -37,8 +37,13 @@ export declare class PtcRemoteProcess implements SubprocessHandle {
     readonly done: Promise<SubprocessOutcome>;
     private readonly outcome;
     private readonly setupAbort;
-    private readonly started;
-    private readonly startedSignal;
+    /**
+     * Resolves true once `process.start` succeeded, or false when startup
+     * failed/settled before a process existed. Never rejects: `waitForExit`
+     * observes an empty managed range for a worker that never started, rather
+     * than propagating the startup error into the runtime's cleanup path.
+     */
+    private readonly startState;
     private conn;
     private processId;
     private hasStarted;
@@ -49,6 +54,12 @@ export declare class PtcRemoteProcess implements SubprocessHandle {
     }>, spec: SubprocessSpawnSpec);
     terminate(): void;
     waitForExit(signal?: AbortSignal): Promise<boolean>;
+    /**
+     * Wait for startup to either produce a process or settle empty, respecting
+     * the caller's observation bound. Returns undefined when the signal aborted
+     * first.
+     */
+    private waitForStart;
     private fail;
     private resolve;
     private run;

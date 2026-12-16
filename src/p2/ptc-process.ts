@@ -21,6 +21,10 @@ export const PTC_WORKER_PLACEHOLDER = 'dsh-remote-vs-ptc-worker'
 
 const startSchema = z.object({ pid: z.number().int().optional() }).strict()
 
+function isAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true
+}
+
 /** Promise.withResolvers equivalent for the package's ES2022 lib target. */
 function withResolvers<T>(): {
   promise: Promise<T>
@@ -130,8 +134,13 @@ export class PtcRemoteProcess implements SubprocessHandle {
 
   private readonly outcome = withResolvers<SubprocessOutcome>()
   private readonly setupAbort = new AbortController()
-  private readonly started = withResolvers<void>()
-  private readonly startedSignal = this.started.promise
+  /**
+   * Resolves true once `process.start` succeeded, or false when startup
+   * failed/settled before a process existed. Never rejects: `waitForExit`
+   * observes an empty managed range for a worker that never started, rather
+   * than propagating the startup error into the runtime's cleanup path.
+   */
+  private readonly startState = withResolvers<boolean>()
   private conn: Awaited<ReturnType<RemoteWorlds['ptcFor']>>['conn'] | undefined
   private processId: string | undefined
   private hasStarted = false
@@ -145,9 +154,6 @@ export class PtcRemoteProcess implements SubprocessHandle {
     private readonly spec: SubprocessSpawnSpec,
   ) {
     this.done = this.outcome.promise
-    // `waitForExit` is optional; a startup failure must not surface as an
-    // unhandled rejection when nobody observes the `started` gate.
-    void this.started.promise.catch(() => undefined)
     // The runtime attaches handlers synchronously right after spawn(); keep an
     // early startup failure from becoming an unhandled rejection before then.
     void this.done.catch(() => undefined)
@@ -168,23 +174,59 @@ export class PtcRemoteProcess implements SubprocessHandle {
   }
 
   async waitForExit(signal?: AbortSignal): Promise<boolean> {
-    if (this.processId === undefined || this.conn === undefined) {
-      await Promise.race([
-        this.startedSignal,
-        this.done.then(() => undefined, () => undefined),
-      ])
+    if (isAborted(signal)) return false
+    if (!this.hasStarted) {
+      const started = await this.waitForStart(signal)
+      if (started === undefined) return false
+      // A worker that never started owns no process range. Its prepared
+      // reservation was released by the failure path, so the range is empty.
+      if (!started) return true
     }
     const id = this.processId
     const conn = this.conn
-    if (id === undefined || conn === undefined) return false
-    return conn.request('process.wait', { id }, z.boolean(), signal, true)
+    if (id === undefined || conn === undefined) {
+      throw new Error('PTC worker started without helper process coordinates')
+    }
+    try {
+      return await conn.request('process.wait', { id }, z.boolean(), signal, true)
+    } catch (error) {
+      // SubprocessHandle.waitForExit contract: abort means "not observed",
+      // not a provider failure.
+      if (isAborted(signal)) return false
+      throw error
+    }
+  }
+
+  /**
+   * Wait for startup to either produce a process or settle empty, respecting
+   * the caller's observation bound. Returns undefined when the signal aborted
+   * first.
+   */
+  private waitForStart(signal?: AbortSignal): Promise<boolean | undefined> {
+    if (this.hasStarted) return Promise.resolve(true)
+    if (isAborted(signal)) return Promise.resolve(undefined)
+    if (signal === undefined) return this.startState.promise
+    return new Promise<boolean | undefined>((resolve) => {
+      let finished = false
+      let onAbort: (() => void) | undefined
+      const finish = (value: boolean | undefined): void => {
+        if (finished) return
+        finished = true
+        if (onAbort !== undefined) signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      }
+      onAbort = () => finish(undefined)
+      signal.addEventListener('abort', onAbort, { once: true })
+      void this.startState.promise.then(value => finish(value))
+      if (signal.aborted) finish(undefined)
+    })
   }
 
   private fail(error: unknown): void {
     if (this.settled) return
     this.settled = true
     const failure = error instanceof Error ? error : new Error(String(error))
-    this.started.reject(failure)
+    if (!this.hasStarted) this.startState.resolve(false)
     this.outcome.reject(failure)
     for (const stream of [this.stdout, this.stderr, this.control]) {
       if (!stream.destroyed) stream.destroy(failure)
@@ -194,14 +236,14 @@ export class PtcRemoteProcess implements SubprocessHandle {
   private resolve(outcome: SubprocessOutcome): void {
     if (this.settled) return
     this.settled = true
-    this.started.resolve()
     this.outcome.resolve(outcome)
   }
 
   private async run(): Promise<void> {
     let preparedId: string | undefined
+    const remoteStreams: Duplex[] = []
     try {
-      const link = await this.worlds.ptcFor(this.alias)
+      const link = await this.worlds.ptcFor(this.alias, this.setupAbort.signal)
       this.conn = link.conn
       const remoteCwd = this.worlds.toRemotePath(this.route, this.spec.cwd)
       const workerPath = link.workerPath
@@ -242,11 +284,34 @@ export class PtcRemoteProcess implements SubprocessHandle {
       if (stdoutEndpoint === undefined || stderrEndpoint === undefined || controlEndpoint === undefined) {
         throw new Error('PTC helper did not publish stdout/stderr/control stream endpoints')
       }
-      const [stdout, stderr, control] = await Promise.all([
-        link.conn.connectStream(stdoutEndpoint, this.setupAbort.signal),
-        link.conn.connectStream(stderrEndpoint, this.setupAbort.signal),
-        link.conn.connectStream(controlEndpoint, this.setupAbort.signal),
-      ])
+      let discardOpened = false
+      const openStream = (endpoint: Parameters<typeof link.conn.connectStream>[0]): Promise<Duplex> =>
+        link.conn.connectStream(endpoint, this.setupAbort.signal).then((stream) => {
+          if (discardOpened || this.terminated) {
+            stream.destroy()
+            throw this.setupAbort.signal.reason instanceof Error
+              ? this.setupAbort.signal.reason
+              : new Error('PTC worker terminated before start')
+          }
+          remoteStreams.push(stream)
+          return stream
+        })
+      let stdout: Duplex
+      let stderr: Duplex
+      let control: Duplex
+      try {
+        [stdout, stderr, control] = await Promise.all([
+          openStream(stdoutEndpoint),
+          openStream(stderrEndpoint),
+          openStream(controlEndpoint),
+        ])
+      } catch (error) {
+        discardOpened = true
+        for (const stream of remoteStreams) {
+          if (!stream.destroyed) stream.destroy()
+        }
+        throw error
+      }
       if (this.terminated || this.setupAbort.signal.aborted) {
         stdout.destroy()
         stderr.destroy()
@@ -269,7 +334,7 @@ export class PtcRemoteProcess implements SubprocessHandle {
       stderr.on('error', (error: Error) => { if (!this.stderr.destroyed) this.stderr.destroy(error) })
       await link.conn.request('process.start', { id: prepared.id }, startSchema, this.setupAbort.signal)
       this.hasStarted = true
-      this.started.resolve()
+      this.startState.resolve(true)
       this.controlDuplex.attach(control)
       const completion = await link.conn.request('process.done', { id: prepared.id }, doneSchema, undefined, true)
       const outcome: SubprocessOutcome = {
@@ -283,6 +348,9 @@ export class PtcRemoteProcess implements SubprocessHandle {
       if (preparedId !== undefined && this.conn !== undefined) {
         void this.conn.request('process.terminate', { id: preparedId }, z.null(), AbortSignal.timeout(15_000))
           .catch(() => undefined)
+      }
+      for (const stream of remoteStreams) {
+        if (!stream.destroyed) stream.destroy()
       }
       this.fail(error)
     }

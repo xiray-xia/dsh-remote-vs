@@ -84,6 +84,8 @@ export declare class RemoteWorlds {
      * handles, while ordinary fs/sandbox callers stay on the existing link.
      */
     private readonly ptcLinks;
+    /** The cancel token of each installed PTC dial, including waiters sharing it. */
+    private readonly ptcDialAttempts;
     /**
      * Aliases whose helper connection is still being dialed.
      *
@@ -112,6 +114,11 @@ export declare class RemoteWorlds {
     private readonly procs;
     /** Consecutive dial failures per alias; while the cooldown is set, no dial is attempted. */
     private readonly dialFailures;
+    /**
+     * PTC helper dial failures are tracked separately: a failed PTC helper
+     * cannot cool down or otherwise affect the ordinary Remote helper lane.
+     */
+    private readonly ptcDialFailures;
     private readonly platform;
     constructor(ctx: Context, deps: WorldsDeps);
     get mode(): RoutingMode;
@@ -370,7 +377,7 @@ export declare class RemoteWorlds {
      * the normal versioned path while the existing `rpcs` connection keeps using
      * whatever build it already dialed; only PTC sessions pay the redeploy.
      */
-    ptcFor(alias: string): Promise<PtcLink>;
+    ptcFor(alias: string, signal?: AbortSignal): Promise<PtcLink>;
     /** Dial one PTC helper link, deploying the PTC-capable helper build first. */
     private openPtc;
     /**
@@ -412,6 +419,10 @@ export declare class RemoteWorlds {
     private openRpc;
     /** The error a `dropHost`-cancelled dial rejects with (never counted as a failure). */
     private dialCancelled;
+    private ptcDialCancelled;
+    /** Fail fast while an alias's PTC dials are cooling down; never affects ordinary RPC. */
+    private assertPtcDialAllowed;
+    private notePtcDialFailure;
     /** Fail fast while an alias is inside its cooldown; the cooldown never dials. */
     private assertDialAllowed;
     private noteDialFailure;

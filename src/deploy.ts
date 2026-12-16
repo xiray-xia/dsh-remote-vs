@@ -611,6 +611,14 @@ export interface PushReport {
 export interface PushOptions {
   /** Pin an exact helper version; default resolves the newest cached build. */
   version?: string
+  /**
+   * Leave the host's existing deploy record untouched when this attempt fails.
+   *
+   * The PTC runtime auto-deploys its own helper build on demand; a failure
+   * there says nothing about the ordinary helper the host may already run, so
+   * it must not overwrite that working deploy record with a failed ledger.
+   */
+  preserveDeployOnFailure?: boolean
 }
 
 /**
@@ -624,28 +632,29 @@ export async function pushPipeline(
   opts: PushOptions = {},
 ): Promise<PushReport> {
   const started = Date.now()
+  const recordFailure = opts.preserveDeployOnFailure !== true
   const probed = await probe(pool, alias)
   if (!probed.ok) {
     const detail = `probe failed: ${probed.error ?? 'unknown'}`
-    store.setDeploy(alias, failedState(store, alias, PROBE_ARTIFACT, detail))
+    if (recordFailure) store.setDeploy(alias, failedState(store, alias, PROBE_ARTIFACT, detail))
     return { alias, probe: probed, action: 'failed', previous: null, installed: null, detail }
   }
   const home = (probed.home ?? '').trim()
   if (home === '') {
     const detail = 'probe did not report $HOME'
-    store.setDeploy(alias, failedState(store, alias, PROBE_ARTIFACT, detail))
+    if (recordFailure) store.setDeploy(alias, failedState(store, alias, PROBE_ARTIFACT, detail))
     return { alias, probe: probed, action: 'failed', previous: null, installed: null, detail }
   }
   const helper = pickCached(probed.platform, opts.version)
   if (helper === undefined) {
     if (opts.version !== undefined && opts.version !== '') {
       const detail = `no cached helper ${opts.version}/${probed.platform} in $DSH_HOME/dsh-remote-helpers/`
-      store.setDeploy(alias, failedState(store, alias, PROBE_ARTIFACT, detail))
+      if (recordFailure) store.setDeploy(alias, failedState(store, alias, PROBE_ARTIFACT, detail))
       return { alias, probe: probed, action: 'failed', previous: null, installed: null, detail }
     }
-    return pushProbeBundle(pool, store, alias, probed, home, started)
+    return pushProbeBundle(pool, store, alias, probed, home, started, recordFailure)
   }
-  return pushHelper(pool, store, alias, probed, home, helper, started)
+  return pushHelper(pool, store, alias, probed, home, helper, started, recordFailure)
 }
 
 /** Legacy path: probe-bundle marker only (no cached helper for the platform). */
@@ -656,6 +665,7 @@ async function pushProbeBundle(
   probed: RemoteProbe,
   home: string,
   started: number,
+  recordFailure: boolean,
 ): Promise<PushReport> {
   const previous = await readRemoteManifest(pool, alias)
   const hash = manifestHashOf(PROBE_ARTIFACT, undefined)
@@ -675,7 +685,7 @@ async function pushProbeBundle(
     return { alias, probe: probed, action: 'pushed', previous, installed: manifest, detail }
   } catch (error) {
     const detail = `push failed: ${error instanceof Error ? error.message : String(error)}`
-    store.setDeploy(alias, failedState(store, alias, PROBE_ARTIFACT, detail))
+    if (recordFailure) store.setDeploy(alias, failedState(store, alias, PROBE_ARTIFACT, detail))
     return { alias, probe: probed, action: 'failed', previous, installed: null, detail }
   }
 }
@@ -734,6 +744,7 @@ async function pushHelper(
   home: string,
   helper: HelperCacheEntry,
   started: number,
+  recordFailure: boolean,
 ): Promise<PushReport> {
   const artifact = `dsh-ssh-helper/${helper.version}`
   const helperRef = { kind: 'executable' as const, version: helper.version, sha256: helper.binarySha256, platform: helper.platform }
@@ -819,7 +830,7 @@ async function pushHelper(
     return { alias, probe: probed, action: 'pushed', previous, installed: manifest, detail }
   } catch (error) {
     const detail = `push failed: ${error instanceof Error ? error.message : String(error)}`
-    store.setDeploy(alias, failedState(store, alias, artifact, detail))
+    if (recordFailure) store.setDeploy(alias, failedState(store, alias, artifact, detail))
     // Keep the live helper dir and any `.old` backup: a failed push must not
     // leave the host without the version it already had. If the swap died
     // between `mv live .old` and `mv next live`, the backup is moved back here

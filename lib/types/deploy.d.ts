@@ -226,6 +226,14 @@ export interface PushReport {
 export interface PushOptions {
     /** Pin an exact helper version; default resolves the newest cached build. */
     version?: string;
+    /**
+     * Leave the host's existing deploy record untouched when this attempt fails.
+     *
+     * The PTC runtime auto-deploys its own helper build on demand; a failure
+     * there says nothing about the ordinary helper the host may already run, so
+     * it must not overwrite that working deploy record with a failed ledger.
+     */
+    preserveDeployOnFailure?: boolean;
 }
 /**
  * Run the version-aware push: probe -> resolve helper (or probe-bundle

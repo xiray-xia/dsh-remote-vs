@@ -113,6 +113,14 @@ interface DialAttempt {
   readonly conns: Set<RpcConnection>
 }
 
+/** Consecutive dial failures for one alias, with the cooldown they earn. */
+interface DialFailure {
+  failures: number
+  retryAt: number
+  lastFailureAt: number
+  reason: string
+}
+
 /** Untyped provide: 'ssh' has no Context key in compositions without official dsh-ssh. */
 function provideRaw(ctx: Context, name: string, value: unknown): void {
   (ctx as unknown as { provide(name: string, value: unknown): void }).provide(name, value)
@@ -144,6 +152,49 @@ const DIAL_BACKOFF_CAP_MS = 30_000
  */
 const DIAL_IMMEDIATE_RETRIES = 2
 
+function signalAbortError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error ? signal.reason : new Error('operation aborted')
+}
+
+function signalAborted(signal: AbortSignal | undefined): signal is AbortSignal {
+  return signal?.aborted === true
+}
+
+/**
+ * Wait for a shared dial without letting a caller's abort hang the caller.
+ *
+ * The shared dial owns its own lifetime (other callers may await it), so an
+ * abort stops only this observation. The underlying promise still has its own
+ * handlers and will settle normally.
+ */
+function raceSignal<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal === undefined) return work
+  if (signal.aborted) return Promise.reject(signalAbortError(signal))
+  return new Promise<T>((resolve, reject) => {
+    let finished = false
+    const onAbort = (): void => {
+      if (finished) return
+      finished = true
+      reject(signalAbortError(signal))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    work.then(
+      value => {
+        if (finished) return
+        finished = true
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      error => {
+        if (finished) return
+        finished = true
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
 export class RemoteWorlds {
   private readonly rpcs = new Map<string, Promise<RpcConnection>>()
   /**
@@ -152,6 +203,8 @@ export class RemoteWorlds {
    * handles, while ordinary fs/sandbox callers stay on the existing link.
    */
   private readonly ptcLinks = new Map<string, Promise<PtcLink>>()
+  /** The cancel token of each installed PTC dial, including waiters sharing it. */
+  private readonly ptcDialAttempts = new WeakMap<Promise<PtcLink>, DialAttempt>()
   /**
    * Aliases whose helper connection is still being dialed.
    *
@@ -179,7 +232,12 @@ export class RemoteWorlds {
   private readonly fsReady = new Map<string, FsView>()
   private readonly procs = new Map<string, SshProcRuntime>()
   /** Consecutive dial failures per alias; while the cooldown is set, no dial is attempted. */
-  private readonly dialFailures = new Map<string, { failures: number; retryAt: number; lastFailureAt: number; reason: string }>()
+  private readonly dialFailures = new Map<string, DialFailure>()
+  /**
+   * PTC helper dial failures are tracked separately: a failed PTC helper
+   * cannot cool down or otherwise affect the ordinary Remote helper lane.
+   */
+  private readonly ptcDialFailures = new Map<string, DialFailure>()
   private readonly platform: NodeJS.Platform
 
   constructor(
@@ -615,7 +673,7 @@ export class RemoteWorlds {
         ...rewritten.sessionId === undefined ? {} : { sessionId: rewritten.sessionId },
       },
     }
-    const link = await this.ptcFor(route.alias)
+    const link = await this.ptcFor(route.alias, signal)
     return this.confineWith(link.conn, params, signal)
   }
 
@@ -819,6 +877,7 @@ export class RemoteWorlds {
     // Host edit/delete: what failed before says nothing about the new
     // coordinates, so the dial cooldown starts over too.
     this.dialFailures.delete(alias)
+    this.ptcDialFailures.delete(alias)
     // Cancel every in-flight dial for this alias FIRST: a handshake still waiting
     // for ready/exec/hello must stop now, not wait out its deadline while the
     // rest of this method runs. Marking `cancelled` also stops a dial that is
@@ -1013,31 +1072,67 @@ export class RemoteWorlds {
    * the normal versioned path while the existing `rpcs` connection keeps using
    * whatever build it already dialed; only PTC sessions pay the redeploy.
    */
-  async ptcFor(alias: string): Promise<PtcLink> {
-    for (;;) {
+  async ptcFor(alias: string, signal?: AbortSignal): Promise<PtcLink> {
+    if (signalAborted(signal)) throw signalAbortError(signal)
+    for (let retry = 0; ; retry += 1) {
+      if (signalAborted(signal)) throw signalAbortError(signal)
       let pending = this.ptcLinks.get(alias)
       if (pending === undefined) {
-        pending = this.openPtc(alias)
+        this.assertPtcDialAllowed(alias)
+        const attempt: DialAttempt = { alias, cancelled: false, conns: new Set() }
+        const started = attempt
+        this.dialAttempts.add(started)
+        pending = this.openPtc(alias, started)
         this.ptcLinks.set(alias, pending)
+        this.ptcDialAttempts.set(pending, started)
         const settled = pending
-        void settled.catch(() => {
-          if (this.ptcLinks.get(alias) === settled) this.ptcLinks.delete(alias)
-        })
+        void settled.then(
+          link => {
+            this.dialAttempts.delete(started)
+            if (started.cancelled) void link.conn.dispose().catch(() => undefined)
+          },
+          error => {
+            this.dialAttempts.delete(started)
+            if (this.ptcLinks.get(alias) === settled) this.ptcLinks.delete(alias)
+            if (!started.cancelled) this.notePtcDialFailure(alias, error)
+          },
+        )
       }
-      const link = await pending
-      if (link.conn.alive) return link
+      const dial = this.ptcDialAttempts.get(pending)
+      let link: PtcLink
+      try {
+        link = await raceSignal(pending, signal)
+      } catch (error) {
+        if (dial?.cancelled === true) throw this.ptcDialCancelled(alias)
+        throw error
+      }
+      if (dial?.cancelled === true) {
+        void link.conn.dispose().catch(() => undefined)
+        throw this.ptcDialCancelled(alias)
+      }
+      if (link.conn.alive) {
+        this.ptcDialFailures.delete(alias)
+        return link
+      }
       if (this.ptcLinks.get(alias) === pending) this.ptcLinks.delete(alias)
       void link.conn.dispose().catch(() => undefined)
+      if (retry >= DIAL_IMMEDIATE_RETRIES) {
+        const detail = `PTC helper connection for ${alias} closed right after dialing`
+        this.notePtcDialFailure(alias, new Error(detail))
+        throw new Error(`${detail} after ${retry + 1} attempt(s)`)
+      }
     }
   }
 
   /** Dial one PTC helper link, deploying the PTC-capable helper build first. */
-  private async openPtc(alias: string): Promise<PtcLink> {
+  private async openPtc(alias: string, attempt: DialAttempt): Promise<PtcLink> {
+    if (attempt.cancelled) throw this.ptcDialCancelled(alias)
     const entry: RemoteHostEntry = this.deps.store.require(alias)
     let deploy = entry.deploy
     let platform = deploy?.helper?.platform ?? ''
     if (platform === '') {
       const probed = await probe(this.deps.pool, alias)
+      if (attempt.cancelled) throw this.ptcDialCancelled(alias)
       if (!probed.ok || probed.platform === 'unknown' || probed.platform === '') {
         throw new Error(`PTC helper for ${alias}: cannot determine remote platform (${probed.error ?? 'probe failed'})`)
       }
@@ -1059,7 +1154,11 @@ export class RemoteWorlds {
       || home === undefined
       || home === ''
     ) {
-      const report = await pushPipeline(this.deps.pool, this.deps.store, alias, { version: cached.version })
+      const report = await pushPipeline(this.deps.pool, this.deps.store, alias, {
+        version: cached.version,
+        preserveDeployOnFailure: true,
+      })
+      if (attempt.cancelled) throw this.ptcDialCancelled(alias)
       if (report.action === 'failed') {
         throw new Error(`PTC helper deploy for ${alias} failed: ${report.detail}`)
       }
@@ -1080,11 +1179,12 @@ export class RemoteWorlds {
       throw new Error(`PTC helper for ${alias}: invalid helper coordinates`)
     }
     const helperPath = `${home}/.dsh-helpers/dsh-ssh-helper-${helper.version}-${platform}/dsh-ssh-helper`
+    if (attempt.cancelled) throw this.ptcDialCancelled(alias)
     // This is a NEW dial of the PTC helper. The ordinary `rpcs` connection is
     // untouched: an already-open fs/sandbox link keeps its helper process, and
     // the PTC link owns its own SSH client, lease and control streams.
     const conn = new RpcConnection({
-      entry,
+      entry: this.deps.store.require(alias),
       helperPath,
       helperHash: helper.sha256,
       workspace: home,
@@ -1093,8 +1193,14 @@ export class RemoteWorlds {
       hostVerifier: this.deps.pool.hostVerifierFor(alias),
       makeClient: this.deps.makeClient,
     })
+    attempt.conns.add(conn)
     try {
       const hello = await conn.ready
+      attempt.conns.delete(conn)
+      if (attempt.cancelled) {
+        await conn.dispose().catch(() => undefined)
+        throw this.ptcDialCancelled(alias)
+      }
       return {
         conn,
         workerPath: hello.executable,
@@ -1105,6 +1211,7 @@ export class RemoteWorlds {
         platform,
       }
     } catch (error) {
+      attempt.conns.delete(conn)
       await conn.dispose().catch(() => undefined)
       throw error
     }
@@ -1230,6 +1337,39 @@ export class RemoteWorlds {
   /** The error a `dropHost`-cancelled dial rejects with (never counted as a failure). */
   private dialCancelled(alias: string): Error {
     return new Error(`helper RPC dial for ${alias} was cancelled because the host was updated or removed`)
+  }
+
+  private ptcDialCancelled(alias: string): Error {
+    return new Error(`PTC helper dial for ${alias} was cancelled because the host was updated or removed`)
+  }
+
+  /** Fail fast while an alias's PTC dials are cooling down; never affects ordinary RPC. */
+  private assertPtcDialAllowed(alias: string): void {
+    const state = this.ptcDialFailures.get(alias)
+    if (state === undefined) return
+    const remaining = state.retryAt - Date.now()
+    if (remaining <= 0) return
+    if (this.deps.store.require(alias).updatedAt > state.lastFailureAt) {
+      this.ptcDialFailures.delete(alias)
+      return
+    }
+    throw new Error(
+      `PTC helper for ${alias} is cooling down for ${Math.ceil(remaining / 1000)}s after `
+      + `${state.failures} consecutive failure(s): ${state.reason}`,
+    )
+  }
+
+  private notePtcDialFailure(alias: string, error: unknown): void {
+    const failures = (this.ptcDialFailures.get(alias)?.failures ?? 0) + 1
+    const now = Date.now()
+    this.ptcDialFailures.set(alias, {
+      failures,
+      retryAt: now + (failures <= 1
+        ? 0
+        : Math.min(DIAL_BACKOFF_BASE_MS * 2 ** Math.min(failures - 2, 5), DIAL_BACKOFF_CAP_MS)),
+      lastFailureAt: now,
+      reason: error instanceof Error ? error.message : String(error),
+    })
   }
 
   /** Fail fast while an alias is inside its cooldown; the cooldown never dials. */

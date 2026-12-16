@@ -93,7 +93,7 @@ class PtcSandboxProvider {
       return this.local.confine(argv, policy, signal)
     }
     if (worlds === undefined) throw new Error('remote PTC sandbox: remoteWorlds service is unavailable')
-    const link = await worlds.ptcFor(route.alias)
+    const link = await worlds.ptcFor(route.alias, signal)
     // Replace only our launch marker; a sandbox wrapper never contains it, so
     // this is a no-op for the already-confined argv.
     const target = argv.map(arg => arg === PTC_WORKER_PLACEHOLDER ? link.workerPath : arg)
@@ -180,15 +180,11 @@ class RemotePtcRuntime extends PtcRuntime {
   private resolveSide(directory: string | undefined): { side: Side; remoteCwd?: string } {
     const worlds = this.worlds()
     if (directory === undefined || directory.trim() === '' || worlds === undefined) return { side: 'local' }
-    try {
-      const route = worlds.world(directory, `PTC runtime @ ${directory}`)
-      if (route.kind !== 'remote') return { side: 'local' }
-      return { side: 'remote', remoteCwd: worlds.toRemotePath(route, directory) }
-    } catch {
-      // Tombstoned cwd: let the inner runtime fail closed or the tool call
-      // report the route error; local is a safe fallback for a missing route.
-      return { side: 'local' }
-    }
+    // Let routing errors (notably a tombstoned alias cwd) reach the tool call
+    // directly instead of turning them into a later worker-exit/cleanup error.
+    const route = worlds.world(directory, `PTC runtime @ ${directory}`)
+    if (route.kind !== 'remote') return { side: 'local' }
+    return { side: 'remote', remoteCwd: worlds.toRemotePath(route, directory) }
   }
 
   override resolve(request: PtcRunRequest): PtcRunSpec {
