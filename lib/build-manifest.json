@@ -4,7 +4,7 @@
   "note": "Written by `pnpm run build`; `node build-manifest.mjs --check` verifies src/ and lib/ still match.",
   "inputs": {
     "algorithm": "sha256",
-    "digest": "111906d94302a5cdce84b6be3ce4aa35dc82cb49572c1fd0c0b2f4ae80e40f86",
+    "digest": "c117b0e67748d599c3b1be2314a98cf98fb4a6ea3860959af48fcfde13b3b61c",
     "count": 202,
     "files": {
       "build-manifest.mjs": "2735166590ef7d4de5c35fc0b2d678413d7c0294f080c2107776207d63ee7382",
@@ -176,7 +176,7 @@
       "src/p2/file-refs.ts": "29a0a8b00a0ec9e6a16d3753a7ac9152f3b2e0a48acdcf364795e5cf3b47cb4d",
       "src/p2/helper-rpc.ts": "39eb9ec513cd2c645a8aad9a41ad5b09693b6424f8bf3a4c8a413e0b8aee2bd9",
       "src/p2/in-flight-gate.ts": "902006c0c28b5b7982c4fe83089bfdbe0ea78cfbd7dd22f7e52af48445928305",
-      "src/p2/ptc-process.ts": "163b809db60049a1037257d6454187de393d12555beaa48f4f1254a6aa3163e7",
+      "src/p2/ptc-process.ts": "a56f95c0fb349046a8cdb14939fd06d5ba6160b0a9cce94429cefcecae829fd6",
       "src/p2/remote-sandbox.ts": "f753cbd88d3500342c3c269a431f2f709b55d53d33f4cc6de3a41ef140f841f6",
       "src/p2/router-fs.ts": "bdadfa720ed8e4fd912c8d8c73a9d4dd73c34d1c2055ea006e26eb8329cc9888",
       "src/p2/router-refs.ts": "740733690ce9e16db2683ec79c23e3bac1c856239592d1695dedbfa86b178b27",
@@ -213,14 +213,14 @@
   },
   "outputs": {
     "algorithm": "sha256",
-    "digest": "6567ee765c0929090a288207d4d4955b31358f8c9bb976ff517db09483b96601",
+    "digest": "6fa158effb8915504122a7f79418a0ba5c10a2f25b9ce5f633a9e3594f1efb00",
     "count": 203,
     "excluded": [
       "lib/build-manifest.json",
       "lib/**/*.map"
     ],
     "files": {
-      "lib/client.js": "e3fdbbf3d88669a0daba63addabd88aa492652d92fc9984a9935b8ed40b0b4ca",
+      "lib/client.js": "b3e1c16787806cbe4e933f08b13562f8abd04df87a56f2e914a0dec1de7bb4fb",
       "lib/index.js": "de3e5eb09c9a762baa9de297fa8a65daf270ed0bbc007c5f6a96cfa2880dffc1",
       "lib/p2-bridge-refs.js": "ad22b8c37cf801d7a4383047892eb494d15c95b3085b1c46dbafec03a0c54283",
       "lib/p2-bridge.js": "e110694b662fcf8e0440b95823db8f3470f6e048e331b3c6f9bfb8bdc8902bc6",
@@ -229,7 +229,7 @@
       "lib/p2-router-spill.js": "67e081978eb13a38601b4b8d1b16c55f902d945a7533b563081fc3abc3c8e0f6",
       "lib/p2-router-subprocess.js": "b04201afae5bd7d0854b928b652d7d18fff649e2af30d9c794a1b400db0f1280",
       "lib/p2-shell-bash.js": "4b1959a937f99c2f35af6728c3e39393ed7ec7bd91c171199a05fc38ce89d701",
-      "lib/ptc-runtime.js": "aa84eb4742b39a3567743ac48341b11d1aa470f7c0e9822a36a293c90ee91303",
+      "lib/ptc-runtime.js": "66a75a2ae985d2ce171319080c2bac034939985e7241a4f1dab919465a7e644a",
       "lib/types/archive.d.ts": "92365ed58b6d5eaec842eaa1616d90930633e3f321ce0ca78cbdb78aeb79eb1a",
       "lib/types/changes/recorder.d.ts": "bf55fa187573dda247a78fdd757c3edbc08baf704f871f59ec364dee1ccc8373",
       "lib/types/changes/status.d.ts": "f26a579d68fdaf91b37509edb082af4537105f102dc96b6a8cfd7f2bdc67929d",
@@ -392,7 +392,7 @@
       "lib/types/p2/file-refs.d.ts": "ab49cbda221b2158cc8560fe00fdfa9f8e55f72b8c384df079da73310dfdbb08",
       "lib/types/p2/helper-rpc.d.ts": "4bf079931e8bd24e8c70cae5ec6513003262ebb17f71a65477e5b6a6cd977a36",
       "lib/types/p2/in-flight-gate.d.ts": "47e69cb9f0d6847b3489ca57aca3479a6f8f325dd8fc587092160bf9ba4bfdaa",
-      "lib/types/p2/ptc-process.d.ts": "e04626c5a36be045d5d2f22434b4f9da02e76cf852d7c081407d0ce281e70fc1",
+      "lib/types/p2/ptc-process.d.ts": "04d23f7eb7cecb3f551afc40260be387821229dac5324155b528922ef9eb0407",
       "lib/types/p2/remote-sandbox.d.ts": "626cfcf7b66de4440698c0ce378c0e6c604214668bbf6ec777d266d7087631bd",
       "lib/types/p2/router-fs.d.ts": "a7710d5d9f79bd09d164754f957a367bfcc448ddce3b06374978fc15f3d51364",
       "lib/types/p2/router-refs.d.ts": "d1eea31d1b264064d5b674c1c6690850bac65cf4ab97b309b187f3ab548f9f27",

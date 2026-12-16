@@ -37,6 +37,8 @@ export declare class PtcRemoteProcess implements SubprocessHandle {
     readonly done: Promise<SubprocessOutcome>;
     private readonly outcome;
     private readonly setupAbort;
+    /** Authenticated remote streams opened for this worker (failed-run cleanup). */
+    private readonly remoteStreams;
     /**
      * Resolves true once `process.start` succeeded, or false when startup
      * failed/settled before a process existed. Never rejects: `waitForExit`

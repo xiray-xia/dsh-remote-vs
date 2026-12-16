@@ -134,6 +134,8 @@ export class PtcRemoteProcess implements SubprocessHandle {
 
   private readonly outcome = withResolvers<SubprocessOutcome>()
   private readonly setupAbort = new AbortController()
+  /** Authenticated remote streams opened for this worker (failed-run cleanup). */
+  private readonly remoteStreams: Duplex[] = []
   /**
    * Resolves true once `process.start` succeeded, or false when startup
    * failed/settled before a process existed. Never rejects: `waitForExit`
@@ -184,16 +186,14 @@ export class PtcRemoteProcess implements SubprocessHandle {
     }
     const id = this.processId
     const conn = this.conn
-    if (id === undefined || conn === undefined) {
-      throw new Error('PTC worker started without helper process coordinates')
-    }
+    if (id === undefined || conn === undefined || !conn.alive) return false
     try {
       return await conn.request('process.wait', { id }, z.boolean(), signal, true)
-    } catch (error) {
-      // SubprocessHandle.waitForExit contract: abort means "not observed",
-      // not a provider failure.
-      if (isAborted(signal)) return false
-      throw error
+    } catch {
+      // NodePtcRuntime's terminateProcess awaits this without a catch. A
+      // transport/provider failure here must not leave cleanupPending set
+      // forever; false means the managed range could not be observed.
+      return false
     }
   }
 
@@ -228,9 +228,17 @@ export class PtcRemoteProcess implements SubprocessHandle {
     const failure = error instanceof Error ? error : new Error(String(error))
     if (!this.hasStarted) this.startState.resolve(false)
     this.outcome.reject(failure)
-    for (const stream of [this.stdout, this.stderr, this.control]) {
-      if (!stream.destroyed) stream.destroy(failure)
+    for (const stream of this.remoteStreams) {
+      if (!stream.destroyed) stream.destroy()
     }
+    // Hand NodePtcRuntime clean EOF instead of error-destroying the local
+    // output streams. `terminateProcess()` drains them, and a destroyed stream
+    // reports `drainOutput() === false`, which masks abort/timeout with a
+    // generic "did not drain cleanly" worker-exit.
+    for (const stream of [this.stdout, this.stderr]) {
+      if (!stream.destroyed && !stream.writableEnded) stream.end()
+    }
+    if (!this.control.destroyed) this.control.destroy(failure)
   }
 
   private resolve(outcome: SubprocessOutcome): void {
@@ -241,7 +249,6 @@ export class PtcRemoteProcess implements SubprocessHandle {
 
   private async run(): Promise<void> {
     let preparedId: string | undefined
-    const remoteStreams: Duplex[] = []
     try {
       const link = await this.worlds.ptcFor(this.alias, this.setupAbort.signal)
       this.conn = link.conn
@@ -293,7 +300,7 @@ export class PtcRemoteProcess implements SubprocessHandle {
               ? this.setupAbort.signal.reason
               : new Error('PTC worker terminated before start')
           }
-          remoteStreams.push(stream)
+          this.remoteStreams.push(stream)
           return stream
         })
       let stdout: Duplex
@@ -307,9 +314,6 @@ export class PtcRemoteProcess implements SubprocessHandle {
         ])
       } catch (error) {
         discardOpened = true
-        for (const stream of remoteStreams) {
-          if (!stream.destroyed) stream.destroy()
-        }
         throw error
       }
       if (this.terminated || this.setupAbort.signal.aborted) {
@@ -330,8 +334,8 @@ export class PtcRemoteProcess implements SubprocessHandle {
       // held back behind that scheduling.
       stdout.resume()
       stderr.resume()
-      stdout.on('error', (error: Error) => { if (!this.stdout.destroyed) this.stdout.destroy(error) })
-      stderr.on('error', (error: Error) => { if (!this.stderr.destroyed) this.stderr.destroy(error) })
+      stdout.on('error', (error: Error) => { this.fail(error) })
+      stderr.on('error', (error: Error) => { this.fail(error) })
       await link.conn.request('process.start', { id: prepared.id }, startSchema, this.setupAbort.signal)
       this.hasStarted = true
       this.startState.resolve(true)
@@ -348,9 +352,6 @@ export class PtcRemoteProcess implements SubprocessHandle {
       if (preparedId !== undefined && this.conn !== undefined) {
         void this.conn.request('process.terminate', { id: preparedId }, z.null(), AbortSignal.timeout(15_000))
           .catch(() => undefined)
-      }
-      for (const stream of remoteStreams) {
-        if (!stream.destroyed) stream.destroy()
       }
       this.fail(error)
     }
