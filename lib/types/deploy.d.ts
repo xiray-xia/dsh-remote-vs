@@ -48,6 +48,11 @@ export interface HelperCacheEntry {
     binarySha256: string;
     protocol: number;
     nodeVersion: string;
+    /**
+     * PTC worker bootstrap protocol embedded in this build. Older helpers may
+     * omit it; a build that carries it can serve as the PTC worker process.
+     */
+    ptcBootstrapProtocol?: number;
 }
 /**
  * Charset for a cached helper version.
@@ -149,6 +154,23 @@ export declare function compareHelperVersions(left: string, right: string): numb
  * then fail the runtime handshake, so it is not a candidate at all.
  */
 export declare function pickCached(platform: string, version?: string, expectedProtocol?: number): HelperCacheEntry | undefined;
+/**
+ * Smallest embedded PTC worker protocol this plugin can drive.
+ *
+ * The host runtime (`@deepseek-ai/dsh-ptc-runtime-node`) speaks protocol 6;
+ * a helper built before DSH 0.3.0 embeds protocol 5 and must be rebuilt.
+ */
+export declare const PTC_BOOTSTRAP_PROTOCOL = 6;
+/** True when a cached helper build carries a compatible embedded PTC worker. */
+export declare function helperSupportsPtc(entry: HelperCacheEntry): boolean;
+/**
+ * Newest cached helper that can run the embedded PTC worker.
+ *
+ * The PTC helper connection pins this build (and its version path) separately
+ * from the ordinary fs/sandbox connection, so an older deployed helper keeps
+ * serving existing Remote sessions until their own reconnect.
+ */
+export declare function pickPtcHelper(platform: string, dir?: string): HelperCacheEntry | undefined;
 /**
  * Wire protocol of the helper build a deploy record points at, when this machine
  * still has that build cached.

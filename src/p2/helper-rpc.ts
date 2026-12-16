@@ -6,8 +6,10 @@
  */
 import { Client, type ClientChannel } from 'ssh2'
 import { readFileSync } from 'node:fs'
+import { connect as tlsConnect, type TLSSocket } from 'node:tls'
+import type { Duplex } from 'node:stream'
 import { SshRpcPeer, SSH_PROTOCOL_VERSION } from '@deepseek-ai/dsh-ssh/protocol'
-import { helloSchema } from '@deepseek-ai/dsh-ssh/schemas'
+import { helloSchema, type SshStreamEndpoint } from '@deepseek-ai/dsh-ssh/schemas'
 import { z } from 'zod'
 import type { RemoteHostEntry } from '../protocol.ts'
 import type { RoutedDial } from '../pool.ts'
@@ -61,6 +63,14 @@ export interface RpcHello {
   hash: string
   platform: string
   nodeVersion: string
+  /** Root the helper creates its per-process stream endpoints under. */
+  root: string
+  /** Remote default workspace the helper resolved at hello. */
+  workspace: string
+  /** Remote executable that runs the helper (and its embedded PTC worker). */
+  executable: string
+  /** Present only when the client supplied a PTC bootstrap script. */
+  bootstrapHash?: string
 }
 
 /**
@@ -153,7 +163,92 @@ const READ_ONLY_METHODS = new Set([
   // sandbox provider for an argv. Nothing on the host changes, so a stalled
   // reply may be retried like any other read.
   'sandbox',
+  // Process observation is side-effect free; `process.prepare`/`start` and
+  // `process.terminate` stay mutating and are never replayed.
+  'process.done',
+  'process.wait',
 ])
+
+/**
+ * TLS-PSK parameters for helper process streams.
+ *
+ * Mirrors the official `dsh-ssh` stream authentication: the per-stream
+ * capability is a 256-bit pre-shared key, never sent as plaintext; the channel
+ * from SSH is only a carrier. The helper's listening socket requires this
+ * handshake before it exposes the endpoint to the process.
+ */
+const PTC_STREAM_TLS = {
+  ciphers: 'PSK-AES256-GCM-SHA384',
+  minVersion: 'TLSv1.2',
+  maxVersion: 'TLSv1.2',
+} as const
+
+/** Authenticate one forwarded socket with its stream capability. */
+async function authenticatePtcStream(
+  socket: ClientChannel,
+  capability: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<TLSSocket> {
+  if (signal?.aborted === true) {
+    socket.destroy()
+    signal.throwIfAborted()
+  }
+  const stream = tlsConnect({
+    ...PTC_STREAM_TLS,
+    socket,
+    rejectUnauthorized: true,
+    pskCallback: () => ({ psk: Buffer.from(capability, 'hex'), identity: 'dsh-stream' }),
+    // PSK proves the peer; no certificate or hostname exists to check.
+    checkServerIdentity: () => undefined,
+  })
+  const abort = (): void => {
+    stream.destroy(signal?.reason instanceof Error ? signal.reason : new Error(String(signal?.reason)))
+    socket.destroy()
+  }
+  signal?.addEventListener('abort', abort, { once: true })
+  try {
+    await new Promise<void>((resolve, reject) => {
+      let settled = false
+      const cleanup = (): void => {
+        stream.off('secureConnect', secured)
+        stream.off('error', failed)
+        stream.off('close', closed)
+        signal?.removeEventListener('abort', abort)
+        clearTimeout(timer)
+      }
+      const secured = (): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        try {
+          stream.disableRenegotiation()
+        } catch {
+          // Older Node builds may not expose the method; the PSK suite is fixed.
+        }
+        stream.pause()
+        resolve()
+      }
+      const failed = (error: Error): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(error)
+      }
+      const closed = (): void => { failed(new Error('PTC stream closed during authentication')) }
+      const timer = setTimeout(() => { failed(new Error('PTC stream authentication timed out')) }, timeoutMs)
+      timer.unref()
+      stream.once('secureConnect', secured)
+      stream.once('error', failed)
+      stream.once('close', closed)
+    })
+    return stream
+  } catch (error) {
+    stream.destroy()
+    socket.destroy()
+    throw error
+  }
+}
 
 /** The helper did not answer in time — a stall, not a refusal. */
 class HelperTimeoutError extends Error {
@@ -199,6 +294,10 @@ export class RpcConnection {
   private heartbeat: ReturnType<typeof setTimeout> | undefined
   private dead: Error | undefined
   private disposed = false
+  /** Verified hello facts; retained for PTC worker/stream consumers. */
+  private helloInfo: RpcHello | undefined
+  /** Forwarded stream sockets (raw SSH channels and their TLS wrappers). */
+  private readonly streams = new Set<Duplex>()
   /**
    * Aborted by `dispose()` only. Every wait of a live handshake races this, so
    * a dispose during a dial (SSH ready, exec or hello) settles at once instead
@@ -257,6 +356,11 @@ export class RpcConnection {
     return this.stderrTail.trim()
   }
 
+  /** Verified hello facts, or undefined until the handshake finishes. */
+  get info(): RpcHello | undefined {
+    return this.helloInfo
+  }
+
   /**
    * How many helper calls are in flight right now.
    *
@@ -274,8 +378,20 @@ export class RpcConnection {
     return this.readyPromise
   }
 
-  /** Send one helper operation (mirrors SshConnection.request for fs-ssh). */
-  async request<T>(method: string, params: unknown, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
+  /**
+   * Send one helper operation (mirrors SshConnection.request for fs-ssh).
+   *
+   * `wait` is the official long-observation mode: the ordinary 30 s stall
+   * deadline is skipped and only the caller's signal bounds the call. PTC's
+   * `process.done`/`process.wait` may legitimately last minutes.
+   */
+  async request<T>(
+    method: string,
+    params: unknown,
+    schema: z.ZodType<T>,
+    signal?: AbortSignal,
+    wait = false,
+  ): Promise<T> {
     const mutating = !READ_ONLY_METHODS.has(method)
     let attempt = 0
     for (;;) {
@@ -294,7 +410,8 @@ export class RpcConnection {
         // concurrent caller already reconnected must not invalidate the NEW dial.
         const generation = this.generation
         try {
-          return await this.withDeadline(peer.request(method, params, schema, signal), method, mutating)
+          const work = peer.request(method, params, schema, signal)
+          return await (wait ? work : this.withDeadline(work, method, mutating))
         } catch (error) {
           // A caller abort is the caller's decision — never retry it.
           if (!(error instanceof HelperTimeoutError)) throw error
@@ -312,6 +429,82 @@ export class RpcConnection {
       } finally {
         this.gate.release()
       }
+    }
+  }
+
+  /**
+   * Open one authenticated helper process stream.
+   *
+   * The helper creates a private Unix socket per PTY/pipe-capability pair and
+   * expects the client to connect a TLS-PSK channel before it starts the
+   * process. This transport uses ssh2's `direct-streamlocal@openssh.com`
+   * forwarding (no OpenSSH CLI, keeping the Windows-native design); the
+   * helper-side socket authentication is the same PSK handshake the official
+   * `dsh-ssh` client performs.
+   *
+   * @param endpoint - helper-issued path and 256-bit capability.
+   * @param signal - cancellation of forwarding and TLS authentication.
+   * @returns an authenticated, paused duplex stream.
+   */
+  async connectStream(endpoint: SshStreamEndpoint, signal?: AbortSignal): Promise<TLSSocket> {
+    await this.ready
+    const hello = this.helloInfo
+    const conn = this.conn
+    if (hello === undefined || conn === undefined || this.dead !== undefined || this.disposed) {
+      throw this.dead ?? new Error('helper RPC is not connected')
+    }
+    const remote = endpoint.path
+    if (!remote.startsWith(`${hello.root}/`) || /[:\r\n\0]/u.test(remote)) {
+      throw new Error('helper returned an invalid stream path')
+    }
+    const generation = this.generation
+    signal?.throwIfAborted()
+    const channel = await new Promise<ClientChannel>((resolve, reject) => {
+      let settled = false
+      const abort = (): void => {
+        if (settled) return
+        settled = true
+        reject(signal?.reason instanceof Error ? signal.reason : new Error(String(signal?.reason)))
+      }
+      if (signal?.aborted === true) {
+        abort()
+        return
+      }
+      signal?.addEventListener('abort', abort, { once: true })
+      try {
+        conn.openssh_forwardOutStreamLocal(remote, (error, stream) => {
+          if (settled) {
+            stream?.destroy()
+            return
+          }
+          settled = true
+          signal?.removeEventListener('abort', abort)
+          if (error !== undefined && error !== null) reject(error)
+          else resolve(stream)
+        })
+      } catch (error) {
+        if (!settled) {
+          settled = true
+          signal?.removeEventListener('abort', abort)
+          reject(error instanceof Error ? error : new Error(String(error)))
+        }
+      }
+    })
+    this.streams.add(channel)
+    channel.once('close', () => this.streams.delete(channel))
+    channel.on('error', () => undefined)
+    try {
+      const stream = await authenticatePtcStream(channel, endpoint.capability, CONNECT_READY_TIMEOUT_MS, signal)
+      if (generation !== this.generation || this.disposed) {
+        stream.destroy()
+        throw this.dead ?? new Error('helper RPC was disposed')
+      }
+      this.streams.add(stream)
+      stream.once('close', () => this.streams.delete(stream))
+      return stream
+    } catch (error) {
+      channel.destroy()
+      throw error
     }
   }
 
@@ -448,6 +641,8 @@ export class RpcConnection {
       clearTimeout(this.heartbeat)
       this.heartbeat = undefined
     }
+    for (const stream of this.streams) closeQuietly([stream])
+    this.streams.clear()
     const resources: Array<{ close?: () => void; end?: () => void }> = []
     if (this.peer !== undefined) resources.push(this.peer)
     if (this.channel !== undefined) resources.push(this.channel)
@@ -456,6 +651,7 @@ export class RpcConnection {
     this.peer = undefined
     this.channel = undefined
     this.conn = undefined
+    this.helloInfo = undefined
     this.stderrTail = ''
     // LAST: give the tunnel back after the connection riding it is closed (for a
     // jump host this closes the channel and releases the hold; for a proxy it
@@ -651,13 +847,19 @@ export class RpcConnection {
       if (typeof this.heartbeat === 'object' && 'unref' in this.heartbeat) this.heartbeat.unref()
     }
     beat()
-    return {
+    const resolved: RpcHello = {
       protocol: hello.protocol,
       kind: hello.kind,
       hash: hello.hash,
       platform: hello.platform,
       nodeVersion: hello.nodeVersion,
+      root: hello.root,
+      workspace: hello.workspace,
+      executable: hello.executable,
+      ...(hello.bootstrapHash === undefined ? {} : { bootstrapHash: hello.bootstrapHash }),
     }
+    this.helloInfo = resolved
+    return resolved
   }
 
   /**

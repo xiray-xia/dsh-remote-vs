@@ -46,6 +46,25 @@ export interface WorldsDeps {
     makeClient?: RpcDialOpts['makeClient'];
 }
 /**
+ * One PTC helper connection and its worker coordinates.
+ *
+ * PTC deliberately rides its OWN helper connection (and its own new helper
+ * build) instead of the fs/sandbox connection: worker control streams are
+ * long-lived, and existing Remote sessions must keep their helper path and
+ * request budget unchanged.
+ */
+export interface PtcLink {
+    readonly conn: RpcConnection;
+    /** Installed helper executable on the remote host (worker launch argv[0]). */
+    readonly workerPath: string;
+    /** Remote helper build coordinates, for diagnostics and tests. */
+    readonly helperPath: string;
+    readonly helperHash: string;
+    readonly home: string;
+    readonly version: string;
+    readonly platform: string;
+}
+/**
  * Untyped service read, the read half of {@link provideRaw}: the sibling names
  * the routers read (`localFs`, `localSpillStore`, …) have no Context key in
  * compositions without the official service, so the cast lives here once
@@ -59,6 +78,12 @@ export declare class RemoteWorlds {
     private readonly ctx;
     private readonly deps;
     private readonly rpcs;
+    /**
+     * Per-alias PTC helper connections. Kept separate from `rpcs` on purpose:
+     * the PTC link runs the new helper build and owns control streams/process
+     * handles, while ordinary fs/sandbox callers stay on the existing link.
+     */
+    private readonly ptcLinks;
     /**
      * Aliases whose helper connection is still being dialed.
      *
@@ -253,6 +278,19 @@ export declare class RemoteWorlds {
     confine(route: Extract<WorldRoute, {
         kind: 'remote';
     }>, argv: readonly string[], policy: SandboxExecutionPolicy, signal?: AbortSignal): Promise<ConfinedArgv>;
+    /**
+     * Remote confinement through the PTC link's own helper connection.
+     *
+     * PTC must not borrow the fs/sandbox link: the ordinary helper may still be
+     * an older build while this path already runs the PTC-capable one. Policy
+     * rewriting stays exactly {@link confine}'s, so both worlds share one policy
+     * contract.
+     */
+    ptcConfine(route: Extract<WorldRoute, {
+        kind: 'remote';
+    }>, argv: readonly string[], policy: SandboxExecutionPolicy, signal?: AbortSignal): Promise<ConfinedArgv>;
+    /** Send one already-shaped `sandbox` RPC over a chosen helper connection. */
+    private confineWith;
     /** Shadow-mode note (remote/tombstone decisions only; locals stay silent). */
     note(route: WorldRoute, what: string): void;
     /** Ensure alias dirs + native registry entries for every binding. */
@@ -324,6 +362,17 @@ export declare class RemoteWorlds {
     private createFsView;
     /** Shared helper RPC connection for one host alias (auto-deploys). */
     rpcFor(alias: string): Promise<RpcConnection>;
+    /**
+     * The independent PTC helper connection for one host alias.
+     *
+     * The PTC worker needs helper `process.*` control streams and an embedded
+     * PTC bootstrap (protocol 6). That helper build is deployed on demand via
+     * the normal versioned path while the existing `rpcs` connection keeps using
+     * whatever build it already dialed; only PTC sessions pay the redeploy.
+     */
+    ptcFor(alias: string): Promise<PtcLink>;
+    /** Dial one PTC helper link, deploying the PTC-capable helper build first. */
+    private openPtc;
     /**
      * Resolve the cached connection for one alias, or join its single-flight dial.
      *

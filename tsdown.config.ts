@@ -134,6 +134,7 @@ export default [
       'p2-router-spill': 'src/p2/router-spill.ts',
       'p2-router-refs': 'src/p2/router-refs.ts',
       'p2-shell-bash': 'src/p2/shell-bash.ts',
+      'ptc-runtime': 'src/ptc-runtime.ts',
     },
     outDir: 'lib',
     format: ['esm'],

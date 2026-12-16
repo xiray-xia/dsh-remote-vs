@@ -107,6 +107,11 @@ export interface HelperCacheEntry {
   binarySha256: string
   protocol: number
   nodeVersion: string
+  /**
+   * PTC worker bootstrap protocol embedded in this build. Older helpers may
+   * omit it; a build that carries it can serve as the PTC worker process.
+   */
+  ptcBootstrapProtocol?: number
 }
 
 const HEX64 = /^[0-9a-f]{64}$/
@@ -147,9 +152,9 @@ export interface VendoredHelperIdentity {
 /** The vendored helper build(s) this package ships (values from `.tar.gz.sha256`). */
 export const VENDORED_HELPERS: readonly VendoredHelperIdentity[] = [
   {
-    name: 'dsh-ssh-helper-0.2.3-alpha.3-linux-x64.tar.gz',
-    tarballSha256: '5429ff8e390a5ac29e5aa72bfd7c3dea2bbb5b03335e4210bb56d0e82572e4f0',
-    binarySha256: 'be00e22ad38269645ff638c4853bb5100b2ed9660d2dfd49a6f4aca1c5b5d46a',
+    name: 'dsh-ssh-helper-0.3.0-rc.2-linux-x64.tar.gz',
+    tarballSha256: '5872723934e49dc8dc72e809c08b5184c30705ffec7230ee0ae9a28180de9315',
+    binarySha256: '450f0e6c1131e48256912da72f8ec39d1f993433657497e6e350e84427a18553',
   },
 ]
 
@@ -283,6 +288,12 @@ export function listCachedHelpers(dir: string = helpersDir()): HelperCacheEntry[
       if (typeof tarballSha256 !== 'string' || !HEX64.test(tarballSha256)) continue
       if (typeof binarySha256 !== 'string' || !HEX64.test(binarySha256)) continue
       if (typeof protocol !== 'number' || !Number.isInteger(protocol) || protocol <= 0) continue
+      let ptcBootstrapProtocol: number | undefined
+      const ptcRaw = raw.ptcBootstrapProtocol
+      if (ptcRaw !== undefined) {
+        if (typeof ptcRaw !== 'number' || !Number.isInteger(ptcRaw) || ptcRaw <= 0) continue
+        ptcBootstrapProtocol = ptcRaw
+      }
       entries.push({
         kind: 'executable',
         version,
@@ -292,6 +303,7 @@ export function listCachedHelpers(dir: string = helpersDir()): HelperCacheEntry[
         binarySha256,
         protocol,
         nodeVersion: typeof raw.nodeVersion === 'string' ? raw.nodeVersion : '',
+        ...(ptcBootstrapProtocol === undefined ? {} : { ptcBootstrapProtocol }),
       })
     } catch {
       // Corrupt sidecar: skip.
@@ -350,6 +362,31 @@ export function pickCached(platform: string, version?: string, expectedProtocol:
   const matches = listCachedHelpers().filter(h => h.platform === platform && h.protocol === expectedProtocol)
   if (version !== undefined && version !== '') return matches.find(h => h.version === version)
   return matches[0]
+}
+
+/**
+ * Smallest embedded PTC worker protocol this plugin can drive.
+ *
+ * The host runtime (`@deepseek-ai/dsh-ptc-runtime-node`) speaks protocol 6;
+ * a helper built before DSH 0.3.0 embeds protocol 5 and must be rebuilt.
+ */
+export const PTC_BOOTSTRAP_PROTOCOL = 6
+
+/** True when a cached helper build carries a compatible embedded PTC worker. */
+export function helperSupportsPtc(entry: HelperCacheEntry): boolean {
+  return entry.protocol === EXPECTED_HELPER_PROTOCOL
+    && (entry.ptcBootstrapProtocol ?? 0) >= PTC_BOOTSTRAP_PROTOCOL
+}
+
+/**
+ * Newest cached helper that can run the embedded PTC worker.
+ *
+ * The PTC helper connection pins this build (and its version path) separately
+ * from the ordinary fs/sandbox connection, so an older deployed helper keeps
+ * serving existing Remote sessions until their own reconnect.
+ */
+export function pickPtcHelper(platform: string, dir: string = helpersDir()): HelperCacheEntry | undefined {
+  return listCachedHelpers(dir).find(helper => helper.platform === platform && helperSupportsPtc(helper))
 }
 
 /**

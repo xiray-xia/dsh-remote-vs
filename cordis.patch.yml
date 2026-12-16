@@ -3,8 +3,8 @@
 # ssh2 pool, /api/dsh-remote routes, agent tools); the browser half (exports
 # "./client") registers the remote explorer tab into dsh-better-sidebar.
 # P2 adds a private local realm + transparent routers (fs/subprocess/spill)
-# and a bash shell for the Remote preset. Stock tool rows are untouched: tools
-# resolve the routed root services dynamically.
+# and a bash shell for the Remote presets (Remote and Remote-PTC). Stock tool
+# rows are untouched: tools resolve the routed root services dynamically.
 - insert:
     - id: remote-vs
       name: 'dsh-remote-vs'
@@ -223,6 +223,175 @@
               searchTimeoutMs: 60000
           - id: tool-cordis
             name: '@deepseek-ai/dsh-tool-cordis'
+          - id: present
+            name: '@deepseek-ai/dsh-tool-present'
+          - id: tool-document
+            name: '@deepseek-ai/dsh-tool-document'
+          - id: tool-plugin-manager
+            name: '@deepseek-ai/dsh-plugin-manager/tools'
+            disabled: !!js "!ctx.get('profileContext')"
+          - id: tool-plugin-market
+            name: '@deepseek-ai/dsh-plugin-market/tools'
+            disabled: true
+
+    # Remote-PTC: the remote mirror above plus PTC (`run_code`) execution. Remote
+    # workspaces still auto-switch to `preset-remote`; Remote-PTC is an explicit
+    # user choice. Only the differences from `preset-remote`:
+    #   1. the persona adds the remote PTC execution contract;
+    #   2. `tool-cordis` is replaced in place by the remote PTC runtime provider
+    #      (`dsh-remote-vs/ptc-runtime`) and `tool-registry-ptc`, both isolating
+    #      the `ptcRuntime` service under the same `remote-ptc` label so
+    #      `run_code` uses the remote host runtime instead of the local root one;
+    #   3. `workflow-ptc` and `tool-workflow` are disabled, as in stock
+    #      `ptc.patch.yml`.
+    # Everything else (remote persona, remote-shell group, no pwsh, tool-fs
+    # without applyPatch, remaining rows) is identical to `preset-remote`.
+    - id: preset-remote-ptc
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: remote-ptc
+        name: Remote-PTC
+        description: 'Remote SSH development with PTC: remote conventions, bash toolset and transparent remote execution, including run_code on the remote host.'
+        order: 6
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: >-
+                You are a coding agent powered by the {{model}} model, working with REMOTE SSH hosts (POSIX/Linux)
+                and local paths transparently: tools follow the session workspace — remote workspaces execute on
+                their SSH host, local paths stay local. Prefer bash and POSIX absolute paths for remote work;
+                remote_hosts lists configured hosts when you need explicit cross-world operations. A `remote
+                workspace` context block states this session's alias→host→root mapping when remote; trust it.
+                In a remote workspace, run_code programs execute on the remote SSH host; tools.* inside them route
+                to the same remote workspace, and direct Node file/process access runs on the remote host.
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: remote-shell
+            name: cordis:group
+            group: true
+            isolate:
+              shell: true
+            config:
+              - id: remote-bash-shell
+                name: dsh-remote-vs/p2-shell-bash
+                inject: [subprocess, remoteWorlds, sandboxPolicy]
+                config:
+                  timeoutMs: 60000
+              - id: tool-bash
+                name: '@deepseek-ai/dsh-tool-bash'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-jobs
+            name: '@deepseek-ai/dsh-tool-jobs'
+          - id: tool-schedule
+            name: '@deepseek-ai/dsh-tool-schedule'
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+            config:
+              customSkillDirs:
+                - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+          - id: command-goal
+            name: '@deepseek-ai/dsh-command-goal'
+          - id: tool-goal
+            name: '@deepseek-ai/dsh-tool-goal'
+          - id: planning
+            name: cordis:group
+            group: true
+            isolate:
+              planMode: true
+            config:
+              - id: plan-mode
+                name: '@deepseek-ai/dsh-plan-mode'
+                config:
+                  section: |
+                    You are in plan mode. Stay in plan mode until the user approves your plan through exit_plan_mode or switches the session mode. Imperative language to implement changes means plan the implementation, not execute it. A user's conversational agreement — including an answer confirming something you asked — approves nothing and does not end plan mode; fold the confirmed decision into the plan and submit it through exit_plan_mode.
+
+                    Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and patterns over new machinery.
+
+                    The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the tool catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
+
+                    Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior works when you can find out.
+
+                    Make the plan decision-complete: state the goal and success criteria; group implementation changes by subsystem; identify public API, schema, and data-flow changes; cover edge cases, failure modes, tests, acceptance criteria, and explicit assumptions. Keep it concise enough to review but detailed enough that another engineer can implement it without making design decisions.
+
+                    When ready, call exit_plan_mode with the complete plan markdown, starting with a # title. Make exit_plan_mode the only and final tool call in that assistant response: it presents the plan for approval, and implementation begins only in a later step after approval. Do not paste the final plan as a plain reply or ask "should I proceed?" through prose or ask_user_question. If review rejects it, incorporate the feedback and present again. If the review channel is unavailable or aborted, stay in plan mode and ask the user to switch modes manually; do not proceed with implementation.
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+          - id: delegation
+            name: cordis:group
+            group: true
+            isolate:
+              workflowEngine: true
+            config:
+              - id: tool-subagent-control
+                name: '@deepseek-ai/dsh-tool-subagent-control'
+                config:
+                  interrupt: false
+              - id: tool-subagent
+                name: '@deepseek-ai/dsh-tool-subagent'
+                config:
+                  provider: spawn
+                  toolName: subagent
+                  modelSelection: true
+                  modelDiscovery: true
+              - id: tool-subagent-fork
+                name: '@deepseek-ai/dsh-tool-subagent'
+                config:
+                  provider: fork
+                  toolName: subagent_fork
+              - id: workflow-ptc
+                name: '@deepseek-ai/dsh-workflow-ptc'
+                disabled: true
+                config:
+                  provider: spawn
+              - id: tool-workflow
+                name: '@deepseek-ai/dsh-tool-workflow'
+                disabled: true
+          - id: tool-ask-user
+            name: '@deepseek-ai/dsh-tool-ask-user'
+          - id: tool-todo
+            name: '@deepseek-ai/dsh-tool-todo'
+            config:
+              allowParallelInProgress: true
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+          - id: remote-ptc-runtime
+            name: dsh-remote-vs/ptc-runtime
+            isolate:
+              ptcRuntime: remote-ptc
+          - id: tool-registry-ptc
+            name: '@deepseek-ai/dsh-tool-registry-ptc'
+            isolate:
+              ptcRuntime: remote-ptc
           - id: present
             name: '@deepseek-ai/dsh-tool-present'
           - id: tool-document

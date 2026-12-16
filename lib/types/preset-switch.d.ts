@@ -26,6 +26,13 @@
  */
 /** Preset id this plugin switches remote sessions to (see `cordis.patch.yml`). */
 export declare const REMOTE_PRESET_ID = "remote";
+/**
+ * Presets that already target the remote workspace: the auto-switch target plus
+ * the manually selectable PTC variant. Auto-switch never switches to the PTC
+ * variant; it only recognizes it as a remote session that must be left alone
+ * (so it is never re-selected or downgraded to `remote`).
+ */
+export declare const REMOTE_PRESET_IDS: readonly string[];
 /** Delay before each attempt, in order. The first attempt keeps the old 2.5 s. */
 export declare const PRESET_SWITCH_DELAYS_MS: readonly number[];
 /** Why one attempt ended the way it did (logged, never thrown). */

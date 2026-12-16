@@ -5,6 +5,8 @@
  * gates. One connection per host alias; heartbeats keep the helper lease alive.
  */
 import { Client } from 'ssh2';
+import { type TLSSocket } from 'node:tls';
+import { type SshStreamEndpoint } from '@deepseek-ai/dsh-ssh/schemas';
 import { z } from 'zod';
 import type { RemoteHostEntry } from '../protocol.ts';
 import type { RoutedDial } from '../pool.ts';
@@ -53,6 +55,14 @@ export interface RpcHello {
     hash: string;
     platform: string;
     nodeVersion: string;
+    /** Root the helper creates its per-process stream endpoints under. */
+    root: string;
+    /** Remote default workspace the helper resolved at hello. */
+    workspace: string;
+    /** Remote executable that runs the helper (and its embedded PTC worker). */
+    executable: string;
+    /** Present only when the client supplied a PTC bootstrap script. */
+    bootstrapHash?: string;
 }
 /**
  * Close each resource, ignoring failures — and keeping going.
@@ -75,6 +85,10 @@ export declare class RpcConnection {
     private heartbeat;
     private dead;
     private disposed;
+    /** Verified hello facts; retained for PTC worker/stream consumers. */
+    private helloInfo;
+    /** Forwarded stream sockets (raw SSH channels and their TLS wrappers). */
+    private readonly streams;
     /**
      * Aborted by `dispose()` only. Every wait of a live handshake races this, so
      * a dispose during a dial (SSH ready, exec or hello) settles at once instead
@@ -125,6 +139,8 @@ export declare class RpcConnection {
     get alive(): boolean;
     /** Whatever the helper last wrote to stderr — empty when it said nothing. */
     get diagnostics(): string;
+    /** Verified hello facts, or undefined until the handshake finishes. */
+    get info(): RpcHello | undefined;
     /**
      * How many helper calls are in flight right now.
      *
@@ -135,8 +151,29 @@ export declare class RpcConnection {
      */
     get inFlight(): number;
     get ready(): Promise<RpcHello>;
-    /** Send one helper operation (mirrors SshConnection.request for fs-ssh). */
-    request<T>(method: string, params: unknown, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T>;
+    /**
+     * Send one helper operation (mirrors SshConnection.request for fs-ssh).
+     *
+     * `wait` is the official long-observation mode: the ordinary 30 s stall
+     * deadline is skipped and only the caller's signal bounds the call. PTC's
+     * `process.done`/`process.wait` may legitimately last minutes.
+     */
+    request<T>(method: string, params: unknown, schema: z.ZodType<T>, signal?: AbortSignal, wait?: boolean): Promise<T>;
+    /**
+     * Open one authenticated helper process stream.
+     *
+     * The helper creates a private Unix socket per PTY/pipe-capability pair and
+     * expects the client to connect a TLS-PSK channel before it starts the
+     * process. This transport uses ssh2's `direct-streamlocal@openssh.com`
+     * forwarding (no OpenSSH CLI, keeping the Windows-native design); the
+     * helper-side socket authentication is the same PSK handshake the official
+     * `dsh-ssh` client performs.
+     *
+     * @param endpoint - helper-issued path and 256-bit capability.
+     * @param signal - cancellation of forwarding and TLS authentication.
+     * @returns an authenticated, paused duplex stream.
+     */
+    connectStream(endpoint: SshStreamEndpoint, signal?: AbortSignal): Promise<TLSSocket>;
     /** Race one request against the stall deadline. */
     private withDeadline;
     /**

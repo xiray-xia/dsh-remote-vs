@@ -28,6 +28,14 @@
 /** Preset id this plugin switches remote sessions to (see `cordis.patch.yml`). */
 export const REMOTE_PRESET_ID = 'remote'
 
+/**
+ * Presets that already target the remote workspace: the auto-switch target plus
+ * the manually selectable PTC variant. Auto-switch never switches to the PTC
+ * variant; it only recognizes it as a remote session that must be left alone
+ * (so it is never re-selected or downgraded to `remote`).
+ */
+export const REMOTE_PRESET_IDS: readonly string[] = [REMOTE_PRESET_ID, 'remote-ptc']
+
 /** Delay before each attempt, in order. The first attempt keeps the old 2.5 s. */
 export const PRESET_SWITCH_DELAYS_MS: readonly number[] = [2500, 1000, 1500, 2000, 3000]
 
@@ -85,7 +93,9 @@ export function decidePresetSwitch(facts: PresetSwitchFacts): PresetSwitchStep {
   if (facts.mode !== 'enforce') return { action: 'stop', reason: 'routing-off' }
   if (!facts.hasPresets) return { action: 'stop', reason: 'presets-absent' }
   if (!facts.blank) return { action: 'stop', reason: 'not-blank' }
-  if (facts.currentPreset === REMOTE_PRESET_ID) return { action: 'stop', reason: 'already-remote' }
+  if (facts.currentPreset !== undefined && REMOTE_PRESET_IDS.includes(facts.currentPreset)) {
+    return { action: 'stop', reason: 'already-remote' }
+  }
   if (facts.currentPreset === undefined) return { action: 'retry', reason: 'preset-unbound' }
   if (facts.currentPreset !== facts.defaultPreset) return { action: 'stop', reason: 'custom-preset' }
   if (facts.cwd.trim() === '') return { action: 'retry', reason: 'cwd-unavailable' }

@@ -1,0 +1,300 @@
+/**
+ * Remote PTC worker process over the helper's `process.*` API and authenticated
+ * control streams.
+ *
+ * The Node PTC runtime calls `subprocess.spawn` synchronously and expects a
+ * duplex `control` immediately; helper `process.prepare/start` is asynchronous
+ * and needs at least two round trips plus three authenticated stream channels.
+ * This module returns a real handle synchronously (buffered control/stdio) and
+ * fills it from the helper in the background. Every failure destroys the local
+ * streams and rejects `done`, so the runtime reports `worker-exit` instead of
+ * hanging on a dead control channel.
+ */
+import { Duplex, PassThrough } from 'node:stream'
+import { z } from 'zod'
+import { doneSchema, preparedSchema, spawnSchema } from '@deepseek-ai/dsh-ssh/schemas'
+import type { SubprocessHandle, SubprocessOutcome, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
+import type { RemoteWorlds, WorldRoute } from './worlds.ts'
+
+/** Launch marker substituted with the per-host helper executable at spawn. */
+export const PTC_WORKER_PLACEHOLDER = 'dsh-remote-vs-ptc-worker'
+
+const startSchema = z.object({ pid: z.number().int().optional() }).strict()
+
+/** Promise.withResolvers equivalent for the package's ES2022 lib target. */
+function withResolvers<T>(): {
+  promise: Promise<T>
+  resolve: (value: T | PromiseLike<T>) => void
+  reject: (reason?: unknown) => void
+} {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+/**
+ * A Duplex whose remote peer is attached after the helper prepares streams.
+ * Writes before attachment are buffered in order; remote data is backpressured
+ * through the standard `_read`/`push` contract. It becomes the PTC worker's
+ * control channel; birpc frames travel over it unchanged.
+ */
+class DeferredDuplex extends Duplex {
+  private remote: Duplex | undefined
+  private readonly pendingWrites: Array<{ chunk: Buffer; callback: (error?: Error | null) => void }> = []
+  private pendingFinal: ((error?: Error | null) => void) | undefined
+
+  _read(): void {
+    this.remote?.resume()
+  }
+
+  _write(chunk: Buffer | string, _encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
+    const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    if (this.remote === undefined) {
+      this.pendingWrites.push({ chunk: data, callback })
+      return
+    }
+    this.remote.write(data, callback)
+  }
+
+  _final(callback: (error?: Error | null) => void): void {
+    if (this.remote === undefined) {
+      this.pendingFinal = callback
+      return
+    }
+    this.remote.end(callback)
+  }
+
+  _destroy(error: Error | null, callback: (error?: Error | null) => void): void {
+    const remote = this.remote
+    this.remote = undefined
+    if (remote !== undefined && !remote.destroyed) remote.destroy(error ?? undefined)
+    const pending = this.pendingWrites.splice(0)
+    for (const entry of pending) entry.callback(error ?? new Error('PTC control stream closed'))
+    if (this.pendingFinal !== undefined) {
+      const final = this.pendingFinal
+      this.pendingFinal = undefined
+      final(error ?? new Error('PTC control stream closed'))
+    }
+    callback(error)
+  }
+
+  /** Bind the authenticated helper control stream to this local duplex. */
+  attach(remote: Duplex): void {
+    if (this.destroyed) {
+      remote.destroy()
+      return
+    }
+    this.remote = remote
+    for (const entry of this.pendingWrites.splice(0)) {
+      remote.write(entry.chunk, entry.callback)
+    }
+    if (this.pendingFinal !== undefined) {
+      const final = this.pendingFinal
+      this.pendingFinal = undefined
+      remote.end(final)
+    }
+    remote.on('data', (chunk: Buffer | string) => {
+      if (this.destroyed) return
+      if (!this.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))) remote.pause()
+    })
+    remote.on('end', () => { if (!this.destroyed) this.push(null) })
+    remote.on('error', (error: Error) => { if (!this.destroyed) this.destroy(error) })
+    remote.on('close', () => { if (!this.destroyed) this.destroy() })
+    // Start flowing immediately so early worker frames are buffered here
+    // instead of waiting for the first `_read` (which may never arrive before
+    // the worker's ready frame). Backpressure still pauses on a full buffer.
+    remote.resume()
+  }
+}
+
+/**
+ * One remote PTC worker process.
+ *
+ * Implements the subset of {@link SubprocessHandle} the Node PTC runtime uses,
+ * plus `waitForExit` for the service contract. stdout/stderr are PassThrough
+ * buffers so the runtime can attach listeners before the helper has even
+ * prepared the process.
+ */
+export class PtcRemoteProcess implements SubprocessHandle {
+  readonly stdin = undefined
+  readonly stdout: PassThrough = new PassThrough()
+  readonly stderr: PassThrough = new PassThrough()
+  private readonly controlDuplex = new DeferredDuplex()
+  readonly control: Duplex = this.controlDuplex
+  readonly collected = {}
+  readonly done: Promise<SubprocessOutcome>
+
+  private readonly outcome = withResolvers<SubprocessOutcome>()
+  private readonly setupAbort = new AbortController()
+  private readonly started = withResolvers<void>()
+  private readonly startedSignal = this.started.promise
+  private conn: Awaited<ReturnType<RemoteWorlds['ptcFor']>>['conn'] | undefined
+  private processId: string | undefined
+  private hasStarted = false
+  private terminated = false
+  private settled = false
+
+  constructor(
+    private readonly worlds: RemoteWorlds,
+    private readonly alias: string,
+    private readonly route: Extract<WorldRoute, { kind: 'remote' }>,
+    private readonly spec: SubprocessSpawnSpec,
+  ) {
+    this.done = this.outcome.promise
+    // `waitForExit` is optional; a startup failure must not surface as an
+    // unhandled rejection when nobody observes the `started` gate.
+    void this.started.promise.catch(() => undefined)
+    // The runtime attaches handlers synchronously right after spawn(); keep an
+    // early startup failure from becoming an unhandled rejection before then.
+    void this.done.catch(() => undefined)
+    void this.run()
+  }
+
+  terminate(): void {
+    if (this.terminated) return
+    this.terminated = true
+    if (!this.hasStarted) this.setupAbort.abort(new Error('PTC worker terminated before start'))
+    const id = this.processId
+    if (id !== undefined && this.conn !== undefined) {
+      // Fire and forget: the helper owns the process range; `done` settles the
+      // handle once process.done observes the exit.
+      void this.conn.request('process.terminate', { id }, z.null(), AbortSignal.timeout(15_000))
+        .catch(() => undefined)
+    }
+  }
+
+  async waitForExit(signal?: AbortSignal): Promise<boolean> {
+    if (this.processId === undefined || this.conn === undefined) {
+      await Promise.race([
+        this.startedSignal,
+        this.done.then(() => undefined, () => undefined),
+      ])
+    }
+    const id = this.processId
+    const conn = this.conn
+    if (id === undefined || conn === undefined) return false
+    return conn.request('process.wait', { id }, z.boolean(), signal, true)
+  }
+
+  private fail(error: unknown): void {
+    if (this.settled) return
+    this.settled = true
+    const failure = error instanceof Error ? error : new Error(String(error))
+    this.started.reject(failure)
+    this.outcome.reject(failure)
+    for (const stream of [this.stdout, this.stderr, this.control]) {
+      if (!stream.destroyed) stream.destroy(failure)
+    }
+  }
+
+  private resolve(outcome: SubprocessOutcome): void {
+    if (this.settled) return
+    this.settled = true
+    this.started.resolve()
+    this.outcome.resolve(outcome)
+  }
+
+  private async run(): Promise<void> {
+    let preparedId: string | undefined
+    try {
+      const link = await this.worlds.ptcFor(this.alias)
+      this.conn = link.conn
+      const remoteCwd = this.worlds.toRemotePath(this.route, this.spec.cwd)
+      const workerPath = link.workerPath
+      // The runtime builds argv from its configured launch marker; a sandbox
+      // wrapper may already carry the real path. Replace only the marker, so a
+      // confined argv (bwrap + worker) passes through untouched.
+      const argv = this.spec.argv.map(arg => arg === PTC_WORKER_PLACEHOLDER ? workerPath : arg)
+      if (argv.length === 0) throw new Error('PTC worker spawn has an empty argv')
+      if (argv[0] === workerPath && !workerPath.startsWith('/')) {
+        throw new Error(`PTC worker executable is not an absolute remote path: ${workerPath}`)
+      }
+      const env = this.spec.env === undefined
+        ? undefined
+        : Object.fromEntries(Object.entries(this.spec.env).map(([key, value]) => [key, value ?? null]))
+      const request = spawnSchema.parse({
+        argv,
+        cwd: remoteCwd,
+        ...(env === undefined ? {} : { env }),
+        graceMs: Math.max(1, Math.min(2_147_483_647, Math.trunc(this.spec.graceMs))),
+        stdio: {
+          stdin: 'ignore',
+          stdout: 'pipe',
+          stderr: 'pipe',
+          control: 'pipe',
+        },
+      })
+      const prepared = await link.conn.request(
+        'process.prepare',
+        request,
+        preparedSchema,
+        this.setupAbort.signal,
+      )
+      preparedId = prepared.id
+      this.processId = prepared.id
+      const stdoutEndpoint = prepared.streams.stdout
+      const stderrEndpoint = prepared.streams.stderr
+      const controlEndpoint = prepared.streams.control
+      if (stdoutEndpoint === undefined || stderrEndpoint === undefined || controlEndpoint === undefined) {
+        throw new Error('PTC helper did not publish stdout/stderr/control stream endpoints')
+      }
+      const [stdout, stderr, control] = await Promise.all([
+        link.conn.connectStream(stdoutEndpoint, this.setupAbort.signal),
+        link.conn.connectStream(stderrEndpoint, this.setupAbort.signal),
+        link.conn.connectStream(controlEndpoint, this.setupAbort.signal),
+      ])
+      if (this.terminated || this.setupAbort.signal.aborted) {
+        stdout.destroy()
+        stderr.destroy()
+        control.destroy()
+        throw this.setupAbort.signal.reason instanceof Error
+          ? this.setupAbort.signal.reason
+          : new Error('PTC worker terminated before start')
+      }
+      // Wire output before start so no early bytes are lost. The control stream
+      // is bound after start so its RPC handshake cannot begin until the worker
+      // exists; buffered writes are held by DeferredDuplex until then.
+      stdout.pipe(this.stdout)
+      stderr.pipe(this.stderr)
+      // Explicit resume: the authenticated TLSSocket is paused by connectStream;
+      // pipe() alone schedules a resume, and an early process output must not be
+      // held back behind that scheduling.
+      stdout.resume()
+      stderr.resume()
+      stdout.on('error', (error: Error) => { if (!this.stdout.destroyed) this.stdout.destroy(error) })
+      stderr.on('error', (error: Error) => { if (!this.stderr.destroyed) this.stderr.destroy(error) })
+      await link.conn.request('process.start', { id: prepared.id }, startSchema, this.setupAbort.signal)
+      this.hasStarted = true
+      this.started.resolve()
+      this.controlDuplex.attach(control)
+      const completion = await link.conn.request('process.done', { id: prepared.id }, doneSchema, undefined, true)
+      const outcome: SubprocessOutcome = {
+        exitCode: completion.outcome.exitCode,
+        signal: completion.outcome.signal as SubprocessOutcome['signal'],
+      }
+      this.resolve(outcome)
+    } catch (error) {
+      // A prepared-but-not-started reservation must be released remotely; a
+      // started one is terminated so the helper's process range does not leak.
+      if (preparedId !== undefined && this.conn !== undefined) {
+        void this.conn.request('process.terminate', { id: preparedId }, z.null(), AbortSignal.timeout(15_000))
+          .catch(() => undefined)
+      }
+      this.fail(error)
+    }
+  }
+}
+
+/** Start one PTC worker handle for a remote route; the helper link is dialed lazily. */
+export function spawnPtcProcess(
+  worlds: RemoteWorlds,
+  alias: string,
+  route: Extract<WorldRoute, { kind: 'remote' }>,
+  spec: SubprocessSpawnSpec,
+): PtcRemoteProcess {
+  return new PtcRemoteProcess(worlds, alias, route, spec)
+}

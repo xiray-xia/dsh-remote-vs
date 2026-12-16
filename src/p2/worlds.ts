@@ -18,7 +18,7 @@ import type {} from '@deepseek-ai/dsh-working-directory'
 import type {} from '@deepseek-ai/dsh-workspace'
 import type { RemoteStore } from '../store.ts'
 import type { RemotePool } from '../pool.ts'
-import { EXPECTED_HELPER_PROTOCOL, HELPER_PLATFORMS, HELPER_VERSION_RE, deployFailure, probe, protocolOfStoredHelper, pushPipeline, type PushReport } from '../deploy.ts'
+import { EXPECTED_HELPER_PROTOCOL, HELPER_PLATFORMS, HELPER_VERSION_RE, deployFailure, pickPtcHelper, probe, protocolOfStoredHelper, pushPipeline, type PushReport } from '../deploy.ts'
 import { pushHostNotice } from '../notices.ts'
 import { aliasRoot } from '../paths.ts'
 import type { RemoteHostEntry, RemoteWorkspaceBinding } from '../protocol.ts'
@@ -76,6 +76,26 @@ interface FsView {
 }
 
 /**
+ * One PTC helper connection and its worker coordinates.
+ *
+ * PTC deliberately rides its OWN helper connection (and its own new helper
+ * build) instead of the fs/sandbox connection: worker control streams are
+ * long-lived, and existing Remote sessions must keep their helper path and
+ * request budget unchanged.
+ */
+export interface PtcLink {
+  readonly conn: RpcConnection
+  /** Installed helper executable on the remote host (worker launch argv[0]). */
+  readonly workerPath: string
+  /** Remote helper build coordinates, for diagnostics and tests. */
+  readonly helperPath: string
+  readonly helperHash: string
+  readonly home: string
+  readonly version: string
+  readonly platform: string
+}
+
+/**
  * One in-flight helper dial: a cancellation token plus the connections it has
  * created so far.
  *
@@ -126,6 +146,12 @@ const DIAL_IMMEDIATE_RETRIES = 2
 
 export class RemoteWorlds {
   private readonly rpcs = new Map<string, Promise<RpcConnection>>()
+  /**
+   * Per-alias PTC helper connections. Kept separate from `rpcs` on purpose:
+   * the PTC link runs the new helper build and owns control streams/process
+   * handles, while ordinary fs/sandbox callers stay on the existing link.
+   */
+  private readonly ptcLinks = new Map<string, Promise<PtcLink>>()
   /**
    * Aliases whose helper connection is still being dialed.
    *
@@ -551,6 +577,54 @@ export class RemoteWorlds {
       },
     }
     const conn = await this.rpcFor(route.alias)
+    return this.confineWith(conn, params, signal)
+  }
+
+  /**
+   * Remote confinement through the PTC link's own helper connection.
+   *
+   * PTC must not borrow the fs/sandbox link: the ordinary helper may still be
+   * an older build while this path already runs the PTC-capable one. Policy
+   * rewriting stays exactly {@link confine}'s, so both worlds share one policy
+   * contract.
+   */
+  async ptcConfine(
+    route: Extract<WorldRoute, { kind: 'remote' }>,
+    argv: readonly string[],
+    policy: SandboxExecutionPolicy,
+    signal?: AbortSignal,
+  ): Promise<ConfinedArgv> {
+    if (policy.mode === 'danger-full-access') {
+      throw new Error(`cannot confine an argv under ${policy.mode}; run it unconfined instead`)
+    }
+    const rewritten = this.rewritePolicy(policy, route) ?? policy
+    const workspaceRoot = rewritten.workspaceRoot
+    if (typeof workspaceRoot !== 'string' || !workspaceRoot.startsWith('/')) {
+      throw new Error(
+        `PTC remote confinement on ${route.alias} needs an absolute POSIX workspace root, got: ${String(workspaceRoot)}`,
+      )
+    }
+    const params = {
+      argv: [...argv],
+      policy: {
+        mode: rewritten.mode,
+        workspaceRoot,
+        ...rewritten.additionalWritableRoots === undefined
+          ? {}
+          : { additionalWritableRoots: [...rewritten.additionalWritableRoots] },
+        ...rewritten.sessionId === undefined ? {} : { sessionId: rewritten.sessionId },
+      },
+    }
+    const link = await this.ptcFor(route.alias)
+    return this.confineWith(link.conn, params, signal)
+  }
+
+  /** Send one already-shaped `sandbox` RPC over a chosen helper connection. */
+  private confineWith(
+    conn: RpcConnection,
+    params: { argv: string[]; policy: { mode: string; workspaceRoot: string; additionalWritableRoots?: string[]; sessionId?: string } },
+    signal?: AbortSignal,
+  ): Promise<ConfinedArgv> {
     return conn.request('sandbox', params, confinedArgvSchema, signal)
   }
 
@@ -770,6 +844,16 @@ export class RemoteWorlds {
         () => undefined,
       )
     }
+    // PTC keeps an independent connection; a host edit/delete must tear it
+    // down too, or the old helper's lease/process handles outlive the record.
+    const ptc = this.ptcLinks.get(alias)
+    this.ptcLinks.delete(alias)
+    if (ptc !== undefined) {
+      void ptc.then(
+        link => link.conn.dispose().catch(() => undefined),
+        () => undefined,
+      )
+    }
     const proc = this.procs.get(alias)
     this.procs.delete(alias)
     if (proc !== undefined) await proc.dispose().catch(() => undefined)
@@ -793,7 +877,7 @@ export class RemoteWorlds {
   }
 
   async dispose(): Promise<void> {
-    for (const alias of new Set([...this.rpcs.keys(), ...this.fsViews.keys(), ...this.procs.keys()])) {
+    for (const alias of new Set([...this.rpcs.keys(), ...this.ptcLinks.keys(), ...this.fsViews.keys(), ...this.procs.keys()])) {
       await this.dropHost(alias).catch(() => undefined)
     }
   }
@@ -919,6 +1003,111 @@ export class RemoteWorlds {
   /** Shared helper RPC connection for one host alias (auto-deploys). */
   async rpcFor(alias: string): Promise<RpcConnection> {
     return this.dial(alias)
+  }
+
+  /**
+   * The independent PTC helper connection for one host alias.
+   *
+   * The PTC worker needs helper `process.*` control streams and an embedded
+   * PTC bootstrap (protocol 6). That helper build is deployed on demand via
+   * the normal versioned path while the existing `rpcs` connection keeps using
+   * whatever build it already dialed; only PTC sessions pay the redeploy.
+   */
+  async ptcFor(alias: string): Promise<PtcLink> {
+    for (;;) {
+      let pending = this.ptcLinks.get(alias)
+      if (pending === undefined) {
+        pending = this.openPtc(alias)
+        this.ptcLinks.set(alias, pending)
+        const settled = pending
+        void settled.catch(() => {
+          if (this.ptcLinks.get(alias) === settled) this.ptcLinks.delete(alias)
+        })
+      }
+      const link = await pending
+      if (link.conn.alive) return link
+      if (this.ptcLinks.get(alias) === pending) this.ptcLinks.delete(alias)
+      void link.conn.dispose().catch(() => undefined)
+    }
+  }
+
+  /** Dial one PTC helper link, deploying the PTC-capable helper build first. */
+  private async openPtc(alias: string): Promise<PtcLink> {
+    const entry: RemoteHostEntry = this.deps.store.require(alias)
+    let deploy = entry.deploy
+    let platform = deploy?.helper?.platform ?? ''
+    if (platform === '') {
+      const probed = await probe(this.deps.pool, alias)
+      if (!probed.ok || probed.platform === 'unknown' || probed.platform === '') {
+        throw new Error(`PTC helper for ${alias}: cannot determine remote platform (${probed.error ?? 'probe failed'})`)
+      }
+      platform = probed.platform
+    }
+    const cached = pickPtcHelper(platform)
+    if (cached === undefined) {
+      throw new Error(
+        `PTC helper for ${alias}: no cached helper with PTC bootstrap protocol >= 6 for ${platform}; `
+        + 'install/rebuild the vendored dsh-ssh-helper first',
+      )
+    }
+    let helper = deploy?.helper
+    let home = deploy?.home
+    if (
+      helper === undefined
+      || helper.version !== cached.version
+      || helper.sha256 !== cached.binarySha256
+      || home === undefined
+      || home === ''
+    ) {
+      const report = await pushPipeline(this.deps.pool, this.deps.store, alias, { version: cached.version })
+      if (report.action === 'failed') {
+        throw new Error(`PTC helper deploy for ${alias} failed: ${report.detail}`)
+      }
+      deploy = this.deps.store.require(alias).deploy
+      helper = deploy?.helper
+      home = deploy?.home
+    }
+    if (helper === undefined || home === undefined || home === '') {
+      throw new Error(`PTC helper for ${alias}: deploy record did not retain helper coordinates`)
+    }
+    if (helper.version !== cached.version || helper.sha256 !== cached.binarySha256) {
+      throw new Error(
+        `PTC helper for ${alias}: deployed helper ${helper.version}/${helper.sha256.slice(0, 12)}… `
+        + `does not match cached PTC build ${cached.version}/${cached.binarySha256.slice(0, 12)}…`,
+      )
+    }
+    if (!HELPER_VERSION_RE.test(helper.version) || !HELPER_PLATFORMS.has(platform)) {
+      throw new Error(`PTC helper for ${alias}: invalid helper coordinates`)
+    }
+    const helperPath = `${home}/.dsh-helpers/dsh-ssh-helper-${helper.version}-${platform}/dsh-ssh-helper`
+    // This is a NEW dial of the PTC helper. The ordinary `rpcs` connection is
+    // untouched: an already-open fs/sandbox link keeps its helper process, and
+    // the PTC link owns its own SSH client, lease and control streams.
+    const conn = new RpcConnection({
+      entry,
+      helperPath,
+      helperHash: helper.sha256,
+      workspace: home,
+      leaseMs: 60000,
+      openSocket: () => this.deps.pool.openRoutedSocket(alias),
+      hostVerifier: this.deps.pool.hostVerifierFor(alias),
+      makeClient: this.deps.makeClient,
+    })
+    try {
+      const hello = await conn.ready
+      return {
+        conn,
+        workerPath: hello.executable,
+        helperPath,
+        helperHash: helper.sha256,
+        home,
+        version: helper.version,
+        platform,
+      }
+    } catch (error) {
+      await conn.dispose().catch(() => undefined)
+      throw error
+    }
   }
 
   /**
