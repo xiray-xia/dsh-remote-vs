@@ -404,7 +404,11 @@ helper RPC（fs）/ ssh2（进程），本地一切不变；两者同 Host、共
 - 路由开关（设置 → 远程主机页顶部下拉；底层是 profile patch `- id: remote-vs` 下 `config.routingMode`，volatile，免重启）：
   默认 `enforce`（真路由）；可切 `off`（纯直通本地）/ `shadow`（记日志仍走本地）作为排障开关
 - 新建工作区：原生"添加工作区…"入口已接管（本地/远端双 tab；远端腿=主机→推送→绑定向导）
-- 预设：`Remote` 预设（bash 工具集）；enforce 下远端新会话自动切过去（默认预设才切，不践踏显式选择）
+- 预设：`Remote` 预设（bash 工具集）；enforce 下远端新会话自动切过去（默认预设才切，不践踏显式选择）。
+  **`Remote-PTC` 预设**在 Remote 基础上启用远端 PTC（`run_code`）：程序内直接 Node fs/进程与嵌套 `tools.*` 都落在远端工作区；
+  会话只直接暴露 `run_code`（bash 等工具在程序内通过 `tools.*` 调用）；须手动选择，自动切换只选 Remote，不会切到或切走手动选择的 Remote-PTC。
+  PTC 使用独立 helper 连接，首次使用按需部署 `0.3.0-rc.2` helper；`workspace-write` 等受限沙箱要求远端有可用的沙箱后端
+  （bubblewrap 或启用 Landlock 的内核），缺少时 fail-closed 报 `SANDBOX_UNAVAILABLE`，不会降级为无沙箱执行。
 - 顶层真相（实测结论，非假设）：
   - 远端 `grep/glob` 经路由调远端 `rg`（两台实测机自带 rg 13；远端无 rg 则查不到）
   - 整包读 >8MiB 报 `FS_TOO_LARGE`（helper 官方上限），用流读/分页；**写无上限**（46MiB 整包写实测通过）
@@ -421,17 +425,18 @@ helper RPC（fs）/ ssh2（进程），本地一切不变；两者同 Host、共
 官方从未发布 helper 二进制（Release assets 全空），本插件走自编译：
 
 - 构建机：WSL2 Ubuntu-22.04（glibc 2.35，与目标远端一致），构建机 Node v24.21.0 + pnpm 11.28.5；
-  pkg 内嵌的 node 是 **v24.23.0**（`helper.json` 的 `nodeVersion` 记它；pkg 6.21.0 在构建时从 nodejs.org
-  取 24.x 的最新补丁版，rc.4 构建那天是 v24.22.3）
-- 源码：`dsh-v0.2.3-alpha.3` tag（commit `841f76d3…`）—— **构建基线对齐的是 wire 协议号，不是 Host 版本号**；
-  这一代是**协议 3（G3 代）**：在 G2 的 `fs.patch` / `fs.delete` / `fs.move` 之外，新增 `fs.writeBytes`
-  （8 MiB/次，base64 传输）。**"协议 3"不等于这些方法都在**：G1 代（`dsh-v0.2.2-alpha.2`）自报的也是协议 3
-  但没有 patch/delete/move，G2 代（`dsh-v0.2.2-rc.4`）没有 `fs.writeBytes`，必须按 G3 tag（`dsh-v0.2.3-alpha.3`）编
+  pkg 内嵌的 node 是 **v24.24.0**（`helper.json` 的 `nodeVersion` 记它；pkg 6.21.0 在构建时从 nodejs.org
+  取 24.x 的最新补丁版；2026-12-15 构建命中 v24.24.0）
+- 源码：`dsh-v0.3.0-rc.2` tag（commit `3c8592f5417a5cb74e52832ac656260f3a3b58ee`）—— **构建基线对齐的是 wire 协议号，不是 Host 版本号**；
+  这一代仍是**协议 3（G3 代）**：在 G2 的 `fs.patch` / `fs.delete` / `fs.move` 之外，新增 `fs.writeBytes`
+  （8 MiB/次，base64 传输），并内嵌 **PTC worker bootstrap 协议 6**（sidecar `ptcBootstrapProtocol: 6`，供 Remote-PTC 使用）。
+  **"协议 3"不等于这些方法都在**：G1 代（`dsh-v0.2.2-alpha.2`）自报的也是协议 3 但没有 patch/delete/move，
+  G2 代（`dsh-v0.2.2-rc.4`）没有 `fs.writeBytes`；早于本版的 G3 helper 没有协议 6 的 PTC worker，不能承担 Remote-PTC
 - 命令：官方原脚本 `pnpm exec tsx scripts/build-exe-for-ssh-helper.ts --target=node24-linux-x64`
 - 偏离一：无 docker 跑不了 manylinux 2.28 重编，加了 `DSH_GLIBC_CEILING`
   环境覆盖（默认仍 2.28），本次以 2.35 构建（见 `glibc-ceiling.patch`）
-- 偏离二：上游 tag 的 helper 构建路径自身缺三个依赖（`@deepseek-ai/dsh-error` 是必需 peer；
-  `@deepseek-ai/dsh-fs-patch` 与 alpha.3 新增的 `@deepseek-ai/dsh-attachment` 没被 `compileRuntime()` 编进运行时），
+- 偏离二：上游 rc.2 tag 的 helper 构建路径自身缺 **10 个** workspace 依赖（`@deepseek-ai/dsh-error`、`@deepseek-ai/dsh-fs-patch`、
+  `@deepseek-ai/dsh-attachment` 这 3 个既有缺口，加上 `dsh-session-*` / `dsh-storage-*` 7 个会话与存储拆包依赖），
   不补就是闭包门中止 / 握手 `ERR_MODULE_NOT_FOUND`；补丁留档为 `ssh-helper-runtime-deps.patch`
 - 偏离三：`@yao-pkg/pkg` 6.21.0 的 SEA 对「从快照外的真实文件发起的裸包导入」从挂载点
   `/snapshot/node_modules` 开始找，而载荷实际在 `/snapshot/<project>/.../staging/node_modules`；
@@ -439,7 +444,7 @@ helper RPC（fs）/ ssh2（进程），本地一切不变；两者同 Host、共
   `pkg-sea-bare-import.patch` 把查找起点改到打包入口目录（改的是依赖源码，`pnpm install` 后对
   `node_modules/@yao-pkg/pkg/prelude/sea-bootstrap.bundle.js` 应用）
 - 校验：官方 `verify-ssh-helper-artifact.ts --archive=<tarball> --sandbox=required` 8 项全绿
-- 体积与缓存：linux-x64 包 **47 MB**（47,497,147 B）；缓存 `$DSH_HOME/dsh-remote-helpers/`
+- 体积与缓存：linux-x64 包 **47 MB**（47,542,351 B）；缓存 `$DSH_HOME/dsh-remote-helpers/`
   （`*.tar.gz` + `.sha256` + `.helper.json` 含 binarySha256，供 P2 的 helperHash）
 - 推送校验：缓存 tarball 的字节与 binary 哈希会和随包 vendored 身份按**内容**比对（不按文件名）；改名后的同内容副本仍放行，哈希不符拒绝。确需推送自建（未钉扎）helper 时，在启动 `dsh web` 的环境设 `DSH_REMOTE_VS_ALLOW_SELF_BUILT_HELPER=1`（每次推送读取；不设置时拒绝上传）
 
@@ -460,6 +465,6 @@ MIT © 2026 xiray-xia —— 见 [LICENSE](./LICENSE)。
 
 发行包内联/依赖的第三方组件与许可证见 [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md)。
 
-`vendor/` 里的 helper 种子由 DeepSeek Harness 源码（MIT）按 `dsh-v0.2.3-alpha.3`
+`vendor/` 里的 helper 种子由 DeepSeek Harness 源码（MIT）按 `dsh-v0.3.0-rc.2`
 tag 以官方原脚本构建，具体流程与三处有记录的偏离见上文"Helper 自编译"节
 （种子包里的 `glibc-ceiling.patch`、`ssh-helper-runtime-deps.patch` 与 `pkg-sea-bare-import.patch`）。

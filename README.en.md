@@ -519,7 +519,12 @@ over helper RPC (fs) / ssh2 (processes), local stays untouched; both share one H
 - Routing switch (dropdown at the top of Settings → Remote hosts; underneath it is profile patch `- id: remote-vs`, `config.routingMode`, volatile, no restart):
   default `enforce` (real routing); switch to `off` (pure local passthrough) / `shadow` (logs, still local) as debugging escapes
 - New workspace: the native "Add workspace…" entry is adopted (local/remote dual tab; remote leg = host→push→bind wizard)
-- Presets: a `Remote` preset (bash toolset); under enforce, new remote sessions switch to it automatically (default preset only, never overrides an explicit choice)
+- Presets: a `Remote` preset (bash toolset); under enforce, new remote sessions switch to it automatically (default preset only, never overrides an explicit choice).
+  An explicit **`Remote-PTC`** preset adds remote PTC (`run_code`): direct Node fs/process access and nested `tools.*` both run in the same
+  remote workspace; only `run_code` is directly exposed (bash and the other tools are called as `tools.*` inside programs). It is manual-only:
+  auto-switch still selects `Remote` and never switches to, or away from, a manually selected Remote-PTC. PTC uses a separate helper connection,
+  deploying helper `0.3.0-rc.2` on demand; restricted `workspace-write` sandboxing requires a usable backend on the remote host (bubblewrap
+  or a Landlock-enabled kernel) and fails closed with `SANDBOX_UNAVAILABLE` instead of running unconfined.
 - Ground truths (measured, not assumed):
   - Remote `grep/glob` call remote `rg` through routing (both measured hosts ship rg 13; no remote rg means no hits)
   - Whole reads >8MiB report `FS_TOO_LARGE` (official helper ceiling) — use streaming/paged reads; **writes are uncapped** (a 46MiB whole write passed live)
@@ -536,19 +541,20 @@ over helper RPC (fs) / ssh2 (processes), local stays untouched; both share one H
 Upstream never published helper binaries (all Release assets are empty), so this plugin builds its own:
 
 - Build machine: WSL2 Ubuntu-22.04 (glibc 2.35, matching the remote targets), build-host Node v24.21.0 + pnpm 11.28.5;
-  the node **embedded by pkg is v24.23.0** (that is what `helper.json`'s `nodeVersion` records; pkg 6.21.0 resolves
-  the latest 24.x patch release from nodejs.org at build time — v24.22.3 on the rc.4 build day)
-- Sources: the `dsh-v0.2.3-alpha.3` tag (commit `841f76d3…`) — the **build baseline tracks the wire protocol version, not the Host version**;
-  this generation is **protocol 3 (G3)**: on top of G2's `fs.patch` / `fs.delete` / `fs.move` it adds
-  `fs.writeBytes` (8 MiB per call, base64). **"Protocol 3" does not imply those methods are present**:
-  the G1 generation (`dsh-v0.2.2-alpha.2`) also reports protocol 3 but lacks patch/delete/move, and the
-  G2 generation (`dsh-v0.2.2-rc.4`) lacks `fs.writeBytes`, so the helper must be built from a G3 tag (`dsh-v0.2.3-alpha.3`)
+  the node **embedded by pkg is v24.24.0** (that is what `helper.json`'s `nodeVersion` records; pkg 6.21.0 resolves
+  the latest 24.x patch release from nodejs.org at build time — v24.24.0 on the 2026-12-15 build)
+- Sources: the `dsh-v0.3.0-rc.2` tag (commit `3c8592f5417a5cb74e52832ac656260f3a3b58ee`) — the **build baseline tracks the wire protocol version, not the Host version**;
+  this generation is still **protocol 3 (G3)**: on top of G2's `fs.patch` / `fs.delete` / `fs.move` it adds
+  `fs.writeBytes` (8 MiB per call, base64) and embeds the **PTC worker bootstrap protocol 6** (sidecar `ptcBootstrapProtocol: 6`, used by Remote-PTC).
+  **"Protocol 3" does not imply those methods are present**: the G1 generation (`dsh-v0.2.2-alpha.2`) also reports protocol 3 but lacks
+  patch/delete/move, and the G2 generation (`dsh-v0.2.2-rc.4`) lacks `fs.writeBytes`; a G3 helper older than this build lacks the
+  protocol-6 PTC worker and cannot serve Remote-PTC
 - Command: stock script `pnpm exec tsx scripts/build-exe-for-ssh-helper.ts --target=node24-linux-x64`
 - Deviation 1: no docker for the manylinux 2.28 rebuild, so a `DSH_GLIBC_CEILING`
   env override was added (default stays 2.28); this build targets 2.35 (see `glibc-ceiling.patch`)
-- Deviation 2: the upstream tag's own helper build path is missing three dependencies (`@deepseek-ai/dsh-error` is a
-  required peer; `@deepseek-ai/dsh-fs-patch` and alpha.3's new `@deepseek-ai/dsh-attachment` are never built into the
-  runtime by `compileRuntime()`); without them the closure gate aborts / the handshake fails with
+- Deviation 2: the upstream rc.2 tag's own helper build path is missing **ten** workspace dependencies (the three existing
+  `@deepseek-ai/dsh-error`, `@deepseek-ai/dsh-fs-patch` and `@deepseek-ai/dsh-attachment` gaps plus seven
+  `dsh-session-*` / `dsh-storage-*` session and storage split packages); without them the closure gate aborts / the handshake fails with
   `ERR_MODULE_NOT_FOUND`. The patch is archived as `ssh-helper-runtime-deps.patch`
 - Deviation 3: `@yao-pkg/pkg` 6.21.0 SEA resolves a bare import made from a real file outside the snapshot starting at
   the mount point `/snapshot/node_modules`, while the payload lives at `/snapshot/<project>/.../staging/node_modules`;
@@ -556,7 +562,7 @@ Upstream never published helper binaries (all Release assets are empty), so this
   `ERR_MODULE_NOT_FOUND`. `pkg-sea-bare-import.patch` starts the lookup at the packaged entrypoint's directory; it
   patches dependency sources (`node_modules/@yao-pkg/pkg/prelude/sea-bootstrap.bundle.js`) after `pnpm install`
 - Checks: stock `verify-ssh-helper-artifact.ts --archive=<tarball> --sandbox=required`, all 8 green
-- Size and cache: the linux-x64 archive is **47 MB** (47,497,147 B); cache `$DSH_HOME/dsh-remote-helpers/`
+- Size and cache: the linux-x64 archive is **47 MB** (47,542,351 B); cache `$DSH_HOME/dsh-remote-helpers/`
   (`*.tar.gz` + `.sha256` + `.helper.json` with binarySha256, feeding P2's helperHash)
 - Push verification: a cached tarball's bytes and binary hash are compared with the vendored identity by **content**, not by file name — a renamed copy with matching content passes, while a hash mismatch is refused. To push a self-built (unpinned) helper, set `DSH_REMOTE_VS_ALLOW_SELF_BUILT_HELPER=1` in the environment that starts `dsh web` (read on each push; uploads are refused otherwise)
 
@@ -578,7 +584,7 @@ MIT © 2026 xiray-xia — see [LICENSE](./LICENSE).
 Third-party components bundled in or required by the published package are listed in
 [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md).
 
-The `vendor/` helper seed is built from DeepSeek Harness sources (MIT) at tag `dsh-v0.2.3-alpha.3`
+The `vendor/` helper seed is built from DeepSeek Harness sources (MIT) at tag `dsh-v0.3.0-rc.2`
 with the stock build script; see "Self-built helper" above for the exact procedure and the three
 documented deviations (`glibc-ceiling.patch`, `ssh-helper-runtime-deps.patch` and
 `pkg-sea-bare-import.patch` in the seed set).

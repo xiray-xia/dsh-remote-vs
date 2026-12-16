@@ -78,7 +78,7 @@
 声明它以便类型检查/构建，客户端构建按 external 解析，不内联、也不随本包安装；运行时由 DSH web shell
 的模块表提供。
 
-`vendor/` 下的 helper 种子由 DeepSeek Harness 源码（MIT）按 `dsh-v0.2.3-alpha.3` tag 用官方脚本构建，并内嵌
+`vendor/` 下的 helper 种子由 DeepSeek Harness 源码（MIT）按 `dsh-v0.3.0-rc.2` tag 用官方脚本构建，并内嵌
 Node.js 运行时（MIT）；构建流程与三处偏离见 README「Helper 自编译」。
 
 ## 5. 许可证正文与获取位置
