@@ -2,7 +2,10 @@
  * Terminal view: a tab strip of independent remote shells under the host
  * picker. Each tab owns its own WebSocket and xterm instance, so several
  * sessions (or several hosts) can run side by side; hidden tabs stay MOUNTED,
- * which is what keeps their scrollback and running command alive.
+ * which is what keeps their scrollback and running command alive. The layout
+ * buttons put the first 1/2/4 tabs on screen at once (single / side-by-side /
+ * stacked / quad) with draggable dividers; tabs past the slot count stay
+ * connected off-screen, exactly like a hidden tab today.
  *
  * A tab is refresh-safe: the server session id is persisted, so reloading the
  * GUI reattaches to the still-running shell instead of spawning a new one.

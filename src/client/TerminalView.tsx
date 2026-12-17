@@ -2,12 +2,15 @@
  * Terminal view: a tab strip of independent remote shells under the host
  * picker. Each tab owns its own WebSocket and xterm instance, so several
  * sessions (or several hosts) can run side by side; hidden tabs stay MOUNTED,
- * which is what keeps their scrollback and running command alive.
+ * which is what keeps their scrollback and running command alive. The layout
+ * buttons put the first 1/2/4 tabs on screen at once (single / side-by-side /
+ * stacked / quad) with draggable dividers; tabs past the slot count stay
+ * connected off-screen, exactly like a hidden tab today.
  *
  * A tab is refresh-safe: the server session id is persisted, so reloading the
  * GUI reattaches to the still-running shell instead of spawning a new one.
  */
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import type { RemoteHostSummary } from '../protocol.ts'
 import { api } from './api.ts'
 import { XTerm } from './XTerm.tsx'
@@ -21,12 +24,32 @@ import {
 } from './terminal-settings.ts'
 import { FONT_MAX, FONT_MIN } from './vsc/editor-settings.ts'
 import { cdCommand } from './shell.ts'
+import {
+  DEFAULT_SPLIT_STATE,
+  SPLIT_GUTTER_PX,
+  SPLIT_KEY_STEP,
+  SPLIT_MAX_FRACTION,
+  SPLIT_MIN_FRACTION,
+  clampSplitFraction,
+  paneTabIds,
+  parseSplitState,
+  splitDividerRect,
+  splitFractionFromDrag,
+  splitPaneRect,
+  splitSlotCount,
+  type TermLayout,
+  type TermSplitState,
+} from './terminal-split.ts'
 import { jumpToTerminalPath, type TerminalRequest } from './store.tsx'
 import { optionStyle } from './ui.tsx'
 import {
   IconButton,
   IconClose,
   IconCopy,
+  IconLayoutCols,
+  IconLayoutQuad,
+  IconLayoutRows,
+  IconLayoutSingle,
   IconPlus,
   IconTerminal,
   confirmDialog,
@@ -36,6 +59,35 @@ import {
 
 const ALIAS_KEY = 'dsh-remote-vs.term.alias'
 const TABS_KEY = 'dsh-remote-vs.term.tabs'
+const SPLIT_KEY = 'dsh-remote-vs.term.split'
+
+/** Layout-mode button titles, in toolbar order (literal t() calls so the
+ *  i18n gate's used-key scan can see every key). */
+function layoutButtonTitle(layout: TermLayout, t: (key: string) => string): string {
+  if (layout === 'cols') return t('term.layoutCols')
+  if (layout === 'rows') return t('term.layoutRows')
+  if (layout === 'quad') return t('term.layoutQuad')
+  return t('term.layoutSingle')
+}
+
+const LAYOUT_ORDER: readonly TermLayout[] = ['single', 'cols', 'rows', 'quad']
+
+function readSplitState(): TermSplitState {
+  try {
+    const raw = localStorage.getItem(SPLIT_KEY)
+    if (raw === null) return { ...DEFAULT_SPLIT_STATE }
+    return parseSplitState(JSON.parse(raw) as unknown)
+  } catch {
+    return { ...DEFAULT_SPLIT_STATE }
+  }
+}
+
+function layoutGlyph(layout: TermLayout): ReactNode {
+  if (layout === 'cols') return <IconLayoutCols size={15} />
+  if (layout === 'rows') return <IconLayoutRows size={15} />
+  if (layout === 'quad') return <IconLayoutQuad size={15} />
+  return <IconLayoutSingle size={15} />
+}
 
 interface TermTab {
   /** Local identity (React key + storage identity). */
@@ -246,6 +298,13 @@ export function TerminalView(props: {
     connected: true,
   })))
   const [activeId, setActiveId] = useState<string | undefined>(() => tabs[0]?.id)
+  /** Split layout + divider fractions, persisted like the tab list below. */
+  const [split, setSplit] = useState<TermSplitState>(readSplitState)
+  const splitBodyRef = useRef<HTMLDivElement>(null)
+  /** In-flight divider drag: pointer origin + fraction when the drag began. */
+  const splitDragRef = useRef<{ axis: 'col' | 'row'; startX: number; startY: number; startFraction: number } | undefined>(undefined)
+  /** Last split state this instance wrote (starts at its mount-time snapshot). */
+  const splitWrittenRef = useRef<TermSplitState>(split)
   /**
    * The "quick add snippet" request from Ctrl+B: a counter (so the same draft
    * repeated still opens the form) plus the draft to pre-fill.
@@ -286,6 +345,9 @@ export function TerminalView(props: {
     const reclaim = !wasOwner.current
     wasOwner.current = true
     if (!reclaim) return
+    // Adopt the layout the previous owner saved; this instance's snapshot may
+    // predate it (see the changed-only write guard below).
+    setSplit(readSplitState())
     setTabs(prev => prev.map(tab => (
       !tab.connected && tab.session !== undefined
         ? { ...tab, connected: true, nonce: tab.nonce + 1, note: undefined }
@@ -324,6 +386,23 @@ export function TerminalView(props: {
     persistTabs(tabs)
   }, [tabs, owner])
 
+  useEffect(() => {
+    if (!owner) return
+    // Same owner-only rule as the tab list (one writer per storage key), plus
+    // a changed-only guard: a non-owner instance holds its mount-time snapshot,
+    // and writing that the moment it takes over would clobber the layout the
+    // previous owner just saved. The reclaim path above re-reads storage, so
+    // a takeover adopts the saved layout instead of overwriting it.
+    const written = splitWrittenRef.current
+    if (written.layout === split.layout && written.col === split.col && written.row === split.row) return
+    splitWrittenRef.current = split
+    try {
+      localStorage.setItem(SPLIT_KEY, JSON.stringify(split))
+    } catch {
+      // Private mode: ignore.
+    }
+  }, [split, owner])
+
   // A restored tab whose host no longer exists cannot reattach.
   useEffect(() => {
     if (props.hosts.length === 0) return
@@ -343,9 +422,71 @@ export function TerminalView(props: {
       connected: true,
       ...(initialCommand === undefined ? {} : { initialCommand }),
     }
+    // In a split layout an empty slot takes the new tab and stays split. When
+    // every slot is filled the new tab would land past the visible panes, so
+    // fall back to single-pane: "+" must always show the terminal it opened.
+    const fillsEmptySlot = split.layout !== 'single' && tabs.length < splitSlotCount(split.layout)
     setTabs(prev => [...prev, tab])
     setActiveId(tab.id)
-  }, [])
+    if (split.layout !== 'single' && !fillsEmptySlot) {
+      setSplit(prev => ({ ...prev, layout: 'single' }))
+    }
+  }, [split.layout, tabs.length])
+
+  /**
+   * Tab-strip click. A tab inside the split slots just takes focus; a tab past
+   * them is off-screen, so clicking it drops back to single-pane instead of
+   * leaving the user staring at panes that did not change.
+   */
+  const selectTab = (tab: TermTab): void => {
+    setActiveId(tab.id)
+    if (split.layout !== 'single' && tabs.findIndex(item => item.id === tab.id) >= splitSlotCount(split.layout)) {
+      setSplit(prev => ({ ...prev, layout: 'single' }))
+    }
+  }
+
+  const beginSplitDrag = (axis: 'col' | 'row') => (event: ReactPointerEvent<HTMLDivElement>): void => {
+    event.preventDefault()
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId)
+    } catch {
+      // Pointer already gone; the move handler simply never fires.
+    }
+    splitDragRef.current = {
+      axis,
+      startX: event.clientX,
+      startY: event.clientY,
+      startFraction: axis === 'col' ? split.col : split.row,
+    }
+  }
+
+  const moveSplitDrag = (axis: 'col' | 'row') => (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const drag = splitDragRef.current
+    const body = splitBodyRef.current
+    if (drag === undefined || drag.axis !== axis || body === null) return
+    // The rects divide (100% - gutter), so the drag track must subtract the
+    // gutter too — otherwise the divider lags the pointer by up to gutter px.
+    const track = (axis === 'col' ? body.clientWidth : body.clientHeight) - SPLIT_GUTTER_PX
+    const delta = axis === 'col' ? event.clientX - drag.startX : event.clientY - drag.startY
+    const fraction = splitFractionFromDrag(drag.startFraction, delta, track)
+    setSplit(prev => ({ ...prev, [axis]: fraction }))
+  }
+
+  const endSplitDrag = (): void => {
+    splitDragRef.current = undefined
+  }
+
+  const resetSplitAxis = (axis: 'col' | 'row') => (): void => {
+    setSplit(prev => ({ ...prev, [axis]: 0.5 }))
+  }
+
+  const nudgeSplitAxis = (axis: 'col' | 'row') => (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    const forward = axis === 'col' ? event.key === 'ArrowRight' : event.key === 'ArrowDown'
+    const backward = axis === 'col' ? event.key === 'ArrowLeft' : event.key === 'ArrowUp'
+    if (!forward && !backward) return
+    event.preventDefault()
+    setSplit(prev => ({ ...prev, [axis]: clampSplitFraction(prev[axis] + (forward ? SPLIT_KEY_STEP : -SPLIT_KEY_STEP)) }))
+  }
 
   /**
    * "Open a terminal here" (a search result's menu): open one tab whose shell
@@ -421,7 +562,10 @@ export function TerminalView(props: {
     }))
   }, [tabs])
 
-  const active = tabs.find(tab => tab.id === activeId) ?? tabs[0]
+  const paneIds = paneTabIds(tabs.map(tab => tab.id), split.layout, activeId)
+  const focusedId = paneIds.find(id => id === activeId) ?? paneIds[0]
+  const focusedTab = tabs.find(tab => tab.id === focusedId)
+  const isSplit = split.layout !== 'single'
 
   /**
    * Remote home of a tab's host, for `~/path` tokens printed in its terminal.
@@ -449,7 +593,7 @@ export function TerminalView(props: {
   /**
    * Copy the active terminal's whole scrollback to the clipboard.
    *
-   * The text comes from the active tab's registered dump (`XTerm` owns the
+   * The text comes from the focused tab's registered dump (`XTerm` owns the
    * terminal); with no live terminal behind the tab (never connected, or
    * disconnected) there is nothing to copy and the existing "no terminal"
    * toast says so. The write goes through kit's `copyText`, which resolves
@@ -458,7 +602,7 @@ export function TerminalView(props: {
    * on a real copy, so a denied clipboard cannot masquerade as success.
    */
   const copyAllOutput = (): void => {
-    const dump = active === undefined ? undefined : copyAllRef.current.get(active.id)
+    const dump = focusedTab === undefined ? undefined : copyAllRef.current.get(focusedTab.id)
     if (dump === undefined) {
       toast(t('term.snippetNoTerminal'), true)
       return
@@ -505,7 +649,7 @@ export function TerminalView(props: {
         <IconButton
           title={t('term.copyAll')}
           onClick={copyAllOutput}
-          disabled={active === undefined}
+          disabled={focusedTab === undefined}
         >
           <IconCopy size={15} />
         </IconButton>
@@ -516,11 +660,23 @@ export function TerminalView(props: {
           addRequest={snippetAdd?.id ?? 0}
           addContent={snippetAdd?.content ?? ''}
           onInsert={(command) => {
-            if (pasteIntoTerminal(active?.id, command)) return true
+            if (pasteIntoTerminal(focusedTab?.id, command)) return true
             toast(t('term.snippetNoTerminal'), true)
             return false
           }}
         />
+        <div className="rvs-term-layoutbtns">
+          {LAYOUT_ORDER.map(layout => (
+            <IconButton
+              key={layout}
+              title={layoutButtonTitle(layout, t)}
+              className={split.layout === layout ? 'active' : undefined}
+              onClick={() => setSplit(prev => ({ ...prev, layout }))}
+            >
+              {layoutGlyph(layout)}
+            </IconButton>
+          ))}
+        </div>
         <select
           className="rvs-select"
           value={effectiveAlias}
@@ -557,10 +713,10 @@ export function TerminalView(props: {
             <button
               type="button"
               role="tab"
-              aria-selected={tab.id === active?.id}
-              className={`rvs-term-tab${tab.id === active?.id ? ' active' : ''}${tab.note === undefined ? '' : ' dead'}`}
+              aria-selected={tab.id === focusedId}
+              className={`rvs-term-tab${tab.id === focusedId ? ' active' : ''}${tab.note === undefined ? '' : ' dead'}`}
               title={`${tab.alias}${tab.session === undefined ? '' : `\n${tab.session}`}`}
-              onClick={() => setActiveId(tab.id)}
+              onClick={() => selectTab(tab)}
               onMouseDown={(e) => { if (e.button === 1) { e.preventDefault(); void closeTab(tab) } }}
             >
               <IconTerminal size={13} />
@@ -590,16 +746,29 @@ export function TerminalView(props: {
         </button>
       </div>
 
-      <div className="rvs-term-body">
-        {tabs.length === 0 && (
+      <div ref={splitBodyRef} className="rvs-term-body">
+        {tabs.length === 0 && !isSplit && (
           <div className="rvs-empty">{t('term.empty')}</div>
         )}
-        {tabs.map(tab => (
+        {tabs.map(tab => {
+          const slotIndex = paneIds.indexOf(tab.id)
+          const inPanes = slotIndex >= 0
+          const paneStyle = inPanes && isSplit ? splitPaneRect(split.layout, slotIndex, split.col, split.row) : undefined
+          return (
           <div
             key={tab.id}
-            className="rvs-term-slot"
-            style={{ display: tab.id === active?.id ? 'block' : 'none' }}
+            className={isSplit && inPanes ? 'rvs-term-pane' + (tab.id === focusedId ? ' focused' : '') : 'rvs-term-slot'}
+            style={inPanes ? paneStyle as CSSProperties | undefined : { display: 'none' }}
+            {...(isSplit && inPanes ? { onMouseDown: () => setActiveId(tab.id) } : {})}
           >
+            {isSplit && inPanes && (
+              <div className="rvs-term-pane-head" title={tab.alias + (tab.session === undefined ? '' : ' · ' + tab.session.slice(0, 8))}>
+                <IconTerminal size={12} />
+                <span className="rvs-term-name">{labelFor(tab)}</span>
+                {tab.note !== undefined && <span className="rvs-term-pane-dead">●</span>}
+              </div>
+            )}
+            <div className="rvs-term-pane-body">
             {tab.connected ? (
               <XTerm
                 key={`${tab.id}:${tab.nonce}`}
@@ -608,7 +777,8 @@ export function TerminalView(props: {
                   cols: 80,
                   rows: 24,
                 })}
-                visible={props.visible && tab.id === active?.id}
+                visible={props.visible && inPanes}
+                focused={tab.id === focusedId}
                 t={t}
                 tabId={tab.id}
                 onRegisterCopyAll={(fn) => {
@@ -663,8 +833,63 @@ export function TerminalView(props: {
                 </div>
               </div>
             )}
+            </div>
           </div>
-        ))}
+          )
+        })}
+        {isSplit && Array.from({ length: Math.max(0, splitSlotCount(split.layout) - paneIds.length) }).map((_unused, emptyIndex) => {
+          const slotIndex = paneIds.length + emptyIndex
+          return (
+            <div key={'empty-' + slotIndex} className="rvs-term-pane empty" style={splitPaneRect(split.layout, slotIndex, split.col, split.row) as CSSProperties}>
+              <button type="button" className="rvs-chip primary" disabled={effectiveAlias === ''} onClick={() => openTab(effectiveAlias)}>
+                <IconPlus size={13} /> {t('term.splitEmpty')}
+              </button>
+            </div>
+          )
+        })}
+        {isSplit && (split.layout === 'cols' || split.layout === 'quad') && (
+          <div
+            className="rvs-term-divider col"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t('term.splitResize')}
+            aria-valuemin={Math.round(SPLIT_MIN_FRACTION * 100)}
+            aria-valuemax={Math.round(SPLIT_MAX_FRACTION * 100)}
+            aria-valuenow={Math.round(split.col * 100)}
+            title={t('term.splitResize')}
+            tabIndex={0}
+            style={splitDividerRect('col', split.col) as CSSProperties}
+            onPointerDown={beginSplitDrag('col')}
+            onPointerMove={moveSplitDrag('col')}
+            onPointerUp={endSplitDrag}
+            onPointerCancel={endSplitDrag}
+            onDoubleClick={resetSplitAxis('col')}
+            onKeyDown={nudgeSplitAxis('col')}
+          />
+        )}
+        {isSplit && (split.layout === 'rows' || split.layout === 'quad') && (
+          <div
+            className="rvs-term-divider row"
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label={t('term.splitResize')}
+            aria-valuemin={Math.round(SPLIT_MIN_FRACTION * 100)}
+            aria-valuemax={Math.round(SPLIT_MAX_FRACTION * 100)}
+            aria-valuenow={Math.round(split.row * 100)}
+            title={t('term.splitResize')}
+            tabIndex={0}
+            style={splitDividerRect('row', split.row) as CSSProperties}
+            onPointerDown={beginSplitDrag('row')}
+            onPointerMove={moveSplitDrag('row')}
+            onPointerUp={endSplitDrag}
+            onPointerCancel={endSplitDrag}
+            onDoubleClick={resetSplitAxis('row')}
+            onKeyDown={nudgeSplitAxis('row')}
+          />
+        )}
+        {isSplit && tabs.length > paneIds.length && (
+          <div className="rvs-term-splitmore">{t('term.splitMore')}</div>
+        )}
       </div>
     </div>
   )

@@ -114,6 +114,13 @@ export function XTerm(props: {
   /** When the parent sub-tab hides/shows this view without unmounting. */
   visible?: boolean
   /**
+   * The pane the user is interacting with. In split layouts several panes are
+   * visible at once, so visibility alone must not focus: only the focused pane
+   * takes keyboard focus, the others just refit around their new size.
+   * Absent = focused (the single-pane case this grew from).
+   */
+  focused?: boolean
+  /**
    * Line typed into the fresh shell once its PTY reports ready (a menu entry's
    * `cd`). Sent ONCE per mount: a reconnect is a new mount and thus a new shell,
    * which correctly re-runs the line.
@@ -200,10 +207,14 @@ export function XTerm(props: {
     } catch {
       // Search addon already disposed with the terminal.
     }
-    try {
-      termRef.current?.focus()
-    } catch {
-      // Terminal gone.
+    // Hand focus back only when this pane is the focused one: closing a
+    // background pane's find bar after switching panes must not steal the keys.
+    if (propsRef.current.focused !== false) {
+      try {
+        termRef.current?.focus()
+      } catch {
+        // Terminal gone.
+      }
     }
   }
 
@@ -237,6 +248,17 @@ export function XTerm(props: {
     if (props.visible === false) return
     liveRef.current?.refit()
   }, [props.visible])
+
+  // Split layouts: becoming the focused pane is what earns keyboard focus.
+  // (refit() above would fight over it when several panes show at once.)
+  useEffect(() => {
+    if (props.focused === false) return
+    try {
+      termRef.current?.focus()
+    } catch {
+      // Terminal gone.
+    }
+  }, [props.focused])
 
   useEffect(() => {
     const host = hostRef.current
@@ -445,6 +467,9 @@ export function XTerm(props: {
     liveRef.current = {
       refit: () => {
         pushSize()
+        // A visible-but-unfocused split pane must not steal the keyboard from
+        // the pane the user is actually typing in.
+        if (propsRef.current.focused === false) return
         try {
           term.focus()
         } catch {
@@ -743,16 +768,18 @@ export function XTerm(props: {
         {
           label: tRef.current('term.copy'),
           disabled: terminalMenuState({ hasSelection }).copyDisabled,
-          onSelect: () => { doCopy(false); term.focus() },
+          onSelect: () => { doCopy(false); if (propsRef.current.focused !== false) term.focus() },
         },
-        { label: tRef.current('term.paste'), onSelect: () => { doPaste(); term.focus() } },
-        { label: tRef.current('term.selectAll'), separated: true, onSelect: () => { term.selectAll(); term.focus() } },
+        { label: tRef.current('term.paste'), onSelect: () => { doPaste(); if (propsRef.current.focused !== false) term.focus() } },
+        { label: tRef.current('term.selectAll'), separated: true, onSelect: () => { term.selectAll(); if (propsRef.current.focused !== false) term.focus() } },
       ]
       openMenuRef.current(e.clientX, e.clientY, entries)
     }
     host.addEventListener('contextmenu', onContextMenu)
 
-    term.focus()
+    // Mount-time focus only for the focused pane: in a split layout the
+    // unfocused panes mount too, and they must not steal the keyboard.
+    if (propsRef.current.focused !== false) term.focus()
     return () => {
       liveRef.current = undefined
       termRef.current = undefined
@@ -780,7 +807,10 @@ export function XTerm(props: {
   }, [])
 
   return (
-    <div style={{ position: 'relative', height: '100%', minHeight: 200 }}>
+    // minHeight 0 (was 200): in a short split pane a 200px floor pushed the
+    // bottom lines out of the overflow-hidden container. An unlaid-out host
+    // is already guarded by pushSize's <20px check.
+    <div style={{ position: 'relative', height: '100%', minHeight: 0 }}>
       <div ref={hostRef} style={{ height: '100%' }} />
       {findOpen && (
         <div className="rvs-find" role="search">

@@ -4397,6 +4397,107 @@ body[data-ds-dark-theme] .rvs-modal-btn.danger {
 .rvs-term-slot {
   position: absolute;
   inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Slot body: the xterm (or dead pane) fills what is left under the pane head.
+   flex:1 + min-height:0 is the height chain that keeps a short pane from
+   pushing its last lines out of the overflow-hidden body (clipped output). */
+.rvs-term-pane-body {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+
+/* Split panes: absolutely positioned by inline calc() rects (see
+   terminal-split.ts) so the gutter is always subtracted and the last pane
+   cannot overflow the container on the right/bottom edge. */
+.rvs-term-pane {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--rvs-code-bg);
+}
+
+.rvs-term-pane.focused {
+  box-shadow: inset 0 0 0 1px var(--rvs-accent);
+}
+
+.rvs-term-pane.empty {
+  align-items: center;
+  justify-content: center;
+  background: var(--rvs-editor-panel-bg);
+}
+
+.rvs-term-pane-head {
+  flex: none;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  font-size: 11px;
+  color: var(--rvs-fg2);
+  background: var(--rvs-editor-panel-bg);
+  border-bottom: 1px solid var(--rvs-divider);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.rvs-term-pane.focused .rvs-term-pane-head {
+  color: var(--rvs-fg);
+}
+
+.rvs-term-pane-dead {
+  color: var(--rvs-danger-text);
+  font-size: 9px;
+}
+
+/* Draggable split divider (6px, matches SPLIT_GUTTER_PX). Invisible until
+   hovered/focused so the panes read as one surface at rest. */
+.rvs-term-divider {
+  position: absolute;
+  z-index: 5;
+  touch-action: none;
+}
+
+.rvs-term-divider.col {
+  cursor: col-resize;
+}
+
+.rvs-term-divider.row {
+  cursor: row-resize;
+}
+
+.rvs-term-divider:hover,
+.rvs-term-divider:focus-visible {
+  background: var(--rvs-accent);
+  outline: none;
+}
+
+.rvs-term-splitmore {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 6;
+  pointer-events: none;
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--rvs-layer3);
+  border: 1px solid var(--rvs-border2);
+  color: var(--rvs-fg2);
+}
+
+.rvs-term-layoutbtns {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  align-items: center;
 }
 
 .rvs-term-dead {

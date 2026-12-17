@@ -260,6 +260,22 @@ export function IconTerminal(props: IconProps): ReactNode {
   return svg(props.size ?? 16, <path d="M2 3.2h12v9.6H2zM4.4 6.4 6.6 8.4 4.4 10.4M8 10.8h3.4" />, props.className)
 }
 
+export function IconLayoutSingle(props: IconProps): ReactNode {
+  return svg(props.size ?? 16, <path d="M2.4 2.8h11.2v10.4H2.4z" />, props.className)
+}
+
+export function IconLayoutCols(props: IconProps): ReactNode {
+  return svg(props.size ?? 16, <path d="M2.4 2.8h11.2v10.4H2.4zM8 2.8v10.4" />, props.className)
+}
+
+export function IconLayoutRows(props: IconProps): ReactNode {
+  return svg(props.size ?? 16, <path d="M2.4 2.8h11.2v10.4H2.4zM2.4 8h11.2" />, props.className)
+}
+
+export function IconLayoutQuad(props: IconProps): ReactNode {
+  return svg(props.size ?? 16, <path d="M2.4 2.8h11.2v10.4H2.4zM8 2.8v10.4M2.4 8h11.2" />, props.className)
+}
+
 export function IconServer(props: IconProps): ReactNode {
   return svg(props.size ?? 16, <path d="M2.4 3h11.2v4H2.4zM2.4 9h11.2v4H2.4zM4.4 5h.01M4.4 11h.01" />, props.className)
 }

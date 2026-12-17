@@ -13,6 +13,13 @@ export declare function XTerm(props: {
     /** When the parent sub-tab hides/shows this view without unmounting. */
     visible?: boolean;
     /**
+     * The pane the user is interacting with. In split layouts several panes are
+     * visible at once, so visibility alone must not focus: only the focused pane
+     * takes keyboard focus, the others just refit around their new size.
+     * Absent = focused (the single-pane case this grew from).
+     */
+    focused?: boolean;
+    /**
      * Line typed into the fresh shell once its PTY reports ready (a menu entry's
      * `cd`). Sent ONCE per mount: a reconnect is a new mount and thus a new shell,
      * which correctly re-runs the line.
