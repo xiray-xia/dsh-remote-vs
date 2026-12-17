@@ -911,7 +911,10 @@ export const CodeEditor = forwardRef<CodeEditorHandle, {
       // panel is mounted, which is why findMatchHighlight below paints the
       // matches instead — without it the widget counted "3/17" while nothing
       // on screen was highlighted.
-      search({ top: true }),
+      // scrollToMatch centres the match in the editor scroller (the library
+      // default is nearest-edge, which leaves the hit glued to the bottom/
+      // top edge); the ancestor pass is stepFind's job.
+      search({ top: true, scrollToMatch: range => EditorView.scrollIntoView(range, { y: 'center' }) }),
       findMatchHighlight,
       initialEditorTheme(),
       // Syntax highlighting, OUTSIDE the theme compartment: colors come from

@@ -16,6 +16,13 @@ export declare const setRevealLine: import("@codemirror/state").StateEffectType<
  */
 export declare const revealLineField: StateField<DecorationSet>;
 /**
+ * Second centring step shared by every jump: after CodeMirror has scrolled
+ * its own scroller, walk the scrollable ancestors too and centre the line in
+ * whatever area is actually visible. Falls back silently when there is no
+ * layout (the editor's own scroll already did its best).
+ */
+export declare function centerLineInAncestors(view: EditorView, line: number): void;
+/**
  * Scroll to a 1-based line, put the caret on it and light it up.
  *
  * Centering is done in TWO steps on purpose: CodeMirror scrolls its own

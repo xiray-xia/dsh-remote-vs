@@ -4,7 +4,7 @@
   "note": "Written by `pnpm run build`; `node build-manifest.mjs --check` verifies src/ and lib/ still match.",
   "inputs": {
     "algorithm": "sha256",
-    "digest": "50f092dc01fac92b33b12617bafc6dc6e118cca33351e74ccb7396de2c67567a",
+    "digest": "697037f9ffab8e0abcc3379fce21036f93329e7b8819e8fc2b9b85e01a65c8bb",
     "count": 203,
     "files": {
       "build-manifest.mjs": "2735166590ef7d4de5c35fc0b2d678413d7c0294f080c2107776207d63ee7382",
@@ -14,7 +14,7 @@
       "src/changes/recorder.ts": "e020f7df447285b0635bf74fe1abf79f6cba9b57d50edd32a75d3b47cd3b87d2",
       "src/changes/status.ts": "847c56686725884652f5c5266a689870a616128c760400343ca6b8357690a9f6",
       "src/changes/text-diff.ts": "d22b4d4414bdea03a7e2c88943994b4ac69ec00e27e6add45981900196747f1f",
-      "src/client/CodeEditor.tsx": "1a7c3c8c142c400dadc1b1b6a639bf6b0e6b664d4aff15b19114e66b3b190e39",
+      "src/client/CodeEditor.tsx": "cd08d6d20c2b9cd0dbf947a0905755c1b1b64a62f3880d5d8faf22ca17444d15",
       "src/client/ConnectionStatus.tsx": "0c4ee1aee476208f35e299a0e12e6409160535eaad3ea32d18a633657013e7c6",
       "src/client/ConnectionsSection.tsx": "fde5887d17d247f177666a7fa180e4f3ec21b050862e09b14d95a9dee4d2f37a",
       "src/client/DirectoryFlow.tsx": "9ee9f8e86f445adc93a494ddbc06d43b82f38428500f5c248b8a9414961e4985",
@@ -117,7 +117,7 @@
       "src/client/upload-source.ts": "28f589e3b58b8888a81c41c92dd9aaed924d45d6896498f7fbf91327c19e87b9",
       "src/client/use-remote-chat-target.ts": "25c64349f5e7f5a133023ecff71043f5b95aa6aabea6237609ec60c9874205cc",
       "src/client/view-settings.ts": "de25f23a8dad6a72ca8e777ea89344a30eb27829544c491cdc3df3b43878b91b",
-      "src/client/vsc/FindWidget.tsx": "6707179f57ad5ac9c44dce162d38e7014013007bee9919743e50e1ead5a66406",
+      "src/client/vsc/FindWidget.tsx": "a2aeb82eee3fafecce75c2c05f266fed6c6f697e4923b8ef8809f708694be0b6",
       "src/client/vsc/blame.ts": "db9723ae29654262a786b2fbf90639b7e185c7a7b7768231172f73ace065fe8b",
       "src/client/vsc/breadcrumb.tsx": "40a0d8b89a51fd8bf5def9a0e3dbccd0c3c8b1856a24cdd51a82c92325b57a13",
       "src/client/vsc/change-marks.ts": "32f6f5a7f4ef9996b87778ccf6f832372964cada6925ec8a9376b6aef59b351f",
@@ -136,7 +136,7 @@
       "src/client/vsc/preview-document.tsx": "d16ba79bed1dbc172fe2e83e61356f5841937e9f57f0f348be08dde3f26c8a29",
       "src/client/vsc/preview-model.ts": "77d6e35273abe46f419d24a14850439fbd59dd54b4ed0511e3757fc721dddca3",
       "src/client/vsc/preview-services.ts": "e41167ac1ae60febf539c6dbb8cd59b67b83e8002c00cb3ff0c21b874f7041f0",
-      "src/client/vsc/reveal-line.ts": "50b672d733887c1c7b51fca53fd7aed9b5ea7f54049e811b6dd09697b8fa7295",
+      "src/client/vsc/reveal-line.ts": "98a4179fa3b84f0e217c4978aff15dfe92548a325dae9b67795364012999b666",
       "src/client/vsc/save-shortcut.ts": "7af805fbcbc6a4b3cc975b6c3c10f57eff2d008741c40aa989374103129f85f1",
       "src/client/vsc/terminal-clipboard.ts": "30ed40f7e190ea5a0d49822bfb755258f77cb626fcf39589dd0952111821b313",
       "src/client/vsc/terminal-line.ts": "bc754c71873c13ead93ae080c2acb8ef49743a9ce5d5638b73ac18108387aac8",
@@ -214,14 +214,14 @@
   },
   "outputs": {
     "algorithm": "sha256",
-    "digest": "9564c926358dbb148e8032940370a735d258719cbd3a6f32ed0901f47640024c",
+    "digest": "9d516321a90530b23432650fe55e3557edfd4e8456e064e085f67d8b500dcde7",
     "count": 204,
     "excluded": [
       "lib/build-manifest.json",
       "lib/**/*.map"
     ],
     "files": {
-      "lib/client.js": "f0ef39bb05c23700354db07b46b9bd7756b3dba3be3174a3c63c39fb6c74cf0a",
+      "lib/client.js": "ae0358af29374a611ebe5ee6f05521e087c67113ee3e0d0612885f837c45a4f7",
       "lib/index.js": "9d9dc05d69ed0f46c755dea157c627dc938c7821731928f32af881aa42db44bf",
       "lib/p2-bridge-refs.js": "ad22b8c37cf801d7a4383047892eb494d15c95b3085b1c46dbafec03a0c54283",
       "lib/p2-bridge.js": "e110694b662fcf8e0440b95823db8f3470f6e048e331b3c6f9bfb8bdc8902bc6",
@@ -355,7 +355,7 @@
       "lib/types/client/vsc/preview-document.d.ts": "be02f41fb17e871879e750d2bfb7288717528c61920b5c0fb7ee812a46d2eece",
       "lib/types/client/vsc/preview-model.d.ts": "d0918a70a16baad17c71d5142ed24ae4b66e0b023b7e296a4cc6a4c5cd2b3c4a",
       "lib/types/client/vsc/preview-services.d.ts": "e7748698108a15d457d2abe17d8d471feaaaddd213fd6d177413c0bc14d133e7",
-      "lib/types/client/vsc/reveal-line.d.ts": "82aa45f365059a593637f3fb74bc7fe2a6216c520f88d5479a5af28bb152ce1e",
+      "lib/types/client/vsc/reveal-line.d.ts": "329983c5b655142572f03a253276582c8ae6227eb1ea9aa66c7a17059fd7b300",
       "lib/types/client/vsc/save-shortcut.d.ts": "c83244784bb76eaf285b704d52a733ffb5179759701c558eb22cf40adb6d9ee4",
       "lib/types/client/vsc/terminal-clipboard.d.ts": "19b803e2aab8f8632ac1a4ff90ffd1e8dac86eb6cb4dc86aa102df78c6c95788",
       "lib/types/client/vsc/terminal-line.d.ts": "cbb73f11ab613c37cf11ba44d4e5ef83b154842def7077be6af52d21b71306d5",

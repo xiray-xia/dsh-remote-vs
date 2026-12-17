@@ -13,6 +13,7 @@ import { StateEffect, StateField, type EditorState } from '@codemirror/state'
 import { Decoration, EditorView, type DecorationSet } from '@codemirror/view'
 import { SearchQuery, closeSearchPanel, findNext, findPrevious, getSearchQuery, setSearchQuery } from '@codemirror/search'
 import { IconButton, IconClose, IconRegex } from './kit.tsx'
+import { centerLineInAncestors } from './reveal-line.ts'
 
 /** Upper bound on highlighted matches (the readout saturates here too). */
 const MATCH_CAP = 5000
@@ -67,6 +68,21 @@ interface FindMarks {
  * The caret's own position is deliberately not derived here: it belongs to the
  * state the caller has, and `indexAt` answers it from this list in O(log n).
  */
+/**
+ * Whether two queries match the same text the same way. applyFind is called
+ * before EVERY step (Enter / F3 / the arrow buttons), so without this check
+ * each step re-dispatched the identical query and the field re-walked the
+ * whole document — on a large log that scan, not the step, is the lag the
+ * user feels between presses.
+ */
+function sameFindQuery(current: SearchQuery | null, next: SearchQuery): boolean {
+  return current !== null
+    && current.search === next.search
+    && current.caseSensitive === next.caseSensitive
+    && current.wholeWord === next.wholeWord
+    && current.regexp === next.regexp
+    && current.literal === next.literal
+}
 function scanMatches(query: SearchQuery | null, state: EditorState): MatchScan {
   if (query === null || !query.valid) return { matches: [] }
   const matches: { from: number; to: number }[] = []
@@ -128,6 +144,11 @@ const matchField = StateField.define<FindMarks>({
     const effect = tr.effects.find(item => item.is(setFindQuery))
     if (effect !== undefined) {
       const query = effect.value
+      // Identical query re-dispatched (every step pre-applies it) with the
+      // document untouched in the same transaction: keep the existing scan
+      // instead of re-walking the whole document per Enter press. A doc edit
+      // in the same transaction falls through to the rescan below.
+      if (query !== null && !tr.docChanged && sameFindQuery(value.query, query)) return value
       const scan = scanMatches(query, tr.state)
       const caret = tr.state.selection.main.from
       return { query, marks: marksFor(scan.matches, caret), matches: scan.matches, index: indexAt(scan.matches, caret) }
@@ -241,6 +262,15 @@ export function stepFind(view: EditorView, forward: boolean, state?: FindState):
     else findPrevious(view)
   } catch {
     // Ignore: nothing to step to.
+  }
+  // Centre the match: CodeMirror's scrollToMatch (configured in CodeEditor)
+  // centres it inside the editor's own scroller; this second step centres it
+  // in the visible area when an ancestor scroller is the one that scrolls —
+  // the same two-step jump revealLine performs for search hits.
+  try {
+    centerLineInAncestors(view, view.state.doc.lineAt(view.state.selection.main.from).number)
+  } catch {
+    // Disposed view: nothing to centre.
   }
   // Belt and braces: if a step did manage to open the built-in panel, close it
   // again so it can never appear inside the editor.

@@ -66,6 +66,22 @@ function scheduleExtinguish(view: EditorView, lit: (position: number | null) => 
 }
 
 /**
+ * Second centring step shared by every jump: after CodeMirror has scrolled
+ * its own scroller, walk the scrollable ancestors too and centre the line in
+ * whatever area is actually visible. Falls back silently when there is no
+ * layout (the editor's own scroll already did its best).
+ */
+export function centerLineInAncestors(view: EditorView, line: number): void {
+  window.setTimeout(() => {
+    try {
+      lineElement(view, line)?.scrollIntoView({ block: 'center', inline: 'nearest' })
+    } catch {
+      // No layout.
+    }
+  }, 30)
+}
+
+/**
  * Scroll to a 1-based line, put the caret on it and light it up.
  *
  * Centering is done in TWO steps on purpose: CodeMirror scrolls its own
@@ -89,15 +105,7 @@ export function revealLine(view: EditorView, target: number, lit: (position: num
     return
   }
   view.focus()
-  // Second step: centre the line in the *visible* area whatever scrolls.
-  window.setTimeout(() => {
-    try {
-      const element = lineElement(view, line)
-      element?.scrollIntoView({ block: 'center', inline: 'nearest' })
-    } catch {
-      // No layout: the CodeMirror scroll already did its best.
-    }
-  }, 30)
+  centerLineInAncestors(view, line)
   scheduleExtinguish(view, lit)
 }
 
@@ -149,13 +157,6 @@ export function revealRange(
     return
   }
   view.focus()
-  // 与 revealLine 同理：祖先滚动容器也要走一遍，否则选中的块可能整个在视野外。
-  window.setTimeout(() => {
-    try {
-      lineElement(view, line)?.scrollIntoView({ block: 'center', inline: 'nearest' })
-    } catch {
-      // No layout: the CodeMirror scroll already did its best.
-    }
-  }, 30)
+  centerLineInAncestors(view, line)
   if (lit !== undefined) scheduleExtinguish(view, lit)
 }
