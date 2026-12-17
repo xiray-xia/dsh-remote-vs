@@ -425,6 +425,14 @@ const REMOTE_PACKAGE_NAME = 'dsh-remote-vs'
  *
  * Soft reads only: a composition without `agents`/`workingDirectory` answers
  * undefined instead of throwing, and the callers treat that as "unknown".
+ *
+ * A session with no live agent — a FINISHED subagent the user just opened,
+ * whose agent was disposed at settlement — falls back to its attached
+ * session header's cwd. That is the session's ORIGINAL directory: for a
+ * remote binding session it is the alias dir (the plugin's own invariant),
+ * which is exactly the binding evidence the callers need. A session that is
+ * not attached at all has no Session object yet and still answers undefined;
+ * the client retries once it attaches.
  */
 function liveSessionCwd(ctx: Context, sessionId: string): string | undefined {
   try {
@@ -437,6 +445,13 @@ function liveSessionCwd(ctx: Context, sessionId: string): string | undefined {
       const value = workingDirectory.get(agent.session)
       if (typeof value === 'string' && value !== '') return value
     }
+  } catch {
+    // Soft read.
+  }
+  try {
+    const sessions = ctx.get('sessions') as { get?: (id: string) => unknown } | undefined
+    const header = (sessions?.get?.(sessionId) as { header?: { cwd?: unknown } } | undefined)?.header
+    if (typeof header?.cwd === 'string' && header.cwd !== '') return header.cwd
   } catch {
     // Soft read.
   }

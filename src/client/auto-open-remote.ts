@@ -145,13 +145,21 @@ export function installAutoOpenRemote(ctx: Context): () => void {
     // No binding at all: nothing on this profile can be remote.
     if (table.bindings.length === 0) return 'local'
     const workspace = workspacePathOf(ctx, sessionId)
-    if (workspace !== undefined) {
+    if (workspace !== undefined && bindingForSessionCwd(table, workspace) !== undefined) {
       // The host's own workspace membership is the strongest evidence: a remote
       // session's workspace IS the alias directory of exactly one binding.
-      return bindingForSessionCwd(table, workspace) !== undefined ? 'remote' : 'local'
+      return 'remote'
     }
-    // No membership (or the workspaces service is not ready yet): the session's
-    // own cwd is the last resort, the same order `followSessionWorkspace` uses.
+    // No MATCHING membership: the session's own cwd is the evidence — the
+    // same order `followSessionWorkspace` uses. A subagent session is the
+    // case that lands here: the host indexes workspace membership at startup
+    // and only sessions created THROUGH a workspace join it live, so a
+    // subagent created since startup has no membership at all (its header
+    // cwd still names the binding's alias dir, and the host answers it even
+    // after the subagent's agent was disposed). A non-matching workspace
+    // path must therefore never decide "local" on its own — a genuinely
+    // local session answers the same local path from the probe below and is
+    // decided there.
     let cwd: string | undefined
     try {
       cwd = (await api.sessionCwd(sessionId)).cwd
