@@ -234,9 +234,11 @@
             name: '@deepseek-ai/dsh-plugin-market/tools'
             disabled: true
 
-    # Remote-PTC: the remote mirror above plus PTC (`run_code`) execution. Remote
-    # workspaces still auto-switch to `preset-remote`; Remote-PTC is an explicit
-    # user choice. Only the differences from `preset-remote`:
+    # Remote-PTC: the remote mirror above plus PTC (`run_code`) execution. New
+    # remote sessions auto-switch following the local default preset: a
+    # PTC-mode default lands here, anything else on `preset-remote`
+    # (see preset-switch.ts `remotePresetTargetFor`); a manual pick of either
+    # remote preset is never rewritten. Only the differences from `preset-remote`:
     #   1. the persona adds the remote PTC execution contract;
     #   2. `tool-cordis` is replaced in place by the remote PTC runtime provider
     #      (`dsh-remote-vs/ptc-runtime`) and `tool-registry-ptc`, both isolating

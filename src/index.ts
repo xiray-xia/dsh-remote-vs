@@ -32,8 +32,8 @@ import {
 } from './timeouts.ts'
 import { RemoteWorlds, TombstonedError, type RoutingMode, type WorldRoute } from './p2/worlds.ts'
 import {
-  REMOTE_PRESET_ID,
   decidePresetSwitch,
+  remotePresetTargetFor,
   runPresetSwitchAttempts,
   type PresetSwitchAttempt,
   type PresetSwitchFacts,
@@ -597,8 +597,8 @@ export function apply(ctx: Context, config?: ResolvedConfig): void {
     if (step.action !== 'switch') return { step, facts }
     if (presets === undefined) return { step: { action: 'stop', reason: 'presets-absent' }, facts }
     try {
-      await presets.select(agent, REMOTE_PRESET_ID)
-      return { step: { action: 'stop', reason: 'switched' }, facts }
+      await presets.select(agent, step.target)
+      return { step: { action: 'stop', reason: 'switched', target: step.target }, facts }
     } catch (error) {
       // agent-preset/locked = the user already started a turn: respect it.
       const locked = error instanceof Error && /locked|already started/i.test(error.message)
@@ -611,7 +611,8 @@ export function apply(ctx: Context, config?: ResolvedConfig): void {
         const { step, facts, attempts } = await runPresetSwitchAttempts(() => attemptPresetSwitch(payload.agent))
         try {
           if (step.reason === 'switched' && facts?.remote === true) {
-            ctx.logger.info(`[remote-vs] remote session ${facts.cwd}: preset switched to ${REMOTE_PRESET_ID} after ${attempts} attempt(s)`)
+            const target = step.action === 'stop' ? step.target : undefined
+            ctx.logger.info(`[remote-vs] remote session ${facts.cwd}: preset switched to ${target ?? remotePresetTargetFor(facts.defaultPreset)} after ${attempts} attempt(s)`)
           } else if (step.action === 'retry') {
             ctx.logger.warn(`[remote-vs] preset auto-switch gave up after ${attempts} attempt(s): ${step.reason}`)
           } else if (facts?.remote === true) {

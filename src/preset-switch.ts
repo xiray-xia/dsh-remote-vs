@@ -25,16 +25,35 @@
  * history. The event source only told us how the session came to be.
  */
 
-/** Preset id this plugin switches remote sessions to (see `cordis.patch.yml`). */
+/** Preset id auto-switch targets for a remote session (see `cordis.patch.yml`). */
 export const REMOTE_PRESET_ID = 'remote'
 
+/** The PTC-capable remote variant (manually selectable, and the auto-switch target when the local default is the stock PTC preset). */
+export const REMOTE_PTC_PRESET_ID = 'remote-ptc'
+
+/** Stock preset id whose sessions run with the PTC runtime (host `dsh-web-app` presets/ptc.patch.yml). */
+export const PTC_PRESET_ID = 'ptc'
+
 /**
- * Presets that already target the remote workspace: the auto-switch target plus
- * the manually selectable PTC variant. Auto-switch never switches to the PTC
- * variant; it only recognizes it as a remote session that must be left alone
- * (so it is never re-selected or downgraded to `remote`).
+ * Presets that already target the remote workspace. A session already on one
+ * of these is left alone (never re-selected or downgraded), so a manual
+ * Remote-PTC pick survives even when the local default is standard.
  */
-export const REMOTE_PRESET_IDS: readonly string[] = [REMOTE_PRESET_ID, 'remote-ptc']
+export const REMOTE_PRESET_IDS: readonly string[] = [REMOTE_PRESET_ID, REMOTE_PTC_PRESET_ID]
+
+/**
+ * Which remote preset a NEW remote session starts on, following the local
+ * default preset the user actually works in: a PTC-mode default maps to the
+ * remote PTC variant, everything else (standard, chat, minimal, ...) maps to
+ * plain Remote. Only consulted for sessions still on their local default
+ * (see the custom-preset guard in decidePresetSwitch). An absent default
+ * never reaches the switch end-to-end (no preset composed yet retries; an
+ * explicit pick stops as custom); the undefined -> Remote mapping here is
+ * just the function's total fallback, not a session outcome.
+ */
+export function remotePresetTargetFor(defaultPreset: string | undefined): string {
+  return defaultPreset === PTC_PRESET_ID ? REMOTE_PTC_PRESET_ID : REMOTE_PRESET_ID
+}
 
 /** Delay before each attempt, in order. The first attempt keeps the old 2.5 s. */
 export const PRESET_SWITCH_DELAYS_MS: readonly number[] = [2500, 1000, 1500, 2000, 3000]
@@ -58,9 +77,9 @@ export type PresetSwitchReason =
 
 /** One attempt's outcome: switch now, try again later, or stop for good. */
 export type PresetSwitchStep =
-  | { action: 'switch' }
+  | { action: 'switch'; target: string }
   | { action: 'retry'; reason: PresetSwitchReason }
-  | { action: 'stop'; reason: PresetSwitchReason }
+  | { action: 'stop'; reason: PresetSwitchReason; target?: string }
 
 /** A settled attempt (`switch` is reported as `stop/switched`). */
 export type PresetSwitchSettled = Exclude<PresetSwitchStep, { action: 'switch' }>
@@ -102,7 +121,7 @@ export function decidePresetSwitch(facts: PresetSwitchFacts): PresetSwitchStep {
   if (facts.tombstoned) return { action: 'stop', reason: 'tombstoned' }
   if (facts.remote === undefined) return { action: 'retry', reason: 'route-unknown' }
   if (!facts.remote) return { action: 'stop', reason: 'local-session' }
-  return { action: 'switch' }
+  return { action: 'switch', target: remotePresetTargetFor(facts.defaultPreset) }
 }
 
 /** One attempt as the caller sees it: the step plus the facts it was made from. */
