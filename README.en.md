@@ -44,72 +44,9 @@ tools inside remote workspaces transparently run remotely (see below).
 dsh plugin --profile web add dsh-remote-vs
 ```
 
-(From npm, recommended; installing straight from the repository also works:
-`dsh plugin --profile web add github:xiray-xia/dsh-remote-vs`.)
-
 **Requires DSH `0.3.0-alpha.1` or newer and below `0.4.0`** (`engines.dsh` enforces the range;
-**adapted to `0.3.0-alpha.1` and compatibility-checked against `0.3.0-rc.4`: the rc.3→rc.4 step declares no breaking changes, the coupled packages' libs are byte-identical to rc.3 (against the bundled rc.1 copies they differ only in comment text), all 8 stock ymls keep their hashes, and the rc.4 `dsh-ssh`/`dsh-fs-ssh` libs are also byte-identical to the bundled rc.1 copies, so the helper protocol stays at 3; verified loading with all rows enabled on an rc.4 host, and typecheck plus the local gates pass on the rc.1 baseline**). Note that the Host itself requires
-**Node `^24.22.3 || >=26.13.1`** — upgrade Node before DSH when Node is older. On Host `0.2.3-alpha.4` use plugin `0.39.0`; on `0.2.3-alpha.3` use plugin `0.33.0`; on `0.2.2-rc.5`
-use plugin `0.30.0`; on `0.2.2-rc.4` use plugin `0.23.0`; `0.2.2-rc.2` / `0.2.2-rc.3` use plugin `0.22.0`; on `0.2.2-alpha.3` / `0.2.2-rc.1` use `0.20.1`; the
-`0.2.2-alpha.2` generation needs `0.17.0`. `--profile web` selects which profile to install, so it has to go into the profile your Web GUI runs from (`web` is
-the common name; use your own profile's name). Desktop uses the reserved `desktop`
-profile instead — see [Desktop](#desktop-dsh-desktop) below.
-
-> **Upgrading from `0.39.0` (DSH `0.2.3-alpha.4`) to this release**: this version requires Host
-> **`0.3.0-alpha.1`** — run `npm i -g @deepseek-ai/dsh@0.3.0-alpha.1` first and **restart `dsh web`**;
-> on an alpha.4 Host `engines.dsh` disables this plugin. **No helper re-push needed** (the wire
-> protocol is still 3; this release's `dsh-fs-ssh` is byte-identical to alpha.4 and `dsh-ssh`
-> changed only on the server side). The `bash` sandbox behaviour is unchanged from `0.39.0`:
-> sandboxed under workspace-write/read-only, and a host without an available sandbox runner
-> (bubblewrap or kernel Landlock on Linux) **refuses the command** instead of running it
-> unconstrained. Danger-full-access behaves as before.
->
-> **Upgrading from `0.30.0` (DSH `0.2.2-rc.5`) to this release**: the alpha.3 helper moves from
-> **G2 to G3** (adds `fs.writeBytes`, up to 8 MiB per call) while the **wire protocol stays 3**.
-> So:
-> - an existing host's old helper shares the plugin's protocol and is **not re-pushed
->   automatically** (the upgrade self-heal only recognises a protocol difference);
-> - press **Deploy** once per host under Settings → Remote Hosts (or create a remote workspace,
->   whose wizard pushes automatically) to move to G3; each host pays one ~47 MB upload, and the
->   old version directory is kept remotely for rollback;
-> - not pushing still works: browsing/editing/terminal and text + patch/delete/move are
->   unaffected, and only capabilities backed by `fs.writeBytes` (e.g. the experimental IM
->   plugin staging a file attachment as bytes into a remote workspace) fail.
->
-> **Upgrading from `0.22.0` (or older)**: the remote helper's wire protocol moves from **2 to 3** (`0.23.0` through `0.30.0` re-push nothing; `0.31.0` moves to G3, see above).
-> Existing host records are recognised as an older generation and the new helper is pushed
-> automatically on the first connection (this needs the old build to still be in the local
-> helper cache; if that cache was cleared, press **Push** once in Settings). Each host pays
-> one ~47 MB upload on that first contact. The old helper directory is kept, so rolling back
-> is just pushing the old version again.
-
-
-### Desktop (DSH Desktop)
-
-The Desktop app is an Electron shell around the complete dsh Web application, but it runs
-in its own reserved profile, `desktop`, managed by the app itself: it does **not** share
-`node_modules`, lockfiles, or plugin activation with the `web` profile of `dsh web`, so the
-plugin has to be installed once for Desktop too. Sessions, settings, credentials and the
-`dsh-remote.json` host configuration under `$DSH_HOME` are shared, so the host list needs
-no re-setup.
-
-Install either way:
-
-1. **Desktop's Plugins page**: launch Desktop once → enter `dsh-remote-vs` (a pinned
-   version works too) on the Plugins page → install → **fully quit** Desktop (tray Quit /
-   application menu exit; the window close button only hides it) and reopen it.
-2. **Desktop's bundled dsh command**: application menu → **Manage dsh Command… →
-   Install**, fully quit Desktop, run `dsh plugin --profile desktop add dsh-remote-vs`,
-   then reopen Desktop.
-
-`desktop` is reserved for the Electron application: an **npm-installed `dsh` cannot manage
-it** (it answers `profile "desktop" is managed exclusively by the Electron application`),
-so one of the two routes above is required. The Desktop release version equals the DSH
-runtime it bundles, and it must satisfy `engines.dsh` (`>=0.3.0-alpha.1`; check About);
-older releases make the Plugins page refuse the install. Desktop opens no visible Web
-port, but the plugin's HTTP routes and terminal socket are forwarded through Desktop's
-Host (the terminal resolves its address from `__DSH_TRANSPORT__.streamBaseUrl`), so no
-extra configuration is needed.
+**adapted to `0.3.0-alpha.1` and compatibility-checked against `0.3.0-rc.4`**). Note that the Host itself requires
+**Node `^24.22.3 || >=26.13.1`** — upgrade Node before DSH when Node is older.
 
 > The package carries the prebuilt helper (`vendor/dsh-remote-helpers/`, ~47 MB), so the
 > first install is a large download — it is the **only** channel that delivers a helper
@@ -279,38 +216,6 @@ when the seat changes.
   `Ctrl+Shift+V` insert exactly once; output within a short window is coalesced into one frame (far fewer
   frames and JSON parses for a busy command, always flushed before the exit frame); a session is kept for **10 minutes** after its last socket goes away before the remote shell is
   closed (it used to be kept forever, so closing the browser left the shell holding an sshd session slot).
-- **Known limits (stated honestly)**:
-  - There is **no public API to select the "remote editor" view**; the plugin can only click the shell's
-    own tab by its label and toasts a hint when that fails (`revealEditor()`).
-  - Untracked directories arrive as a **single `dir/` row**; clicking it **expands** the files inside
-    (one path-limited `git status -uall -- dir/`, so the cost tracks the directory, not the repository;
-    click again to collapse). An expansion is a snapshot of the moment it was opened — collapse and
-    re-expand to refresh it.
-  - Opening a file is capped at 8MiB (official helper constant); beyond that it is shown read-only, and the diff's after-side is read-only for such files too (a truncated prefix is never written back).
-  - A save checks the remote baseline it was opened from (mtime and size): if the file was written by someone else in the meantime (an agent through the transparent route, a terminal, another editor) the save is **refused** and offers "overwrite / load remote version / show difference" instead of silently replacing their work. This **narrows** the race rather than closing it: SFTP reports mtime in whole seconds, so a same-second change of the same length is still undetectable, and a window remains between the check and the moment the bytes land: a save writes a side file and then atomically renames it, so a write by someone else during that window (seconds for a large file) is still overwritten — the difference is going from "blind whole-file write" to "a much smaller window". Programmatic writes (agent tools, helper push, deploy manifest) carry no baseline and behave exactly as before.
-  - The find widget floats above the code (like VS Code) and takes no layout space.
-  - Output backpressure is **per shell**: one tab that cannot keep up pauses every tab attached to that
-    shell — a deliberate trade, preferring to hold the remote command back on behalf of the slowest
-    consumer over letting host memory grow without bound.
-  - A directory listing past 20000 entries is truncated, and since the protocol has no "truncated" field
-    the UI shows **no marker at all** — only the host log line
-    `listing <path> on <alias> shows 20000 of N entries`.
-    - **Monitor limits**: sampling happens only while the Monitor panel is the visible view AND the page is
-      in the foreground (hidden means zero remote traffic); the complete metric set comes from Linux
-      `/proc`, so other platforms show unknown; temperature exists only when the host exposes a thermal
-      zone (many VMs do not); CPU% and the network rate are deltas, so the **first frame is unknown**;
-      samples live in memory only and the curves restart after a page reload. Each new reading has its own
-      rule: **since-boot traffic** is the non-loopback `/proc/net/dev` counter (not a monthly figure — the
-      plugin keeps no billing period); **sockets** are the in-use counts from `/proc/net/sockstat` plus
-      `/proc/net/sockstat6` (IPv4 + IPv6 summed, listening included; not `ss -t`'s connection list);
-      **processes** are what the login user can see in the current PID namespace (`hidepid=1/2` reports
-      fewer — a visibility rule, not a missing measurement); **threads** come from `/proc/loadavg`'s
-      `runnable/total` (kernel threads included); a host **without swap** says "no swap" instead of 0 %,
-      and only an unreadable `/proc/meminfo` is unknown.
-    - **Pool section limits**: sampled only while the section is expanded, the Monitor panel is the visible
-      view AND the page is in the foreground (collapsed means zero requests and zero traffic); it reads the
-      connection state the Host holds in memory, never a remote command; a Host that does not know the route
-      (404) leaves the header plus one muted line and is not asked again.
 
 ## Session change review (Cursor style)
 
@@ -422,93 +327,6 @@ with zero change events).
 - **Repository directory**: the one the user picked under Source control → repository directory always wins;
   when the session root is not a repository, a single candidate one level below is adopted automatically,
   while several candidates produce an explicit hint to set it in Source control.
-
-**Known limits (stated honestly)**:
-
-- The baseline is the **session start**, not HEAD: untracked files that already existed before the session
-  began are not counted as this session's work.
-- Tracked files refresh when a **turn ends** (the panel polls as a backstop — every 3 seconds while expanded,
-  15 seconds while collapsed, 30 seconds while it shows nothing — so the numbers usually catch up within a
-  second or two); **new files** created in a shell are found by a **slow scan** whose single-run budget is
-  up to **60 seconds**, re-run at a self-tuning interval (at least 5 seconds, naturally longer on a huge
-  checkout). `⟳` forces an immediate rescan.
-- **How fast a manual edit shows up**: with no turn event (you changed a file from a terminal or an editor)
-  the panel's self-heal rescans on a window derived from the **last `git status` cost**
-  (`clamp(scan × 4, 5s, 30s)`): a small repository (100ms class) → **5 seconds**; an AOSP-class tree
-  (1.7s measured) → **6.8 seconds**; the **30-second ceiling only applies once a scan costs ≥ 7.5s**.
-  The cost is therefore calculable: on such a tree, with the expanded 3-second poll, roughly **one `git status`
-  every ~9 seconds** — about **3×** the old 30-second window (the price of keeping the 4× design, paid
-  for surfacing manual edits in ~7s instead of 30s).
-- **Coming back to the page** (tab shown again, or the window regaining focus) asks the host for **one
-  immediate rescan**, and it is NOT the same thing as `⟳`: only tracked files are re-scanned
-  (`trackedOnly`), the slow walk's cadence is untouched and a written-off `git ls-files --others` is NOT
-  re-armed (11s on the reference tree, minutes cold — focus can happen every few seconds). `⟳` is the one
-  that re-runs everything. Both are debounced by 5 seconds, skipped while the page is hidden, and skipped
-  when a request is already in flight (in-flight for over 60 seconds counts as a failed request, so one
-  stuck fetch cannot disable the refresh forever).
-- **Note**: `⟳` and "coming back" only SCHEDULE the rescan — the response still carries the previous
-  summary, and the fresh numbers arrive on the next poll (≤ 3 seconds expanded, ≤ 15 seconds collapsed),
-  not with the refresh call itself.
-- A non-git workspace, or one holding several repositories with no repository directory set, shows the exact
-  reason (`no git repository at the workspace root, and N candidates below it — set the repository directory
-  in Source Control`) rather than an empty list.
-- Binary and oversized files are marked "binary / too large" on the row and get no character-level diff;
-  **non-UTF-8 text (GBK and friends) is treated as binary** (no counts, no undo) so it cannot produce
-  garbage numbers and an undo that always fails.
-- **Oversized files get no line-level comparison (a deliberate trade-off)**: the panel's scan reads at most
-  **256 KiB** per file, and anything past that is listed with its `+a −b` pinned to `0/0` (not real counts),
-  so opening one only opens the file with the sentence "too large, no line-level comparison" — no marks and
-  no undo. The host's single-file diff read can reach 2 MiB, but the panel deliberately does not take it:
-  doing so would compare real counts against `0/0` and mislabel tabs "positions stale". The price is that a
-  too-large file can only be read whole.
-- **Renames diff against the old path's baseline**: a git rename/copy (R/C) is listed once, under its
-  **new path**, but its content is compared against the old path's baseline, so counts reflect only real
-  edits; a pure rename (unchanged content) gets no row. "Revert all changes" restores content only and
-  does not rename it back — use Source Control to undo the rename itself.
-- **Submodules and nested repositories stay out of the ledger**: a submodule (gitlink) change never appears
-  in the panel, and a nested independent repository is the same — its inner changes are not presented as
-  this session's work; look in that repository's own Source Control panel.
-- **The turn view is a BOUNDED per-turn history**: at each turn close the host records every listed file's
-  text and diffs the next close against it, so the turn the session is running right now is never mixed in.
-  The most recent **5** completed turns are retained (the current newest included), with a roughly **24 MiB**
-  total cap on retained patch text that evicts from the OLDEST turn first (rotation happens only when a new
-  turn closes, and never evicts the current turn); an evicted turn is invisible in the panel and its
-  comparison can no longer be fetched. Viewing an older turn only paints marks while the file still matches
-  that turn's close byte for byte — otherwise it falls back to the session-total comparison as stale — so
-  block/whole-file undo against an older turn sits behind the same freshness guard and is refused whenever
-  a later turn touched the file; do not treat it as a usable undo path.
-- **The turn's patches and hunk text have a budget (4 MiB by default)**: it counts whole-file reverse
-  patches plus hunk lines only (retained turns' patch text is separately capped at roughly 24 MiB in
-  total); both full texts and the snapshots are bounded separately by the scan caps and mostly shared by
-  reference across retained turns, so the real residency sits well below the nominal sum. Over budget,
-  that session's **new turns keep the real counts only** — no marks, no undo, the reason stated, and the
-  host **stops collecting new turn deltas for the rest of the session**. Continuing would compare the
-  next turn against a snapshot that was never advanced and attribute old work to it. Already-landed
-  turns stay in the retained history (counts still viewable); the session-total view is unaffected.
-- **New files are found by the slow scan**: a turn close first uses whatever scan result is cached and the
-  list says "still waiting for the new-file scan"; after the slow walk (`git ls-files --others`) lands the
-  **same turn is recomputed** and that marker clears. When the walk is written off, the list was cut by the
-  file cap, or a PREVIOUS turn never finished its correction, the turn view stays marked partial — and a
-  path whose previous side was withheld (binary / too large) is dropped rather than reported as a
-  whole-file creation.
-- Binary/oversized files keep "binary / too large" in the turn view too, with no line-level comparison; the
-  turn cache does not keep their bytes.
-- When the untracked scan gives up (e.g. the far end refuses), the panel **states the reason** and keeps the
-  refresh entry point instead of silently listing fewer rows.
-- Undo carries **provenance** (session / binding / repository directory), so a patch can never be applied to
-  another host after switching sessions or bindings; a file this session created whole is not offered for
-  undo (a reverse patch must never delete an untracked file).
-- Binary/oversized rows show "View diff" **disabled with its reason**; content withheld at the byte cap (or
-  an "after" read over 8 MiB) opens no diff at all, because those hunks are a whole-file fake comparison
-  that could never be reverted.
-- When a file is back at its session baseline, opening the row says "no diff to show right now" instead of
-  claiming the remote cannot read it.
-- "Positions stale" never triggers an automatic re-read. In the **session-total** view a successful save
-  recomputes the marks against the current remote content; in **this turn** a save (or a successful block
-  revert) expires the whole batch and says so — click the row again (which falls back to the session-total
-  comparison) or switch back to the session-total view to recompute. If that file is already open AND
-  clean, the recompute also re-reads the editor buffer (the marks must describe the same bytes the buffer
-  holds); with unsaved edits the re-read is refused, no marks are painted, and the panel explains why.
 
 ## P2 transparent remote execution (Windows native)
 
