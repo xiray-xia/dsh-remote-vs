@@ -48,7 +48,7 @@ dsh plugin --profile web add dsh-remote-vs
 `dsh plugin --profile web add github:xiray-xia/dsh-remote-vs`.)
 
 **Requires DSH `0.3.0-alpha.1` or newer and below `0.4.0`** (`engines.dsh` enforces the range;
-**adapted to `0.3.0-alpha.1` and compatibility-checked against `0.3.0-rc.3`: of the 30 comparable in-tree DSH packages, 26 are byte-identical across all files and the rest differ only in comment links and description text; the rc.3 `dsh-ssh`/`dsh-fs-ssh` libs are also byte-identical to the bundled rc.1 copies, so the helper protocol stays at 3; typecheck and the local gates pass on the rc.1 baseline**). Note that the Host itself requires
+**adapted to `0.3.0-alpha.1` and compatibility-checked against `0.3.0-rc.4`: the rc.3→rc.4 step declares no breaking changes, the coupled packages' libs are byte-identical to rc.3 (against the bundled rc.1 copies they differ only in comment text), all 8 stock ymls keep their hashes, and the rc.4 `dsh-ssh`/`dsh-fs-ssh` libs are also byte-identical to the bundled rc.1 copies, so the helper protocol stays at 3; verified loading with all rows enabled on an rc.4 host, and typecheck plus the local gates pass on the rc.1 baseline**). Note that the Host itself requires
 **Node `^24.22.3 || >=26.13.1`** — upgrade Node before DSH when Node is older. On Host `0.2.3-alpha.4` use plugin `0.39.0`; on `0.2.3-alpha.3` use plugin `0.33.0`; on `0.2.2-rc.5`
 use plugin `0.30.0`; on `0.2.2-rc.4` use plugin `0.23.0`; `0.2.2-rc.2` / `0.2.2-rc.3` use plugin `0.22.0`; on `0.2.2-alpha.3` / `0.2.2-rc.1` use `0.20.1`; the
 `0.2.2-alpha.2` generation needs `0.17.0`. `--profile web` selects which profile to install, so it has to go into the profile your Web GUI runs from (`web` is

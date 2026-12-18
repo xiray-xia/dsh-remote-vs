@@ -44,7 +44,7 @@ dsh plugin --profile web add dsh-remote-vs
 
 （从 npm 装，推荐；也可以直接跟仓库装：`dsh plugin --profile web add github:xiray-xia/dsh-remote-vs`。）
 
-**需要 DSH `0.3.0-alpha.1` 及以上、`0.4.0` 以下**（`engines.dsh` 门到底；已按 0.3.0-alpha.1 适配，并完成 `0.3.0-rc.3` 兼容性核对——可对比的 30 个在树 DSH 包中 26 个全部文件逐字节相同、其余仅注释链接与 description 文本差异，`dsh-ssh`/`dsh-fs-ssh` 的 rc.3 包 lib 亦与所带 rc.1 版逐字节相同、helper 协议仍为 3；类型检查与本地门禁在 rc.1 基线通过）。
+**需要 DSH `0.3.0-alpha.1` 及以上、`0.4.0` 以下**（`engines.dsh` 门到底；已按 0.3.0-alpha.1 适配，并完成 `0.3.0-rc.4` 兼容性核对——rc.3→rc.4 无声明破坏项，耦合面各包 lib 与 rc.3 逐字节相同（与所带 rc.1 版对比仅注释文本差异）、8 个 stock yml 哈希不变，`dsh-ssh`/`dsh-fs-ssh` 的 rc.4 包 lib 亦与所带 rc.1 版逐字节相同、helper 协议仍为 3；已在 rc.4 宿主上实测插件全部行正常加载，类型检查与本地门禁在 rc.1 基线通过）。
 注意宿主自身要求 **Node `^24.22.3 || >=26.13.1`**，Node 更旧时先升级 Node 再升 DSH。
 Host 仍是 `0.2.3-alpha.4` 的请用插件 `0.39.0`；`0.2.3-alpha.3` 的请用插件 `0.33.0`；`0.2.2-rc.5` 的请用插件 `0.30.0`；`0.2.2-rc.4` 的请用插件 `0.23.0`；`0.2.2-rc.2` / `0.2.2-rc.3` 的请用插件 `0.22.0`；`0.2.2-alpha.3` / `0.2.2-rc.1` 的请用 `0.20.1`；`0.2.2-alpha.2` 一代请用 `0.17.0`。
 `--profile web` 指明装进哪个 profile，
