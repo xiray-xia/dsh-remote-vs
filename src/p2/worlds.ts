@@ -8,6 +8,7 @@
  * aliases throw, everything else follows the alias map.
  */
 import { mkdirSync } from 'node:fs'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
@@ -33,6 +34,24 @@ export type RoutingMode = 'off' | 'shadow' | 'enforce'
 export type WorldRoute =
   | { kind: 'local' }
   | { kind: 'remote'; id: string; alias: string; aliasPath: string; remotePath: string }
+
+/**
+ * The binding a Remote-PTC run was resolved to, carried from resolve() to the
+ * spawn seam (and to nested tool calls) of that same run. Several bindings
+ * may mount the SAME remote root (three workspaces rooted at `/opt` on
+ * three hosts): the alias spelling identifies the binding uniquely at
+ * resolve time, but by spawn time only the remote spelling (`/opt`) remains,
+ * which is ambiguous between them and would otherwise stay local by design
+ * (see aliasFor). The runtime sets this around remoteRuntime.run(); routing
+ * consults it ONLY to break that exact tie, never to override a path that
+ * routes on its own. Empty outside Remote-PTC runs. Two boundaries: the
+ * tie-break is reachable only where containsRemote is (win32 hosts; on
+ * other hosts the candidate set is always empty), and async work detached
+ * from inside a run keeps the binding for its lifetime — inherent to ALS
+ * capture, accepted because a detached task outliving its run is already
+ * outside the routing contract.
+ */
+export const ptcBindingContext = new AsyncLocalStorage<Extract<WorldRoute, { kind: 'remote' }>>()
 
 export class TombstonedError extends Error {
   constructor(readonly aliasPath: string) {
@@ -359,7 +378,13 @@ export class RemoteWorlds {
     // no way back, the caller only ever sees "failed before it finished", and a
     // session that would otherwise run (locally, imperfectly) dies instead.
     // A silent local session beats a clear error nobody receives.
-    return top.length === 1 ? top[0]?.binding : undefined
+    if (top.length === 1) return top[0]?.binding
+    // The one sanctioned tie-break: a Remote-PTC run carries the binding it
+    // resolved from the alias spelling (ptcBindingContext). Honour it only
+    // when it is literally one of the tied candidates, so a stale context
+    // can never steal another binding's directory.
+    const bound = ptcBindingContext.getStore()
+    return bound === undefined ? undefined : top.find(candidate => candidate.binding.id === bound.id)?.binding
   }
 
   private tombstoneFor(dir: string): string | undefined {
@@ -512,7 +537,11 @@ export class RemoteWorlds {
     if (remoteAbsPath === this.remoteRoot(route)) return route.aliasPath
     let routed: WorldRoute
     try {
-      routed = this.routeDir(remoteAbsPath)
+      // Session-path spelling must never consume a run-scoped PTC binding:
+      // outside that run the remote spelling is ambiguous and would route
+      // local, so committing it here would strand the session. Decide with
+      // the context emptied (aliasFor's tie-break stays run-local).
+      routed = ptcBindingContext.exit(() => this.routeDir(remoteAbsPath))
     } catch {
       // Tombstoned spelling: leave it as-is (the caller's operation fails closed
       // on the next routeDir anyway; rewriting it would hide the tombstone).

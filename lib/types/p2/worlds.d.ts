@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Context } from '@deepseek-ai/cordis';
 import type { FileSystem } from '@deepseek-ai/dsh-fs';
 import type { ConfinedArgv, SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox';
@@ -16,6 +17,29 @@ export type WorldRoute = {
     aliasPath: string;
     remotePath: string;
 };
+/**
+ * The binding a Remote-PTC run was resolved to, carried from resolve() to the
+ * spawn seam (and to nested tool calls) of that same run. Several bindings
+ * may mount the SAME remote root (three workspaces rooted at `/opt` on
+ * three hosts): the alias spelling identifies the binding uniquely at
+ * resolve time, but by spawn time only the remote spelling (`/opt`) remains,
+ * which is ambiguous between them and would otherwise stay local by design
+ * (see aliasFor). The runtime sets this around remoteRuntime.run(); routing
+ * consults it ONLY to break that exact tie, never to override a path that
+ * routes on its own. Empty outside Remote-PTC runs. Two boundaries: the
+ * tie-break is reachable only where containsRemote is (win32 hosts; on
+ * other hosts the candidate set is always empty), and async work detached
+ * from inside a run keeps the binding for its lifetime — inherent to ALS
+ * capture, accepted because a detached task outliving its run is already
+ * outside the routing contract.
+ */
+export declare const ptcBindingContext: AsyncLocalStorage<{
+    kind: "remote";
+    id: string;
+    alias: string;
+    aliasPath: string;
+    remotePath: string;
+}>;
 export declare class TombstonedError extends Error {
     readonly aliasPath: string;
     constructor(aliasPath: string);

@@ -17,7 +17,7 @@ import type { ConfinedArgv, SandboxExecutionPolicy, SandboxPolicy, SandboxProvid
 import { SandboxUnavailableError } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import type { SubprocessHandle, SubprocessRuntime, SubprocessSpawnSpec, SubprocessTerminalEnvironment, SubprocessTerminalHandle, SubprocessTerminalSpawnSpec } from '@deepseek-ai/dsh-subprocess'
-import type { RemoteWorlds, WorldRoute } from './p2/worlds.ts'
+import { ptcBindingContext, type RemoteWorlds, type WorldRoute } from './p2/worlds.ts'
 import { PTC_WORKER_PLACEHOLDER, spawnPtcProcess } from './p2/ptc-process.ts'
 
 type Side = 'local' | 'remote'
@@ -120,7 +120,7 @@ class RemotePtcRuntime extends PtcRuntime {
 
   private readonly localRuntime: NodePtcRuntime
   private readonly remoteRuntime: NodePtcRuntime
-  private readonly sides = new WeakMap<PtcRunSpec, Side>()
+  private readonly sides = new WeakMap<PtcRunSpec, { side: Side; route?: Extract<WorldRoute, { kind: 'remote' }> }>()
 
   constructor(
     ctx: Context,
@@ -177,29 +177,35 @@ class RemotePtcRuntime extends PtcRuntime {
    * worker calls `process.chdir(cwd)` for each program; passing the local alias
    * would ask a remote process to chdir into a Windows path.
    */
-  private resolveSide(directory: string | undefined): { side: Side; remoteCwd?: string } {
+  private resolveSide(directory: string | undefined): { side: Side; remoteCwd?: string; route?: Extract<WorldRoute, { kind: 'remote' }> } {
     const worlds = this.worlds()
     if (directory === undefined || directory.trim() === '' || worlds === undefined) return { side: 'local' }
     // Let routing errors (notably a tombstoned alias cwd) reach the tool call
     // directly instead of turning them into a later worker-exit/cleanup error.
     const route = worlds.world(directory, `PTC runtime @ ${directory}`)
     if (route.kind !== 'remote') return { side: 'local' }
-    return { side: 'remote', remoteCwd: worlds.toRemotePath(route, directory) }
+    return { side: 'remote', remoteCwd: worlds.toRemotePath(route, directory), route }
   }
 
   override resolve(request: PtcRunRequest): PtcRunSpec {
     const directory = request.cwd ?? request.sandboxPolicy?.workspaceRoot
-    const { side, remoteCwd } = this.resolveSide(directory)
+    const { side, remoteCwd, route } = this.resolveSide(directory)
     const spec = side === 'remote'
       ? this.remoteRuntime.resolve({ ...request, cwd: remoteCwd ?? directory ?? request.cwd })
       : this.localRuntime.resolve(request)
-    this.sides.set(spec, side)
+    this.sides.set(spec, route === undefined ? { side } : { side, route })
     return spec
   }
 
   override async run(spec: PtcRunSpec): Promise<PtcRunResult> {
-    const side = this.sides.get(spec) ?? this.resolveSide(spec.cwd).side
-    return (side === 'remote' ? this.remoteRuntime : this.localRuntime).run(spec)
+    const resolved = this.sides.get(spec) ?? this.resolveSide(spec.cwd)
+    if (resolved.side !== 'remote') return this.localRuntime.run(spec)
+    // Carry the binding resolved from the alias spelling into the run: the
+    // spawn seam (and nested tool routing) only sees the remote spelling,
+    // which is ambiguous when several bindings share one remote root.
+    return resolved.route === undefined
+      ? this.remoteRuntime.run(spec)
+      : ptcBindingContext.run(resolved.route, () => this.remoteRuntime.run(spec))
   }
 
   override async release(owner: object): Promise<void> {
