@@ -7,7 +7,8 @@
 import { FileSystem } from '@deepseek-ai/dsh-fs';
 import type { FsDeleteOutcome, FsDirEntry, FsEditOutcome, FsEditRequest, FsInfo, FsMoveOutcome, FsPathInfo, FsTarget, FsVersion, FsWriteBytesOutcome, FsWriteIntent, FsWriteOutcome } from '@deepseek-ai/dsh-fs';
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox';
-export default class TransparentFileSystem extends FileSystem {
+import type { Context } from '@deepseek-ai/cordis';
+export declare class TransparentFileSystem extends FileSystem {
     static inject: string[];
     /** Target identity -> owning world (full route for policy rewrites). */
     private readonly worlds;
@@ -113,3 +114,9 @@ export default class TransparentFileSystem extends FileSystem {
     moveFile(source: FsTarget, destination: FsTarget, options: Parameters<FileSystem['moveFile']>[2], signal?: AbortSignal, sandboxPolicy?: SandboxExecutionPolicy): Promise<FsMoveOutcome>;
     watch(target: FsTarget, changed: (error?: Error) => void, signal: AbortSignal): Promise<() => Promise<void>>;
 }
+/**
+ * Function-plugin entry (the class above is the service, not the plugin):
+ * registration rides out the toggle-off/on collision window instead of
+ * failing the fiber on the first attempt — see register-router.ts.
+ */
+export default function apply(ctx: Context): void;

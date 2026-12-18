@@ -12,7 +12,9 @@ import type {
   SubprocessTerminalHandle,
   SubprocessTerminalSpawnSpec,
 } from '@deepseek-ai/dsh-subprocess'
+import type { Context } from '@deepseek-ai/cordis'
 import { serviceOf, type RemoteWorlds, type WorldRoute } from './worlds.ts'
+import { registerRouterService } from './register-router.ts'
 import { remoteCommand } from './ssh-proc.ts'
 
 /**
@@ -35,7 +37,7 @@ export function isWindowsShellArgv(argv: readonly string[]): boolean {
   return WINDOWS_SHELL.test(base) || WINDOWS_SCRIPT.test(base)
 }
 
-export default class TransparentSubprocessRuntime extends SubprocessRuntime {
+export class TransparentSubprocessRuntime extends SubprocessRuntime {
   static inject = ['localSubprocess', 'remoteWorlds']
 
   private get local(): SubprocessRuntime {
@@ -103,3 +105,13 @@ export default class TransparentSubprocessRuntime extends SubprocessRuntime {
     )
   }
 }
+
+/** Function-plugin entry: registration retries through the toggle collision window (see register-router.ts). */
+export default function apply(ctx: Context): void {
+  registerRouterService(ctx, 'subprocess', () => new TransparentSubprocessRuntime(ctx))
+}
+// The loader reads inject from the plugin function object (cordis registry
+// plugin.inject), NOT from a module-level export (unwrapExports takes the
+// default export only); the patch-row inject is the fallback, this is the
+// declaration that travels with the plugin itself.
+Object.assign(apply, { inject: ['localSubprocess', 'remoteWorlds'] })

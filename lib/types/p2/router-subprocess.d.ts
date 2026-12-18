@@ -6,9 +6,10 @@
  */
 import { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess';
 import type { SubprocessHandle, SubprocessSpawnSpec, SubprocessTerminalEnvironment, SubprocessTerminalHandle, SubprocessTerminalSpawnSpec } from '@deepseek-ai/dsh-subprocess';
+import type { Context } from '@deepseek-ai/cordis';
 /** True when argv selects a Windows shell (unsupported in remote worlds). */
 export declare function isWindowsShellArgv(argv: readonly string[]): boolean;
-export default class TransparentSubprocessRuntime extends SubprocessRuntime {
+export declare class TransparentSubprocessRuntime extends SubprocessRuntime {
     static inject: string[];
     private get local();
     private get remote();
@@ -23,3 +24,5 @@ export default class TransparentSubprocessRuntime extends SubprocessRuntime {
     spawn(spec: SubprocessSpawnSpec): SubprocessHandle;
     spawnTerminal(spec: SubprocessTerminalSpawnSpec): Promise<SubprocessTerminalHandle>;
 }
+/** Function-plugin entry: registration retries through the toggle collision window (see register-router.ts). */
+export default function apply(ctx: Context): void;

@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { SpillStore } from '@deepseek-ai/dsh-spill';
 import type { SaveTextSpill, SpillRef } from '@deepseek-ai/dsh-spill';
-export default class TransparentSpillStore extends SpillStore {
+export declare class TransparentSpillStore extends SpillStore {
     static inject: string[];
     /** Hosts already TTL-swept by THIS process (one `find` per host, not per spill). */
     private readonly sweptAliases;
@@ -28,3 +28,5 @@ export default class TransparentSpillStore extends SpillStore {
     private pruneSession;
     private warn;
 }
+/** Function-plugin entry: registration retries through the toggle collision window (see register-router.ts). */
+export default function apply(ctx: Context): void;

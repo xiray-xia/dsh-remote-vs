@@ -13,7 +13,7 @@ import { FileReferenceService } from '@deepseek-ai/dsh-file-reference';
 import type { FileReferenceCandidate } from '@deepseek-ai/dsh-file-reference';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
-export default class TransparentFileReferences extends FileReferenceService {
+export declare class TransparentFileReferences extends FileReferenceService {
     static inject: string[];
     /**
      * Agent-scoped remote searchers (auto-released with their agents), keyed by
@@ -57,3 +57,5 @@ export default class TransparentFileReferences extends FileReferenceService {
      */
     private searchFor;
 }
+/** Function-plugin entry: registration retries through the toggle collision window (see register-router.ts). */
+export default function apply(ctx: Context): void;

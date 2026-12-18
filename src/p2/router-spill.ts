@@ -17,6 +17,7 @@ import type { SaveTextSpill, SpillRef } from '@deepseek-ai/dsh-spill'
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import { serviceOf, type RemoteWorlds, type WorldRoute } from './worlds.ts'
 import { runBestEffort, sessionSpillDir, spillTtlDays } from './spill-retention.ts'
+import { registerRouterService } from './register-router.ts'
 
 /** Ceiling on tracked sessions, so a long-lived Host cannot grow this map forever. */
 const TRACKED_SESSIONS_CAP = 200
@@ -33,7 +34,7 @@ interface SpillDirRecord {
   dir: string
 }
 
-export default class TransparentSpillStore extends SpillStore {
+export class TransparentSpillStore extends SpillStore {
   static inject = ['localSpillStore', 'remoteWorlds']
 
   /** Hosts already TTL-swept by THIS process (one `find` per host, not per spill). */
@@ -168,3 +169,13 @@ export default class TransparentSpillStore extends SpillStore {
     }
   }
 }
+
+/** Function-plugin entry: registration retries through the toggle collision window (see register-router.ts). */
+export default function apply(ctx: Context): void {
+  registerRouterService(ctx, 'spillStore', () => new TransparentSpillStore(ctx))
+}
+// The loader reads inject from the plugin function object (cordis registry
+// plugin.inject), NOT from a module-level export (unwrapExports takes the
+// default export only); the patch-row inject is the fallback, this is the
+// declaration that travels with the plugin itself.
+Object.assign(apply, { inject: ['localSpillStore', 'remoteWorlds'] })

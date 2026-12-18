@@ -20,10 +20,12 @@ import type {
   FsWriteOutcome,
 } from '@deepseek-ai/dsh-fs'
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
+import type { Context } from '@deepseek-ai/cordis'
 import { aliasRoot } from '../paths.ts'
+import { registerRouterService } from './register-router.ts'
 import { isWindowsAbsolute, serviceOf, type RemoteWorlds, type WorldRoute } from './worlds.ts'
 
-export default class TransparentFileSystem extends FileSystem {
+export class TransparentFileSystem extends FileSystem {
   static inject = ['localFs', 'remoteWorlds']
 
   /** Target identity -> owning world (full route for policy rewrites). */
@@ -410,3 +412,17 @@ export default class TransparentFileSystem extends FileSystem {
     return fs.watch(target, changed, signal)
   }
 }
+
+/**
+ * Function-plugin entry (the class above is the service, not the plugin):
+ * registration rides out the toggle-off/on collision window instead of
+ * failing the fiber on the first attempt — see register-router.ts.
+ */
+export default function apply(ctx: Context): void {
+  registerRouterService(ctx, 'fs', () => new TransparentFileSystem(ctx))
+}
+// The loader reads inject from the plugin function object (cordis registry
+// plugin.inject), NOT from a module-level export (unwrapExports takes the
+// default export only); the patch-row inject is the fallback, this is the
+// declaration that travels with the plugin itself.
+Object.assign(apply, { inject: ['localFs', 'remoteWorlds'] })

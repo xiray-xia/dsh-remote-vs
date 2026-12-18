@@ -17,6 +17,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-session'
 import { serviceOf, type RemoteWorlds, type WorldRoute } from './worlds.ts'
 import { RemoteFileSearch } from './file-refs.ts'
+import { registerRouterService } from './register-router.ts'
 
 /**
  * Tools that only read the tree, so their result cannot have changed it.
@@ -34,7 +35,7 @@ const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
 /** Ceiling for in-flight call bookkeeping; a settled call releases its slot. */
 const PENDING_CALL_CAP = 256
 
-export default class TransparentFileReferences extends FileReferenceService {
+export class TransparentFileReferences extends FileReferenceService {
   static inject = ['localFileReferences', 'remoteWorlds']
 
   /**
@@ -189,3 +190,13 @@ export default class TransparentFileReferences extends FileReferenceService {
     return search
   }
 }
+
+/** Function-plugin entry: registration retries through the toggle collision window (see register-router.ts). */
+export default function apply(ctx: Context): void {
+  registerRouterService(ctx, 'fileReferences', () => new TransparentFileReferences(ctx))
+}
+// The loader reads inject from the plugin function object (cordis registry
+// plugin.inject), NOT from a module-level export (unwrapExports takes the
+// default export only); the patch-row inject is the fallback, this is the
+// declaration that travels with the plugin itself.
+Object.assign(apply, { inject: ['localFileReferences', 'remoteWorlds'] })
