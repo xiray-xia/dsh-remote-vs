@@ -339,8 +339,7 @@ over helper RPC (fs) / ssh2 (processes), local stays untouched; both share one H
 - New workspace: the native "Add workspace…" entry is adopted (local/remote dual tab; remote leg = host→push→bind wizard)
 - Presets: a `Remote` preset (bash toolset); under enforce, new remote sessions switch to it automatically (default preset only, never overrides an explicit choice).
   An explicit **`Remote-PTC`** preset adds remote PTC (`run_code`): direct Node fs/process access and nested `tools.*` both run in the same
-  remote workspace; only `run_code` is directly exposed (bash and the other tools are called as `tools.*` inside programs). It is manual-only:
-  auto-switch still selects `Remote` and never switches to, or away from, a manually selected Remote-PTC. PTC uses a separate helper connection,
+  remote workspace; only `run_code` is directly exposed (bash and the other tools are called as `tools.*` inside programs). New remote sessions follow the local default preset automatically (a PTC-mode default lands on Remote-PTC, everything else on Remote); a manual choice is never overridden. PTC uses a separate helper connection,
   deploying helper `0.3.0-rc.2` on demand; restricted `workspace-write` sandboxing requires a usable backend on the remote host (bubblewrap
   or a Landlock-enabled kernel) and fails closed with `SANDBOX_UNAVAILABLE` instead of running unconfined.
 - Ground truths (measured, not assumed):
@@ -349,8 +348,6 @@ over helper RPC (fs) / ssh2 (processes), local stays untouched; both share one H
   - Oversized process output lands in a Host temp spill file (`readFrom` returns tail + path, full text lives in the file — same as stock)
   - After unbinding, new calls are explicitly refused (fail-closed tombstones), history stays readable
   - Disconnects: in-flight calls are not replayed; new calls reconnect automatically; the link state is shown explicitly in the top bar / editor info bar, and while it is down the editor and cached directories stay **read-only visible** (see "Connection status and offline read-only")
-- Verify (**maintainer-local only**; `.spike/` and `tsconfig.scratch.json` are not distributed): `npx tsc -p tsconfig.scratch.json && node .spike/build/.spike/p2-router.js`
-  (real remote + real Cordis + real router classes, 61/61; P0 routing and GUI need a Host restart + smoke pass)
 - Host platform: P2 is currently Windows-Host only. On non-Windows Hosts session paths normalize to alias spelling, and a bare remote POSIX path is not treated as a remote cwd; full cross-platform P2 is outside this release's declared scope
 - Coupling points and the upgrade checklist live in the maintainer-local `docs/MAINTENANCE.md` (not distributed)
 

@@ -275,7 +275,7 @@ helper RPC（fs）/ ssh2（进程），本地一切不变；两者同 Host、共
 - 新建工作区：原生"添加工作区…"入口已接管（本地/远端双 tab；远端腿=主机→推送→绑定向导）
 - 预设：`Remote` 预设（bash 工具集）；enforce 下远端新会话自动切过去（默认预设才切，不践踏显式选择）。
   **`Remote-PTC` 预设**在 Remote 基础上启用远端 PTC（`run_code`）：程序内直接 Node fs/进程与嵌套 `tools.*` 都落在远端工作区；
-  会话只直接暴露 `run_code`（bash 等工具在程序内通过 `tools.*` 调用）；须手动选择，自动切换只选 Remote，不会切到或切走手动选择的 Remote-PTC。
+  会话只直接暴露 `run_code`（bash 等工具在程序内通过 `tools.*` 调用）；新远端会话跟随本地默认预设自动落点（本地默认是 PTC 模式时落到 Remote-PTC，其余情况落到 Remote），手动选择不会被自动切换改掉。
   PTC 使用独立 helper 连接，首次使用按需部署 `0.3.0-rc.2` helper；`workspace-write` 等受限沙箱要求远端有可用的沙箱后端
   （bubblewrap 或启用 Landlock 的内核），缺少时 fail-closed 报 `SANDBOX_UNAVAILABLE`，不会降级为无沙箱执行。
 - 顶层真相（实测结论，非假设）：
@@ -284,8 +284,6 @@ helper RPC（fs）/ ssh2（进程），本地一切不变；两者同 Host、共
   - 超长进程输出落 Host 临时 spill 文件（`readFrom` 返 tail + 路径，全文住文件里，与官方一致）
   - 删绑定后新调用明确拒绝（墓碑 fail-closed），历史记录可读
   - 断线：在途不重放；新调用自动重连；连接状态由顶部栏/编辑器信息栏指示器显式显示，断线期间编辑器与已缓存目录**只读可见**（见「连接状态与离线只读」）
-- 验证（**仅维护者本机**；`.spike/` 与 `tsconfig.scratch.json` 不随仓库分发）：`npx tsc -p tsconfig.scratch.json && node .spike/build/.spike/p2-router.js`
-  （真远端 + 真 Cordis + 真路由类，61/61；P0 路由与 GUI 需重启 Host 后冒烟）
 - Host 平台：P2 目前只支持 Windows Host。非 Windows Host 会把会话路径规范成 alias 拼写，裸远端 POSIX 路径不会被当作远端 cwd；完整跨平台 P2 不在本版声明范围内
 - 逐项耦合点与升级清单记在维护者本地的 `docs/MAINTENANCE.md`（不随仓库分发）
 
