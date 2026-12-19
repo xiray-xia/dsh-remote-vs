@@ -669,6 +669,22 @@ export function uploadFile(options: {
         failure.detail = rawError
         console.debug('[dsh-remote-vs] remote access refused by the loopback fence:', rawError)
       }
+      // Same honesty as call(): a deadline keeps its flag (chip stays green)
+      // and a transport failure is noted against THIS upload's alias (S-07
+      // follow-up; XHR cannot go through call()).
+      if (typeof body === 'object' && body !== null && (body as { code?: unknown }).code === 'deadline') failure.deadline = true
+      if (isConnectionFailure(failure)) {
+        failure.transport = true
+        const repeat = connectionStateOf(options.alias) === 'error'
+        noteConnectionFailure(options.alias, failure)
+        if (repeat) {
+          console.debug('[dsh-remote-vs] transport error:', failure.message)
+          const localized = new RemoteApiError(xhr.status, makeT(detectLang())('connection.actionFailed'))
+          localized.transport = true
+          reject(localized)
+          return
+        }
+      }
       reject(failure)
     }
     xhr.onerror = () => reject(new RemoteApiError(0, 'upload failed: connection error'))

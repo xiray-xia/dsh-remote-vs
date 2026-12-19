@@ -4,7 +4,7 @@
   "note": "Written by `pnpm run build`; `node build-manifest.mjs --check` verifies src/ and lib/ still match.",
   "inputs": {
     "algorithm": "sha256",
-    "digest": "39aec90e41c3931eccaeae0afa24a635d136852c44258ad3d25f94cfa024f613",
+    "digest": "181e0253865b0180cc4ae74b9e9f84f74871e74da854ee27dd8a8f25030eec91",
     "count": 204,
     "files": {
       "build-manifest.mjs": "2735166590ef7d4de5c35fc0b2d678413d7c0294f080c2107776207d63ee7382",
@@ -43,7 +43,7 @@
       "src/client/WorkspacesView.tsx": "2b06f2b315915fa845a9b8f292c755a95993ee8dddba5f8036eac1a2de3d4856",
       "src/client/XTerm.tsx": "b131181d722fd2ed3ef78973451184b73b87abbabfddde71b6ad98ba6ebd32e9",
       "src/client/ai-review.ts": "3407f422b649d31c523bc298a4bbacda29bb3db0f85a8a78150294a17f1e194f",
-      "src/client/api.ts": "3153a4a3b89091323f6550fc98a5e4a04544d54c3c1b3ac2e4de78fe7e55f7f4",
+      "src/client/api.ts": "7dfb956f023ad2c7d2ed2ccefcee33a450ebe0372d1df79667baaaf474a5b582",
       "src/client/auto-open-remote.ts": "4f15223193c20f3abc55a61904767047537a615676979eb938d4bf868d63ace6",
       "src/client/blame-model.ts": "b12086e8c005c5fcd3bfc9fa91226220d63088d84adf0daa48b459821e8b7593",
       "src/client/changes/ChangesDock.tsx": "ea35bc5922422dc8f0c77053d71d4ab1a63d427a537262293f307155f1b1886b",
@@ -90,7 +90,7 @@
       "src/client/request-gate.ts": "35fba17d9e8c6e48356ddde3515793ef8f2b411ce2f027e95064cc3b8e7ab6c3",
       "src/client/reveal.ts": "661d8aaa99629c10aba525612abf420404c76937a83ebfa1ce0986421e0d422f",
       "src/client/scm/CommitPane.tsx": "4a6944e06fe35b9ba69b9a9e82ba6166b8ec67010d90d28f389eea426674f785",
-      "src/client/scm/DiffView.tsx": "a079e77f2a6b7b55b7a016625f344e0bec6b099f2202836c681a8874a56d1c3c",
+      "src/client/scm/DiffView.tsx": "210c2bce9ad109ebc970b0c2251d08ca0daa7e21fb915f2c78ce2a362e98f820",
       "src/client/scm/ExecPanel.tsx": "babd308f33404a3c6b6a11b707099b93bd05dfc4fcb5ff217418d10ce775634e",
       "src/client/scm/HistoryPanel.tsx": "63336527c1a4e73c9351ea1f7475efbb666e45d778c827f68322c5d7d3b1a68f",
       "src/client/scm/RepoPicker.tsx": "077658f148e0bb540f0d1982aeb5c326531fc26dda8932b5660f3e6619467f04",
@@ -106,7 +106,7 @@
       "src/client/scm/untracked-dirs.ts": "12f976128153e0248ee654b285588828fe9bf7ff09f6d6661c8e76383a5c41e9",
       "src/client/selection-popup.ts": "d84b82513c61d2ded223d0493c86c16a55565ea510f1cb3ac230c621e435f8e7",
       "src/client/shell.ts": "3977577b998ce0761d29c914b1998d2076986bb6e17c74c26a48ca4dbd53ddbf",
-      "src/client/store.tsx": "a5ed206f2f836447bac452a20ec56cb9dfe8e2b7f13dd67cec1a4497e4a82f9a",
+      "src/client/store.tsx": "960a7b3fd3c9517dabafe4e9ae19abe71785c61a95e86f916d955e2cfd4f89e8",
       "src/client/terminal-input.ts": "3644a414e23ec58878946ae3de6fcd8de02e52ba4b9a1b1ad7e8c55be90c040f",
       "src/client/terminal-settings.ts": "fd73ec6f753320604f287d2f4808f363cf2ce6134d0dfc33b3a5ee53c59b56e1",
       "src/client/terminal-snippets.ts": "8dbc7b3d00ad5f66b4ebd0b4dba7dd719e1ce01011589329f0398c04c689aa15",
@@ -138,7 +138,7 @@
       "src/client/vsc/preview-services.ts": "e41167ac1ae60febf539c6dbb8cd59b67b83e8002c00cb3ff0c21b874f7041f0",
       "src/client/vsc/reveal-line.ts": "98a4179fa3b84f0e217c4978aff15dfe92548a325dae9b67795364012999b666",
       "src/client/vsc/save-shortcut.ts": "7af805fbcbc6a4b3cc975b6c3c10f57eff2d008741c40aa989374103129f85f1",
-      "src/client/vsc/terminal-clipboard.ts": "e7f18a5f9df76c43f3953fa9404ef81068d1ea45abd71bad2903551934f6df0a",
+      "src/client/vsc/terminal-clipboard.ts": "0744c36635857443f1c93a1232fcb4b7ff995c1b3c20e4f7dddd306a69b5201c",
       "src/client/vsc/terminal-line.ts": "bc754c71873c13ead93ae080c2acb8ef49743a9ce5d5638b73ac18108387aac8",
       "src/client/vsc/terminal-links.ts": "a857084409329be73961c24ee5adbf46969fe6603a54579da8c960e335dcaecf",
       "src/client/vsc/terminal-theme.ts": "4ba6160a12421bc3ed7cfd589fcbe4d92916c704e80488d4a7ab425282041cce",
@@ -215,14 +215,14 @@
   },
   "outputs": {
     "algorithm": "sha256",
-    "digest": "c183b390a922b104ec4a8f7461f8e8766e75f55dd7dcb0fd5c918aac282d86ba",
+    "digest": "fe052f44dba73c897652876e8c399610889335cf0ee67cfec4f6eac45294acc0",
     "count": 206,
     "excluded": [
       "lib/build-manifest.json",
       "lib/**/*.map"
     ],
     "files": {
-      "lib/client.js": "78353a53d57c91e19055464f1f6a0b8104d2993cd94b7c70aaf943e68982f7ed",
+      "lib/client.js": "c37ffbb12afcc7fc98f2560c05e9a1b2c590bff8ddcac228e494c1f7fd64c062",
       "lib/index.js": "c625ed27665d32743614dab51708307c6ad160656cffca0e6056e23f5929bff8",
       "lib/p2-bridge-refs.js": "ad22b8c37cf801d7a4383047892eb494d15c95b3085b1c46dbafec03a0c54283",
       "lib/p2-bridge.js": "e110694b662fcf8e0440b95823db8f3470f6e048e331b3c6f9bfb8bdc8902bc6",

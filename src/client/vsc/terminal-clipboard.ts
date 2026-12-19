@@ -240,9 +240,13 @@ export function chunkTerminalInput(data: string, maxChars: number): string[] {
   if (text === '') return []
   if (!preserved) return chunkByCodePoint(text, cap)
   // Reserve room for both markers so every piece stays within the cap
-  // whenever the cap can hold them at all (the production cap is 64 Ki).
+  // whenever the cap can hold them at all (the production cap is 64 Ki). A
+  // cap too small to hold both markers is raised to reserve+1 for the body
+  // chunking of the middle pieces: the markers stay whole either way, and
+  // joining the pieces still reproduces the forwarded input exactly.
   const reserve = PASTE_START.length + PASTE_END.length
-  const pieces = chunkByCodePoint(text, cap > reserve ? cap - reserve : cap)
+  const effectiveCap = Math.max(cap, reserve + 1)
+  const pieces = chunkByCodePoint(text, effectiveCap - reserve)
   if (pieces.length === 0) return [PASTE_START + PASTE_END]
   pieces[0] = PASTE_START + pieces[0]
   pieces[pieces.length - 1] = pieces[pieces.length - 1] + PASTE_END

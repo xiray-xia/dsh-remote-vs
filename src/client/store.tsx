@@ -3654,9 +3654,10 @@ export async function reloadTab(id: string, options: ReloadOptions = {}): Promis
   }
   // S-24: the tab's OWN repository, recorded when it was opened. Reading
   // `state.repoRoot` here re-read an A-repo diff through repo B after a
-  // repo-picker switch. The fallback keeps legacy/manually built tabs (no
-  // recorded root) on the previous behaviour.
-  const root = tab.repoRoot ?? state.repoRoot
+  // repo-picker switch. No fallback: a diff tab without its recorded root
+  // (a future mint that forgets it) must refuse rather than silently
+  // re-read through whichever repository the picker currently shows.
+  const root = tab.repoRoot
   if (root === undefined) return 'missing'
   try {
     const payload = tab.ref !== undefined

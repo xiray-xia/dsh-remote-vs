@@ -760,8 +760,9 @@ export function DiffView(props: { tab: EditorTab; visible: boolean; offline?: bo
     // S-24: apply to the repository THIS TAB was opened from. The picker's
     // current root may since have switched to another repository, and
     // shipping this tab's patch there would stage/revert the wrong repo.
-    // Tabs minted before the binding existed fall back to the current root.
-    const tabRoot = tab.repoRoot ?? store.repoRoot
+    // No fallback to the current root: a tab with no recorded root refuses
+    // the write instead of guessing which repository the patch belongs to.
+    const tabRoot = tab.repoRoot
     if (hunk === undefined || tabRoot === undefined) return
     setHunkBusy(index)
     try {
