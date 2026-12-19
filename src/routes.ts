@@ -4,6 +4,7 @@
  * Every route carries the loopback-only trust fence.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -201,6 +202,31 @@ const FILES_BODY_LIMIT = 10 * 1024 * 1024
  * 4 MiB, and anything past it is a 413, not a read of an unbounded body.
  */
 const DOWNLOAD_MANY_BODY_LIMIT = 4 * 1024 * 1024
+
+/**
+ * Short-lived ticket that lets a multi-selection archive be fetched with a
+ * short GET URL (overall audit follow-up N2).
+ *
+ * Without a save-file picker the browser must own large downloads through an
+ * anchor click, which can only issue a GET. The selection itself stays in the
+ * POST body (S-13) and only an opaque token rides in that GET URL. Tickets are
+ * loopback-only like every route, unguessable (192 random bits), bounded in
+ * number, expire quickly and allow a few redemptions: the fallback may probe
+ * the body once and, when it exceeds the buffer cap, cancel that transfer and
+ * hand the same URL to the browser. Nothing is written to disk; a Host restart
+ * simply invalidates outstanding links.
+ */
+const SELECTION_TICKET_TTL_MS = 5 * 60_000
+const SELECTION_TICKET_MAX_USES = 3
+const SELECTION_TICKET_CAP = 32
+
+interface SelectionTicket {
+  alias: string
+  command: string
+  name: string
+  expiresAt: number
+  usesLeft: number
+}
 
 /** Body cap of the ssh_config import route (pasted config text). */
 const SSH_CONFIG_BODY_LIMIT = 1024 * 1024
@@ -712,6 +738,47 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
   /** Did the store's own JSON parse/validate fail? (`store.filePath` names it.) */
   const isStoreError = (error: unknown): boolean =>
     error instanceof Error && error.message.includes(store.filePath)
+
+  /** Outstanding multi-selection download links (bounded; see SELECTION_TICKET_*). */
+  const selectionTickets = new Map<string, SelectionTicket>()
+
+  /** Validate one multi-selection POST body; answers 4xx itself and returns undefined. */
+  const readSelectionBody = async (req: IncomingMessage, res: ServerResponse): Promise<{ alias: string; paths: string[] } | undefined> => {
+    const read = await readBodyOrError<{ alias?: unknown; paths?: unknown }>(req, res, { objectOnly: true, maxBytes: DOWNLOAD_MANY_BODY_LIMIT })
+    if (!read.ok) return undefined
+    const body = read.body
+    if (body === null || typeof body.alias !== 'string' || body.alias === '' || !Array.isArray(body.paths) || body.paths.length === 0) {
+      writeJson(res, 400, { error: 'alias and at least one path are required' })
+      return undefined
+    }
+    if (!body.paths.every(path => typeof path === 'string' && path !== '')) {
+      writeJson(res, 400, { error: 'each path must be a non-empty string' })
+      return undefined
+    }
+    const paths = body.paths as string[]
+    if (paths.length > MAX_SELECTION_DOWNLOAD) {
+      writeJson(res, 400, { error: `too many entries: ${paths.length} (max ${MAX_SELECTION_DOWNLOAD})` })
+      return undefined
+    }
+    for (const path of paths) {
+      if (!path.startsWith('/')) {
+        writeJson(res, 400, { error: `path must be absolute: ${path}` })
+        return undefined
+      }
+    }
+    return { alias: body.alias, paths }
+  }
+
+  /** Stat every selected entry before archiving; reports the Host error itself. */
+  const statSelection = async (alias: string, paths: readonly string[], res: ServerResponse): Promise<boolean> => {
+    try {
+      for (const path of paths) await files.stat(alias, path)
+      return true
+    } catch (error) {
+      writeRouteError(res, error)
+      return false
+    }
+  }
 
   /**
    * Stream one remote `tar -czf -` command into a `.tar.gz` download response.
@@ -1723,40 +1790,77 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           writeJson(res, 405, { error: `method not allowed: ${req.method}` })
           return
         }
-        const read = await readBodyOrError<{ alias?: unknown; paths?: unknown }>(req, res, { objectOnly: true, maxBytes: DOWNLOAD_MANY_BODY_LIMIT })
-        if (!read.ok) return
-        const body = read.body
-        if (body === null || typeof body.alias !== 'string' || body.alias === '' || !Array.isArray(body.paths) || body.paths.length === 0) {
-          writeJson(res, 400, { error: 'alias and at least one path are required' })
+        const selection = await readSelectionBody(req, res)
+        if (selection === undefined) return
+        const { alias, paths } = selection
+        // Validate every entry BEFORE the archive starts: a vanished/renamed
+        // entry would otherwise surface as a truncated download.
+        if (!(await statSelection(alias, paths, res))) return
+        await streamArchive(alias, selectionArchiveCommand(paths), res, selectionDownloadName(paths.length))
+      },
+    },
+    // ----------------------------------- download (multi selection ticket, N2)
+    // POST `{alias, paths}` validates the selection in the bounded JSON body
+    // and answers a short-lived GET URL; GET `?ticket=` streams the archive.
+    // This gives the anchor-click fallback a GET to hand to the browser (large
+    // archives without a save picker) while the paths never enter a URL.
+    {
+      kind: 'exact',
+      path: REMOTE_API.downloadManyTicket,
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) {
+          writeJson(res, 403, { error: 'forbidden: loopback-only' })
           return
         }
-        const alias = body.alias
-        if (!body.paths.every(path => typeof path === 'string' && path !== '')) {
-          writeJson(res, 400, { error: 'each path must be a non-empty string' })
-          return
-        }
-        const paths = body.paths as string[]
-        if (paths.length > MAX_SELECTION_DOWNLOAD) {
-          writeJson(res, 400, { error: `too many entries: ${paths.length} (max ${MAX_SELECTION_DOWNLOAD})` })
-          return
-        }
-        for (const path of paths) {
-          if (!path.startsWith('/')) {
-            writeJson(res, 400, { error: `path must be absolute: ${path}` })
+        if (req.method === 'GET') {
+          const token = new URL(req.url ?? '', 'http://localhost').searchParams.get('ticket') ?? ''
+          if (token === '') {
+            writeJson(res, 400, { error: 'ticket is required' })
             return
           }
-        }
-        let command: string
-        try {
-          // Validate every entry BEFORE the archive starts: a vanished/renamed
-          // entry would otherwise surface as a truncated download.
-          for (const path of paths) await files.stat(alias, path)
-          command = selectionArchiveCommand(paths)
-        } catch (error) {
-          writeRouteError(res, error)
+          const now = Date.now()
+          for (const [key, entry] of selectionTickets) {
+            if (entry.expiresAt <= now || entry.usesLeft <= 0) selectionTickets.delete(key)
+          }
+          const ticket = selectionTickets.get(token)
+          if (ticket === undefined) {
+            writeJson(res, 410, { error: 'download link expired; start the selection download again' })
+            return
+          }
+          ticket.usesLeft -= 1
+          if (ticket.usesLeft <= 0) selectionTickets.delete(token)
+          await streamArchive(ticket.alias, ticket.command, res, ticket.name)
           return
         }
-        await streamArchive(alias, command, res, selectionDownloadName(paths.length))
+        if (req.method !== 'POST') {
+          writeJson(res, 405, { error: `method not allowed: ${req.method}` })
+          return
+        }
+        const selection = await readSelectionBody(req, res)
+        if (selection === undefined) return
+        if (!(await statSelection(selection.alias, selection.paths, res))) return
+        const now = Date.now()
+        for (const [key, entry] of selectionTickets) {
+          if (entry.expiresAt <= now || entry.usesLeft <= 0) selectionTickets.delete(key)
+        }
+        while (selectionTickets.size >= SELECTION_TICKET_CAP) {
+          const oldest = selectionTickets.keys().next().value
+          if (oldest === undefined) break
+          selectionTickets.delete(oldest)
+        }
+        const token = randomBytes(24).toString('base64url')
+        selectionTickets.set(token, {
+          alias: selection.alias,
+          command: selectionArchiveCommand(selection.paths),
+          name: selectionDownloadName(selection.paths.length),
+          expiresAt: now + SELECTION_TICKET_TTL_MS,
+          usesLeft: SELECTION_TICKET_MAX_USES,
+        })
+        writeJson(res, 200, {
+          ticket: token,
+          url: `${REMOTE_API.downloadManyTicket}?ticket=${encodeURIComponent(token)}`,
+          expiresInMs: SELECTION_TICKET_TTL_MS,
+        })
       },
     },
     // ---------------------------------------------------------- transfer

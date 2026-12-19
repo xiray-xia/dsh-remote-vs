@@ -137,7 +137,13 @@ export function SettingsHostsSection(_props: SettingsSectionOwnerProps): ReactNo
     setSaving(true)
     setError(undefined)
     api.setRoutingMode(next).then(
-      (live) => { setMode(live); refreshSidebarStore() },
+      (live) => {
+        // N3: a refresh started while this save was in flight must not apply
+        // its pre-save mode after this answer (same guard as view/proxy below).
+        modeEditRef.current += 1
+        setMode(live)
+        refreshSidebarStore()
+      },
       (e: unknown) => setError(e instanceof RemoteApiError ? e.message : String(e)),
     ).finally(() => setSaving(false))
   }
@@ -153,6 +159,11 @@ export function SettingsHostsSection(_props: SettingsSectionOwnerProps): ReactNo
     setError(undefined)
     saveViewSettings(patch).then(
       (next) => {
+        // N3: bump on COMPLETION too, not only at save start: a refresh that
+        // started during the PATCH captured the start count, read the old
+        // cache, and would otherwise overwrite the just-saved value when its
+        // Promise resolved after this answer.
+        viewEditRef.current += 1
         setView(next)
         setRatio(next.remoteWorkspaceWidthRatio)
       },
@@ -187,6 +198,7 @@ export function SettingsHostsSection(_props: SettingsSectionOwnerProps): ReactNo
       : { defaultMode: 'direct' }
     api.patchProxySettings(patch).then(
       (next) => {
+        proxyEditRef.current += 1
         setProxySettings(next)
         setProxyDraft(defaultProxyStateOf(next))
       },

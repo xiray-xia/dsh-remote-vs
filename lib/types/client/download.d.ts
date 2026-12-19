@@ -65,6 +65,12 @@ export interface SaveOptions {
     onProgress?: (progress: DownloadProgress) => void;
     signal?: AbortSignal;
     init?: DownloadFetchInit;
+    /**
+     * GET-link factory for the rare path where a save picker exists but refuses
+     * (expired activation / policy): the no-picker fallback then gets a ticket
+     * link instead of a POST init it could never hand off when large (N2).
+     */
+    fallbackLink?: () => Promise<string>;
 }
 /** File name a remote POSIX path should be saved as. */
 export declare function downloadFileName(path: string): string;
@@ -99,6 +105,18 @@ export declare function downloadManyRequest(alias: string, paths: readonly strin
     init: DownloadFetchInit;
 };
 /**
+ * Ask the Host for a short-lived GET link to one multi-selection archive.
+ *
+ * Used only when the browser has no save-file picker: the anchor-click
+ * fallback can hand a GET to the browser for bodies over the 64 MiB buffer cap,
+ * but cannot hand off a POST (audit N2). The selection still travels in this
+ * bounded JSON body; only an opaque ticket appears in the returned URL.
+ */
+export declare function downloadManyTicketRequest(alias: string, paths: readonly string[]): {
+    url: string;
+    init: DownloadFetchInit;
+};
+/**
  * Hand one download to the browser (fallback when no save picker exists).
  *
  * The element is attached to the document on purpose: a detached anchor is
@@ -125,5 +143,15 @@ export declare function saveRemoteUrl(href: string, fileName: string, options?: 
 export declare function saveRemoteFile(alias: string, path: string, options?: SaveOptions): Promise<DownloadOutcome>;
 /** Save one remote directory as a single `.tar.gz`. */
 export declare function saveRemoteDir(alias: string, path: string, options?: SaveOptions): Promise<DownloadOutcome>;
-/** Save several selected entries as one `.tar.gz` archive (one POSTed request). */
+/**
+ * Save several selected entries as one `.tar.gz` archive.
+ *
+ * With a save-file picker the archive is one POSTed stream written straight
+ * into the chosen file. Without one, the fallback can only buffer a bounded
+ * body or hand a GET URL to the browser, so it first asks the Host for a
+ * short-lived ticket link (N2): the selection stays in a bounded POST body,
+ * and the archive itself is a short GET — small bodies are still buffered and
+ * verified, large ones are handed off to the browser instead of failing at
+ * the buffer cap the way a bare POST handoff had to.
+ */
 export declare function saveRemoteMany(alias: string, paths: readonly string[], options?: SaveOptions): Promise<DownloadOutcome>;

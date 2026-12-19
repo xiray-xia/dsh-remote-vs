@@ -55,12 +55,16 @@ export declare function writeEntriesDisabled(transferActive: boolean): boolean;
  * UI derives busy from them. Deriving from `upload` alone read a running
  * delete/transfer/compress as idle: the write entries stayed clickable, and
  * a file picked in that window was then silently dropped by the picker.
+ * `busy` is the component's own flag for the stages that hold the slot without
+ * a progress object (create / rename / paste / drop, N6).
  */
 export declare function anyWriteBusy(state: {
     upload: unknown;
     deleteProgress: unknown;
     transferProgress: unknown;
     compressPhase: unknown;
+    /** The component's own slot flag: create/rename/paste/drop hold the same role. */
+    busy?: boolean;
 }): boolean;
 /** True when `path` is `prefix` itself or a descendant of it. */
 export declare function pathUnder(path: string, prefix: string): boolean;

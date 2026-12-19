@@ -172,17 +172,22 @@ export function writeEntriesDisabled(transferActive: boolean): boolean {
  * UI derives busy from them. Deriving from `upload` alone read a running
  * delete/transfer/compress as idle: the write entries stayed clickable, and
  * a file picked in that window was then silently dropped by the picker.
+ * `busy` is the component's own flag for the stages that hold the slot without
+ * a progress object (create / rename / paste / drop, N6).
  */
 export function anyWriteBusy(state: {
   upload: unknown
   deleteProgress: unknown
   transferProgress: unknown
   compressPhase: unknown
+  /** The component's own slot flag: create/rename/paste/drop hold the same role. */
+  busy?: boolean
 }): boolean {
   return state.upload !== undefined
     || state.deleteProgress !== undefined
     || state.transferProgress !== undefined
     || state.compressPhase !== undefined
+    || state.busy === true
 }
 
 /** True when `path` is `prefix` itself or a descendant of it. */
@@ -1303,7 +1308,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
   const [compressPhase, setCompressPhase] = useState<'compress' | 'extract' | undefined>(undefined)
   const compressBusy = compressPhase !== undefined
   /** Unified write-busy (see `anyWriteBusy`): every write entry keys off this one state. */
-  const writeBusy = anyWriteBusy({ upload, deleteProgress, transferProgress, compressPhase })
+  const writeBusy = anyWriteBusy({ upload, deleteProgress, transferProgress, compressPhase, busy })
   const dragPaths = useRef<string[]>([])
   /** Directory the pending hidden-input pick uploads into. */
   const uploadInto = useRef<string>('')

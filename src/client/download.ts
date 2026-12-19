@@ -75,6 +75,12 @@ export interface SaveOptions {
   onProgress?: (progress: DownloadProgress) => void
   signal?: AbortSignal
   init?: DownloadFetchInit
+  /**
+   * GET-link factory for the rare path where a save picker exists but refuses
+   * (expired activation / policy): the no-picker fallback then gets a ticket
+   * link instead of a POST init it could never hand off when large (N2).
+   */
+  fallbackLink?: () => Promise<string>
 }
 
 /** The writable file the save picker hands back (FileSystemWritableFileStream). */
@@ -140,6 +146,22 @@ export function downloadManyRequest(alias: string, paths: readonly string[]): { 
   const request: RemoteDownloadManyRequest = { alias, paths: [...paths] }
   return {
     url: downloadManyUrl(),
+    init: { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(request) },
+  }
+}
+
+/**
+ * Ask the Host for a short-lived GET link to one multi-selection archive.
+ *
+ * Used only when the browser has no save-file picker: the anchor-click
+ * fallback can hand a GET to the browser for bodies over the 64 MiB buffer cap,
+ * but cannot hand off a POST (audit N2). The selection still travels in this
+ * bounded JSON body; only an opaque ticket appears in the returned URL.
+ */
+export function downloadManyTicketRequest(alias: string, paths: readonly string[]): { url: string; init: DownloadFetchInit } {
+  const request: RemoteDownloadManyRequest = { alias, paths: [...paths] }
+  return {
+    url: REMOTE_API.downloadManyTicket,
     init: { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(request) },
   }
 }
@@ -220,9 +242,10 @@ async function saveViaFallback(href: string, fileName: string, options: SaveOpti
   const method = (options.init?.method ?? 'GET').toUpperCase()
   /**
    * Hand the transfer to the browser by URL — possible only for a GET. A
-   * POST (the multi-selection download) has no URL form: clicking one would
-   * issue a GET the route refuses, so the fallback fails honestly instead
-   * of handing off a doomed request (S-13).
+   * POST has no URL form: clicking one would issue a GET the route refuses,
+   * so the fallback fails honestly instead of handing off a doomed request
+   * (S-13). Multi-selection calls pass `fallbackLink` so a refused picker /
+   * large body is handed off through the ticket GET instead (N2).
    */
   const handOff = (): DownloadOutcome => {
     if (method !== 'GET') {
@@ -333,6 +356,13 @@ export async function saveRemoteUrl(href: string, fileName: string, options: Sav
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw error
     if (error instanceof Error && (error.name === 'SecurityError' || error.name === 'NotAllowedError')) {
+      // N2: a selection carries a POST init, which the fallback cannot hand to
+      // the browser when the body is large; if the caller supplied a ticket
+      // factory, fall back on a plain GET link instead (and drop the POST init).
+      if (options.fallbackLink !== undefined) {
+        const link = await options.fallbackLink()
+        return saveViaFallback(link, fileName, { ...options, init: undefined })
+      }
       return saveViaFallback(href, fileName, options)
     }
     throw error
@@ -401,8 +431,66 @@ export function saveRemoteDir(alias: string, path: string, options: SaveOptions 
   return saveRemoteUrl(downloadDirUrl(alias, path), `${name}.tar.gz`, options)
 }
 
-/** Save several selected entries as one `.tar.gz` archive (one POSTed request). */
-export function saveRemoteMany(alias: string, paths: readonly string[], options: SaveOptions = {}): Promise<DownloadOutcome> {
-  const request = downloadManyRequest(alias, paths)
-  return saveRemoteUrl(request.url, selectionDownloadName(paths.length), { ...options, init: request.init })
+/**
+ * Save several selected entries as one `.tar.gz` archive.
+ *
+ * With a save-file picker the archive is one POSTed stream written straight
+ * into the chosen file. Without one, the fallback can only buffer a bounded
+ * body or hand a GET URL to the browser, so it first asks the Host for a
+ * short-lived ticket link (N2): the selection stays in a bounded POST body,
+ * and the archive itself is a short GET — small bodies are still buffered and
+ * verified, large ones are handed off to the browser instead of failing at
+ * the buffer cap the way a bare POST handoff had to.
+ */
+export async function saveRemoteMany(alias: string, paths: readonly string[], options: SaveOptions = {}): Promise<DownloadOutcome> {
+  const name = selectionDownloadName(paths.length)
+  const picker = (globalThis as unknown as SaveFilePickerApi).showSaveFilePicker
+  if (typeof picker === 'function') {
+    const request = downloadManyRequest(alias, paths)
+    return saveRemoteUrl(request.url, name, {
+      ...options,
+      init: request.init,
+      // A picker that refuses (expired activation/policy) must still be able
+      // to download a large selection: mint the same ticket GET the no-picker
+      // branch uses, rather than falling back to the un-handoff-able POST.
+      fallbackLink: () => prepareSelectionLink(alias, paths, options.signal),
+    })
+  }
+  const href = await prepareSelectionLink(alias, paths, options.signal)
+  return saveRemoteUrl(href, name, options)
+}
+
+/**
+ * Mint the short-lived GET link for the no-picker fallback (see `saveRemoteMany`).
+ *
+ * Cancellation is checked before and after the small prepare round trip; an
+ * abort during it rejects with the usual AbortError. Host errors (missing
+ * entry, too many paths, expired store) surface their JSON `error` text here,
+ * before any anchor click can happen.
+ */
+async function prepareSelectionLink(alias: string, paths: readonly string[], signal?: AbortSignal): Promise<string> {
+  // Closure on purpose: `aborted` is readonly in the type, so a direct check
+  // would make TypeScript assume the later check can never be true.
+  const cancelled = (): boolean => signal?.aborted === true
+  if (cancelled()) throw abortError()
+  const request = downloadManyTicketRequest(alias, paths)
+  const response = await fetch(request.url, { ...request.init, ...(signal === undefined ? {} : { signal }) })
+  let body: unknown = null
+  try {
+    body = await response.json()
+  } catch {
+    // A non-JSON error body falls back to the status line below.
+  }
+  if (cancelled()) throw abortError()
+  if (!response.ok) {
+    const detail = typeof body === 'object' && body !== null && typeof (body as { error?: unknown }).error === 'string'
+      ? (body as { error: string }).error
+      : ''
+    throw new Error(detail.trim() === '' ? `HTTP ${response.status}` : detail.trim())
+  }
+  const href = typeof body === 'object' && body !== null && typeof (body as { url?: unknown }).url === 'string'
+    ? (body as { url: string }).url
+    : ''
+  if (href === '') throw new Error('the host returned no download link')
+  return href
 }

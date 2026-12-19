@@ -42,6 +42,17 @@ export declare const REMOTE_API: {
      * (audit S-13). The URL therefore stays bare whatever the paths are.
      */
     readonly downloadMany: "/api/dsh-remote/download-many";
+    /**
+     * Short-lived link for a multi-selection archive when the browser has no
+     * save-file picker (N2).
+     *
+     * POST `{alias, paths}` validates the selection in a bounded JSON body and
+     * answers `{ticket, url, expiresInMs}`; GET `?ticket=...` on this same path
+     * streams the archive. That keeps the request line short (S-13) while still
+     * giving the anchor-click fallback a GET URL it can hand to the browser for
+     * bodies too large to buffer in the tab (audit follow-up N2).
+     */
+    readonly downloadManyTicket: "/api/dsh-remote/download-many-ticket";
     /** Cross-host transfer: copy a selection from one host to another's directory. */
     readonly transfer: "/api/dsh-remote/transfer";
     /** Compress a selection into a `.tar.gz`, or extract one, on the remote host. */
@@ -98,6 +109,15 @@ export interface RemoteDownloadManyRequest {
     alias: string;
     /** Absolute remote paths, at most {@link MAX_SELECTION_DOWNLOAD} of them. */
     paths: string[];
+}
+/** Answer of the multi-selection ticket POST: a short-lived GET link for one archive. */
+export interface RemoteDownloadTicket {
+    /** Opaque random token; also embedded in {@link url}. */
+    ticket: string;
+    /** Same-origin GET URL that streams the selected archive. */
+    url: string;
+    /** How long the link stays redeemable from now. */
+    expiresInMs: number;
 }
 /** Suggested/attachment file name for one multi-selection archive. */
 export declare function selectionDownloadName(count: number): string;

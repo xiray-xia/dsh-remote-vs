@@ -79,6 +79,32 @@ export const DEFAULT_CONTENT_OPTIONS: ContentSearchOptions = {
   excludes: [],
 }
 
+/**
+ * Columns/bytes the per-line `cut` must allow for `path\0line:text`.
+ *
+ * The old cap (`lineChars + 1` on the WHOLE line) counted the path, NUL and
+ * line number against the visible text budget: a 21-byte path left ~480
+ * characters, a 33-byte one ~470, and the parser could never see a text longer
+ * than the declared cap, so `linesClipped` stayed false while lines were cut
+ * (D4-N4 follow-up, overall audit N1). Budget for the worst-case POSIX pathname
+ * (PATH_MAX 4096 bytes), the small line-number prefix, and four UTF-8 bytes
+ * for every code point the text cap may keep plus one sentinel code point.
+ *
+ * GNU `cut -c` counts BYTES even in UTF-8 locales; BSD `cut -c` counts
+ * characters. Both are safe here: the budget is an upper bound on bytes, so a
+ * character-counting cut keeps even more, and `parseContentHits` applies the
+ * real cap to the decoded text by code point. A line whose text exceeds the
+ * cap therefore always arrives with more than `lineChars` code points (no
+ * matter how long the path is, up to PATH_MAX), while a line within the cap
+ * arrives whole. The sentinel code point is what turns "at the cap" into a
+ * true (unclipped) line and "one past" into a detected clip, without relying
+ * on a column boundary that a multibyte character could straddle.
+ */
+export function contentLineCutColumns(lineChars: number): number {
+  const cap = Math.min(Math.max(Math.floor(lineChars), 80), 4000)
+  return 4096 + 64 + (cap + 1) * 4
+}
+
 /** Most exclusion patterns one search may carry (a wall of globs is a mistake). */
 export const MAX_EXCLUDE_PATTERNS = 32
 
@@ -283,6 +309,10 @@ export function assertQuery(query: string): string {
  * `--null` puts a NUL between the path and the `line:text` half so a path
  * containing `:` still parses; `cut` bounds each line and `head` bounds the
  * result count (asked for one more than the cap so "truncated" is detectable).
+ * The `cut` width is {@link contentLineCutColumns}, NOT `lineChars + 1`: the
+ * path prefix precedes the text on the wire, so cutting `lineChars + 1`
+ * columns from the whole line let the path eat into the visible cap (D4-N4
+ * follow-up). The parser enforces the real per-text cap.
  */
 export function contentSearchCommand(dir: string, query: string, options: ContentSearchOptions = DEFAULT_CONTENT_OPTIONS): string {
   const pattern = assertQuery(query)
@@ -354,10 +384,10 @@ export function contentSearchCommand(dir: string, query: string, options: Conten
     `trap 'rm -rf "$d"' 0 1 2 15`,
     `if command -v rg >/dev/null 2>&1; then`,
     `  ${announce('rg')}`,
-    `  { ${rg} 2>"$d/err"; printf '%s' $? > "$d/st"; } | cut -c1-${lineChars + 1} | head -n ${max + 1}`,
+    `  { ${rg} 2>"$d/err"; printf '%s' $? > "$d/st"; } | cut -c1-${contentLineCutColumns(lineChars)} | head -n ${max + 1}`,
     `else`,
     `  ${announce('grep')}`,
-    `  { ${grep} 2>"$d/err"; printf '%s' $? > "$d/st"; } | cut -c1-${lineChars + 1} | head -n ${max + 1}`,
+    `  { ${grep} 2>"$d/err"; printf '%s' $? > "$d/st"; } | cut -c1-${contentLineCutColumns(lineChars)} | head -n ${max + 1}`,
     `fi`,
     `cat "$d/err" >&2`,
     `st=$(cat "$d/st" 2>/dev/null)`,
@@ -414,11 +444,33 @@ export interface ContentSearchResult {
 }
 
 /**
+ * Trim one hit's text to `cap` Unicode code points; report whether it was longer.
+ *
+ * Counting code points (not UTF-16 units) keeps astral characters (emoji)
+ * intact: slicing UTF-16 at the cap could split a surrogate pair, and counting
+ * units would halve the visible allowance for them.
+ */
+function capContentText(text: string, cap: number): { text: string; clipped: boolean } {
+  if (text.length <= cap) return { text, clipped: false }
+  let units = 0
+  let count = 0
+  for (const character of text) {
+    if (count >= cap) return { text: text.slice(0, units), clipped: true }
+    units += character.length
+    count += 1
+  }
+  return { text, clipped: false }
+}
+
+/**
  * Parse the NUL-separated grep output (tolerating a fallback colon format).
  *
- * `maxLineChars` must be the cap the COMMAND was built with, not the default:
- * the parser cannot otherwise know where the `cut` happened, and comparing
- * against the default reports "line clipped" on lines of the wrong length.
+ * `maxLineChars` is the visible per-text cap, applied HERE to the decoded text
+ * of every hit (the command's `cut` only bounds the wire with enough headroom
+ * for the path prefix; see {@link contentLineCutColumns}). `linesClipped` is
+ * therefore true exactly when at least one hit's text held more than
+ * `maxLineChars` code points before trimming — independent of path length and
+ * of how many bytes CJK/emoji take.
  */
 export function parseContentHits(
   stdout: string,
@@ -428,11 +480,14 @@ export function parseContentHits(
   const hits: ContentHit[] = []
   const max = Math.max(1, Math.floor(maxResults))
   const charCap = Math.max(1, Math.floor(maxLineChars))
+  // Real output is bounded by the command's cut budget; a larger raw record is
+  // not one of our lines (truncated/garbled transport) and ends parsing.
+  const rawBudget = contentLineCutColumns(charCap) + 8
   let truncated = false
   let linesClipped = false
   for (const raw of stdout.split('\n')) {
     if (raw === '') continue
-    if (raw.length > 4000) break
+    if (raw.length > rawBudget) break
     let path = ''
     let rest = ''
     const nul = raw.indexOf('\0')
@@ -450,16 +505,9 @@ export function parseContentHits(
     if (colon <= 0) continue
     const line = Number(rest.slice(0, colon))
     if (!Number.isFinite(line) || line <= 0) continue
-    let text = rest.slice(colon + 1)
-    // D4-N4: the command cuts one SENTINEL column past the cap (`cut -c1-N+1`),
-    // so the parser can tell "exactly N, complete" from "was longer, cut":
-    // only a line arriving LONGER than the cap was clipped, and it is trimmed
-    // back to the cap. The old `length >= N-1` flagged a complete 499-char
-    // line (cap 500) as clipped.
-    if (text.length > charCap) {
-      linesClipped = true
-      text = text.slice(0, charCap)
-    }
+    const capped = capContentText(rest.slice(colon + 1), charCap)
+    if (capped.clipped) linesClipped = true
+    const text = capped.text
     if (hits.length >= max) {
       truncated = true
       break
