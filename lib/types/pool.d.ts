@@ -41,7 +41,12 @@ export interface ExecOptions {
      * keep the same bytes.
      */
     onData?: (stream: 'out' | 'err', text: string) => void;
-    /** Receives the cancel handle once the run is under way (see `cancel`). */
+    /**
+     * Receives a cancel handle BEFORE any wait (slot queue, setsid probe, cold
+     * dial) and again when the channel-level handle is installed. Consumers must
+     * accept repeated registrations: keep the latest handle and latch the actual
+     * abort so it runs once.
+     */
     onCancel?: (cancel: () => void) => void;
     /**
      * Internal: send the line exactly as given — no session wrapper, and no group
@@ -852,6 +857,11 @@ export declare class RemotePool {
      * from; the caller MUST release that grant (not look the row up by alias), so
      * a `drop()` + redial in between cannot make an old holder decrement or hand a
      * slot to the successor generation's table.
+     *
+     * `signal` is the exec route's M-06 cancel handle: an abort marks the waiter
+     * as taken, splices it out of the FIFO and rejects immediately instead of
+     * sitting out CHANNEL_WAIT_MS. The grant/handover path is unchanged and every
+     * existing caller simply omits it.
      */
     private acquireSlot;
     /**

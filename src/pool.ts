@@ -589,7 +589,12 @@ export interface ExecOptions {
    * keep the same bytes.
    */
   onData?: (stream: 'out' | 'err', text: string) => void
-  /** Receives the cancel handle once the run is under way (see `cancel`). */
+  /**
+   * Receives a cancel handle BEFORE any wait (slot queue, setsid probe, cold
+   * dial) and again when the channel-level handle is installed. Consumers must
+   * accept repeated registrations: keep the latest handle and latch the actual
+   * abort so it runs once.
+   */
   onCancel?: (cancel: () => void) => void
   /**
    * Internal: send the line exactly as given — no session wrapper, and no group
@@ -1506,16 +1511,40 @@ export class RemotePool {
     if (opts.lane === 'monitor') return this.execMonitor(alias, command, opts)
     const started = Date.now()
     const slots = this.execBudget(opts.lane)
+    /**
+     * M-06: register the cancellation BEFORE anything that can wait — the slot
+     * queue, the one-time setsid probe, a cold dial. `onCancel` used to arrive
+     * only after all of that; a request aborted in those windows was remembered
+     * by the route and then cancelled the run the moment its handle appeared —
+     * too late, because the executor fell through into `conn.exec` and opened a
+     * channel after the slot/hold had already been returned. The early handle
+     * flips `cancelRequested` immediately and wakes a queued slot wait through
+     * `AbortSignal`; `runExec` re-checks the flag before every step that could
+     * start the command.
+     */
+    let cancelRequested = false
+    let cancelAbort: AbortController | undefined
+    if (opts.onCancel !== undefined) {
+      cancelAbort = new AbortController()
+      opts.onCancel(() => {
+        cancelRequested = true
+        cancelAbort?.abort()
+      })
+    }
+    if (cancelRequested) return cancelledExecResult(started)
     let grant: SlotGrant
     try {
-      grant = await this.acquireSlot(alias, slots)
+      grant = await this.acquireSlot(alias, slots, cancelAbort?.signal)
     } catch (error) {
+      // A queued cancel is an outcome, not a "host is busy" failure.
+      if (cancelRequested) return cancelledExecResult(started)
       return {
         success: false, exitCode: null, timedOut: false, stdout: '', stderr: '',
         durationMs: Date.now() - started, error: error instanceof Error ? error.message : String(error),
       }
     }
     try {
+      if (cancelRequested) return cancelledExecResult(started)
       const result = await this.runExec(alias, command, opts)
       // `runExec` answers a command failure as a RESULT, so an `error` field
       // here means the transport itself broke; a non-zero exit still proves the
@@ -1806,13 +1835,32 @@ export class RemotePool {
     const outputCap = normalizeOutputCap(opts.maxOutputBytes)
     /** Host generation this run belongs to: a retried kill must stay on the same host. */
     const generation = this.dropGenerations.get(alias) ?? 0
+    /**
+     * M-06: a cancel can arrive before the channel exists — while a caller
+     * queues for a slot, while the setsid probe runs, or while the connection
+     * is still dialing. Register a flag-only handle NOW so those waits cannot
+     * lose it; the handle that actually closes the channel is installed again
+     * inside the promise below. `exec` has already registered one before the
+     * slot wait; a direct `runExec` caller (the monitor lane) gets the same
+     * protection.
+     */
+    let cancelRequested = false
+    if (opts.onCancel !== undefined) opts.onCancel(() => { cancelRequested = true })
+    if (cancelRequested) return cancelledExecResult(started)
     // Run the line in its own session, or the timeout below has nothing to kill
     // (see sessionLine). The probe is one extra channel per alias, not per
     // call; a remote that cannot host the wrapper keeps working unwrapped.
-    const session = opts.bare === true ? false : await this.supportsSetsid(alias, connMap)
+    let session = false
+    if (opts.bare !== true) {
+      session = await this.supportsSetsid(alias, connMap)
+      if (cancelRequested) return cancelledExecResult(started)
+    }
     let conn: Client
     try {
       conn = await this.acquireIn(connMap, alias)
+      // Cancelled while dialing: the command must not start and no hold may be
+      // taken for it (the connection just stays pooled for the next caller).
+      if (cancelRequested) return cancelledExecResult(started)
       this.holdIn(connMap, alias)
     } catch (error) {
       return {
@@ -1917,6 +1965,18 @@ export class RemotePool {
           finish({ success: false, exitCode: null, timedOut: false, stdout: out, stderr: err, error: 'cancelled by user' })
         }
         opts.onCancel?.(cancel)
+        // M-06: `onCancel` may have cancelled synchronously (the routes latch a
+        // disconnect and fire the handle the moment it is supplied) — `cancel()`
+        // has already settled the promise and released the slot/hold. Falling
+        // through into `conn.exec` here sent the cancelled command to the remote
+        // and opened a channel nobody accounted for. Stop instead.
+        if (cancelRequested || settled) {
+          if (!settled) {
+            cancelled = true
+            finish({ success: false, exitCode: null, timedOut: false, stdout: out, stderr: err, error: 'cancelled by user' })
+          }
+          return
+        }
         conn.exec(session ? sessionLine(command) : command, (execError, channel) => {
           if (execError !== undefined && execError !== null) {
             finish({ success: false, exitCode: null, timedOut: false, stdout: '', stderr: '', error: execError.message })
@@ -3027,8 +3087,13 @@ export class RemotePool {
    * from; the caller MUST release that grant (not look the row up by alias), so
    * a `drop()` + redial in between cannot make an old holder decrement or hand a
    * slot to the successor generation's table.
+   *
+   * `signal` is the exec route's M-06 cancel handle: an abort marks the waiter
+   * as taken, splices it out of the FIFO and rejects immediately instead of
+   * sitting out CHANNEL_WAIT_MS. The grant/handover path is unchanged and every
+   * existing caller simply omits it.
    */
-  private async acquireSlot(alias: string, slots: Map<string, Slots> = this.slots): Promise<SlotGrant> {
+  private async acquireSlot(alias: string, slots: Map<string, Slots> = this.slots, signal?: AbortSignal): Promise<SlotGrant> {
     const { limit, noun } = this.budgetOf(slots)
     const state = this.slotState(alias, slots)
     if (state.active < limit) {
@@ -3057,6 +3122,18 @@ export class RemotePool {
       }, CHANNEL_WAIT_MS)
       waiter.timer.unref?.()
       state.queue.push(waiter)
+      if (signal !== undefined) {
+        const onAbort = (): void => {
+          if (waiter.granted) return
+          waiter.granted = true
+          const index = state.queue.indexOf(waiter)
+          if (index >= 0) state.queue.splice(index, 1)
+          if (waiter.timer !== undefined) clearTimeout(waiter.timer)
+          reject(new Error('cancelled by user'))
+        }
+        if (signal.aborted) onAbort()
+        else signal.addEventListener('abort', onAbort, { once: true })
+      }
     })
     if ((this.dropGenerations.get(alias) ?? 0) !== generation) {
       throw new Error(`remote host ${alias} changed while waiting for a channel slot (retry the operation)`)
@@ -4073,6 +4150,20 @@ function takePgid(out: string): { pgid: number | undefined; out: string } {
  */
 function warnDetached(alias: string): void {
   console.warn(`[dsh-remote-vs] exec timed out on ${alias}: the channel is closed but the remote command may still be running (no killable process group)`)
+}
+
+/**
+ * The result a user-cancelled exec reports (see `runExec`'s `cancel`).
+ *
+ * `timedOut: false` on purpose: "the user stopped it" and "the budget ran out"
+ * are different stories, and the UI must not blame the host for the former.
+ * Used by the early-cancel checkpoints (M-06) before a channel exists.
+ */
+function cancelledExecResult(started: number): RemoteExecResult {
+  return {
+    success: false, exitCode: null, timedOut: false, stdout: '', stderr: '',
+    durationMs: Date.now() - started, error: 'cancelled by user',
+  }
 }
 
 /**

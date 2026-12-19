@@ -331,6 +331,48 @@ function lastIndexOfKind(ops: Op[], predicate: (kind: OpKind) => boolean): numbe
 }
 
 /**
+ * Quote one whole `a/<path>` / `b/<path>` token for a `---`/`+++` patch header.
+ *
+ * `git apply` reads an UNQUOTED header path literally up to the first TAB/CR
+ * and to the end of the line at LF: a repo path like `a\tb.txt` would name
+ * `a` (a DIFFERENT file — and `git apply -R` would happily rewrite it), and a
+ * path with LF would end the header line early. Git's own `quote_c_style`
+ * wraps such a name in double quotes and escapes the bytes; `git apply`
+ * unquotes it back to the exact path. Ordinary UTF-8 names (CJK, spaces) keep
+ * their old, unquoted spelling, so existing patches stay byte-identical.
+ *
+ * Escapes mirror git's unquote table: `\t`, `\n`, `\r`, `\"`, `\\`, and a
+ * three-digit octal for every other C0 control byte / DEL.
+ *
+ * @param prefix - `'a'` for the old side, `'b'` for the new side.
+ * @param displayPath - repo-relative path, as the panel shows it.
+ */
+export function cQuotePatchPath(prefix: 'a' | 'b', displayPath: string): string {
+  const token = `${prefix}/${displayPath}`
+  let quote = false
+  for (let index = 0; index < token.length; index += 1) {
+    const code = token.charCodeAt(index)
+    if (code < 0x20 || code === 0x7f || code === 0x22 || code === 0x5c) {
+      quote = true
+      break
+    }
+  }
+  if (!quote) return token
+  let escaped = '"'
+  for (let index = 0; index < token.length; index += 1) {
+    const code = token.charCodeAt(index)
+    escaped += code === 0x09 ? '\\t'
+      : code === 0x0a ? '\\n'
+        : code === 0x0d ? '\\r'
+          : code === 0x22 ? '\\"'
+            : code === 0x5c ? '\\\\'
+              : code < 0x20 || code === 0x7f ? `\\${code.toString(8).padStart(3, '0')}`
+                : token.charAt(index)
+  }
+  return `${escaped}"`
+}
+
+/**
  * Serialize one hunk as a patch `git apply` accepts (and `git apply -R` undoes).
  *
  * The `@@ -a,b +c,d @@` counts are always written out — git accepts the elided
@@ -342,8 +384,8 @@ function lastIndexOfKind(ops: Op[], predicate: (kind: OpKind) => boolean): numbe
  */
 export function hunkPatch(displayPath: string, hunk: TextHunk): string {
   const out: string[] = [
-    `--- a/${displayPath}`,
-    `+++ b/${displayPath}`,
+    `--- ${cQuotePatchPath('a', displayPath)}`,
+    `+++ ${cQuotePatchPath('b', displayPath)}`,
     `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`,
   ]
   // The marker follows the last line of the side that lacks a final newline; a
@@ -395,7 +437,7 @@ function lastLineOfSide(lines: string[], tag: '-' | '+'): number {
  */
 export function filePatch(displayPath: string, hunks: readonly TextHunk[]): string {
   if (hunks.length === 0) return ''
-  const out: string[] = [`--- a/${displayPath}`, `+++ b/${displayPath}`]
+  const out: string[] = [`--- ${cQuotePatchPath('a', displayPath)}`, `+++ ${cQuotePatchPath('b', displayPath)}`]
   for (const hunk of hunks) {
     out.push(`@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`)
     // The marker follows the last line of the side that lacks a final newline.

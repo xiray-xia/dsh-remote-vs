@@ -56,6 +56,15 @@ class PtcSubprocessRuntime {
     if (route.kind !== 'remote') {
       throw new Error(`remote PTC subprocess: cwd ${spec.cwd} does not route to a remote world`)
     }
+    // Fail-closed guard for the run's resolved binding: a translated remote
+    // spelling that resolves to ANOTHER binding (e.g. a nested root aliasFor
+    // could not attribute) must never spawn the worker on that other host.
+    const bound = ptcBindingContext.getStore()
+    if (bound !== undefined && route.id !== bound.id) {
+      throw new Error(
+        `remote PTC subprocess: cwd ${spec.cwd} routed to ${route.alias}, but this run resolved to ${bound.alias}; refusing to spawn on another host`,
+      )
+    }
     return spawnPtcProcess(worlds, route.alias, route, spec) as unknown as SubprocessHandle
   }
 
@@ -91,6 +100,15 @@ class PtcSandboxProvider {
     if (route.kind === 'local') {
       if (this.local === undefined) throw new SandboxUnavailableError(policy.mode, 'no local ctx.sandbox provider in the PTC scope')
       return this.local.confine(argv, policy, signal)
+    }
+    // Same fail-closed guard as the spawn seam: confining for another binding
+    // would target the wrong host's helper (and might replace the worker path
+    // with that helper's executable).
+    const bound = ptcBindingContext.getStore()
+    if (bound !== undefined && route.id !== bound.id) {
+      throw new Error(
+        `remote PTC sandbox: policy root ${policy.workspaceRoot} routed to ${route.alias}, but this run resolved to ${bound.alias}; refusing to confine on another host`,
+      )
     }
     if (worlds === undefined) throw new Error('remote PTC sandbox: remoteWorlds service is unavailable')
     const link = await worlds.ptcFor(route.alias, signal)

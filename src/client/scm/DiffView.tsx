@@ -533,6 +533,16 @@ export function DiffView(props: { tab: EditorTab; visible: boolean; offline?: bo
    */
   const diffCapped = tab.diff?.diffTruncated === true
   /**
+   * The after side's RAW bytes for editing/saving (M-02).
+   *
+   * `tab.diff.newText` is the display projection (trailing newline stripped so
+   * the line model does not grow a phantom row); the editable buffer and its
+   * dirty baseline must be the actual file bytes, or a save from this pane
+   * deletes the file's final newline. Older/session payloads without `editText`
+   * fall back to `newText` (they have no editable after side).
+   */
+  const afterEditText = tab.diff?.editText ?? tab.diff?.newText
+  /**
    * The change the toolbar's `n / N` reports.
    *
    * A jump sets it explicitly instead of re-deriving it from `scrollTop`: near
@@ -1074,12 +1084,14 @@ export function DiffView(props: { tab: EditorTab; visible: boolean; offline?: bo
               <CodeEditor
                 key={`${tab.id}:edit`}
                 ref={editorRef}
-                initial={diffAfterInitialText(editBuffer, tab, tab.diff?.newText)}
+                initial={diffAfterInitialText(editBuffer, tab, afterEditText)}
                 // The disk side of the dirty comparison, exactly like the file
                 // editor (`EditorPane` passes `activeTab.baseline`): without it a
                 // remount that carries the handoff text would be judged clean
                 // against itself and the tab's dot would drift from the buffer.
-                savedText={tab.diff?.newText}
+                // RAW bytes: the display projection (`newText`) would make the
+                // first keystroke look clean and save the stripped text back.
+                savedText={afterEditText}
                 path={tab.fullPath}
                 readOnly={props.offline === true || tab.truncated}
                 visible={props.visible}

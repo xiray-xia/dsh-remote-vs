@@ -124,6 +124,20 @@ export interface DiffPayload {
     diff: string;
     oldText: string;
     newText: string;
+    /**
+     * RAW after-side text for the EDITABLE working-tree pane — trailing newline
+     * included, exactly the bytes the read returned.
+     *
+     * `newText` is the DISPLAY projection (trailing newline stripped so the line
+     * model does not gain a phantom last line). Mounting the editor / comparing
+     * dirty / saving must use this raw text instead: starting from the stripped
+     * projection made every save from the diff's 变更后 pane delete the file's
+     * final newline (and a second trailing newline lost a blank line).
+     *
+     * Only an unstaged working-tree diff (and an untracked file) has an editable
+     * after side; staged and commit payloads are read-only and leave this absent.
+     */
+    editText?: string;
     /** True when either side is binary (the view refuses to render it). */
     unsupported: boolean;
     /**

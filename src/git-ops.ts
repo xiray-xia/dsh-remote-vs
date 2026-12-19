@@ -42,9 +42,20 @@ const GIT_ENV = 'GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat GIT_EDITOR=true'
  */
 const GIT_READ_ENV = 'GIT_OPTIONAL_LOCKS=0'
 
-/** `git` pinned to a work dir: no pager, no path quoting, no prompts. */
+/**
+ * `git` pinned to a work dir: no pager, no path quoting, no prompts.
+ *
+ * `--literal-pathspecs` is load-bearing, not cosmetic: a repository can hold a
+ * file literally named like a git pathspec magic signature (`:(glob)**`,
+ * `:(exclude)*`, ...). Without the global option a one-row action passes that
+ * name as a PATTERN: `git restore --worktree -- ':(glob)**'` reverts the whole
+ * worktree, `git clean -f -d -- ':(glob)**'` deletes every untracked file and
+ * `git add -A -- ':(glob)**'` stages them all. With the option every path we
+ * pass is matched literally (the intentional `:(exclude)` magic used by
+ * `changes/status.ts` does not go through this helper and is unaffected).
+ */
 function git(workdir: string): string {
-  return `${GIT_ENV} git --no-pager -C ${shQuote(assertRemoteDir(workdir))} -c core.quotepath=false`
+  return `${GIT_ENV} git --no-pager --literal-pathspecs -C ${shQuote(assertRemoteDir(workdir))} -c core.quotepath=false`
 }
 
 /**

@@ -793,7 +793,7 @@ export interface ExplorerValue {
    * offer, it never decides anything on the user's behalf.
    */
   dismissConflict: (id: string) => void
-  reloadTab: (id: string) => Promise<void>
+  reloadTab: (id: string) => Promise<ReloadOutcome>
   info: (text: string) => void
   fail: (text: string) => void
 }
@@ -2882,14 +2882,20 @@ export function openFile(fullPath: string, options: { line?: number } = {}): voi
  *
  * @returns `reloaded` = 已按远端内容重读；`unchanged` = 无需重读（首次读取仍在飞）；
  *   `blocked` = 有未保存改动，拒绝重读（调用方不得再画标记）。
+ *   读在飞期间用户输入使其变脏时同样回 `blocked`（M-03，见 `reloadTab` 的快照护栏）。
  */
 export async function reloadOpenedTab(id: string): Promise<'reloaded' | 'unchanged' | 'blocked'> {
   const tab = state.tabs.find(item => item.id === id)
   if (tab === undefined || tab.kind !== 'file') return 'unchanged'
   if (tab.loading) return 'unchanged'
   if (tab.dirty === true) return 'blocked'
-  await reloadTab(id)
-  return 'reloaded'
+  const outcome = await reloadTab(id)
+  // M-03: the tab can turn dirty WHILE the read is in flight. `reloadTab`'s
+  // post-await snapshot check refuses to land in that case and says so; this
+  // wrapper must not turn it into `reloaded` (the panel would then draw marks
+  // over a buffer the re-read never updated).
+  if (outcome === 'blocked') return 'blocked'
+  return outcome === 'stale' || outcome === 'missing' ? 'unchanged' : 'reloaded'
 }
 
 /**
@@ -3410,6 +3416,74 @@ export function dismissConflict(id: string): void {
   patchTab(id, { conflict: undefined })
 }
 
+/** Result of one reload attempt (see the snapshot guard in `reloadTab`). */
+export type ReloadOutcome = 'reloaded' | 'blocked' | 'stale' | 'missing' | 'failed'
+
+/**
+ * Per-tab reload tickets: a newer reload supersedes an older one.
+ *
+ * Two reloads of one tab can overlap (the ⟳ button, the recovery loop, a
+ * post-undo refresh). Without a ticket the older read's answer could land
+ * after — and overwrite — the newer one. Bounded like the other per-tab maps.
+ */
+const reloadTickets = new Map<string, number>()
+const RELOAD_TICKET_CAP = 500
+let reloadTicketSeq = 0
+
+function nextReloadTicket(id: string): number {
+  reloadTicketSeq += 1
+  if (!reloadTickets.has(id) && reloadTickets.size >= RELOAD_TICKET_CAP) {
+    const oldest = reloadTickets.keys().next().value
+    if (oldest !== undefined) reloadTickets.delete(oldest)
+  }
+  reloadTickets.set(id, reloadTicketSeq)
+  return reloadTicketSeq
+}
+
+/** The edit-facing state of one tab when a reload's read was issued. */
+interface ReloadSnapshot {
+  dirty: boolean
+  text: string
+  reloadNonce: number
+  /** The live CodeMirror buffer of that tab, when it was the mounted one. */
+  liveText: string | undefined
+}
+
+function snapshotReloadTarget(tab: EditorTab): ReloadSnapshot {
+  let liveText: string | undefined
+  if (isLiveEditorFor(tab.id)) {
+    const captured = captureLiveEditorText()
+    if (captured !== undefined && captured.tabId === tab.id) liveText = captured.text
+  }
+  return { dirty: tab.dirty, text: tab.text, reloadNonce: tab.reloadNonce ?? 0, liveText }
+}
+
+/**
+ * Whether the tab is still in the state the reload read was issued from.
+ *
+ * A reload is a remote read followed by a REPLACEMENT of the buffer, so the
+ * decision has to be re-taken after the await: the user may have typed in the
+ * still-editable pane, a save may have moved the baseline, a tab switch may
+ * have handed text over, or a newer reload may have landed. `dirty` alone is
+ * not enough: a tab that was already dirty when reload was requested (the
+ * user confirmed discarding) keeps `dirty === true` while the user types
+ * again — the LIVE buffer snapshot catches that case for the mounted editor.
+ */
+function reloadTargetUnchanged(tab: EditorTab | undefined, snapshot: ReloadSnapshot): boolean {
+  if (tab === undefined) return false
+  if (tab.dirty !== snapshot.dirty) return false
+  // A tab switch hands the live edited text back as `tab.text` (captureLiveBuffer):
+  // that is the same buffer the reload snapshot already holds in `liveText`, not
+  // a new edit, so accept it. Anything else is a change and aborts the reload.
+  if (tab.text !== snapshot.text && tab.text !== snapshot.liveText) return false
+  if ((tab.reloadNonce ?? 0) !== snapshot.reloadNonce) return false
+  if (snapshot.liveText !== undefined && isLiveEditorFor(tab.id)) {
+    const captured = captureLiveEditorText()
+    if (captured === undefined || captured.tabId !== tab.id || captured.text !== snapshot.liveText) return false
+  }
+  return true
+}
+
 /**
  * Re-read one tab (file content or diff payload).
  *
@@ -3427,10 +3501,29 @@ export function dismissConflict(id: string): void {
  * The remount reads `initial` from the tab, so a nonce bump that raced ahead of
  * the new text would mount the editor on the old content — exactly the bug this
  * is fixing, only harder to see.
+ *
+ * GUARD (M-03): the read is followed by a REPLACEMENT of the buffer, so the
+ * edit-facing state it was issued from (dirty, text, reloadNonce and the live
+ * editor buffer) is snapshotted first, together with a per-tab ticket. If any
+ * of those moved while the read was in flight — or a newer reload started — the
+ * answer is dropped (`blocked` / `stale`) and the buffer stays as the user left
+ * it. A tab that was ALREADY dirty when the reload was requested (the
+ * confirmed "discard and reload" path) still reloads: the comparison is
+ * snapshot-based, not a bare `dirty` check.
  */
-export async function reloadTab(id: string): Promise<void> {
+export async function reloadTab(id: string): Promise<ReloadOutcome> {
   const tab = state.tabs.find(item => item.id === id)
-  if (tab === undefined) return
+  if (tab === undefined) return 'missing'
+  // M-03: snapshot the edit-facing state BEFORE the read is issued. The answer
+  // is only allowed to replace the buffer if nothing moved while it was in
+  // flight — see `reloadTargetUnchanged` and the ticket check in `guard`.
+  const snapshot = snapshotReloadTarget(tab)
+  const ticket = nextReloadTicket(id)
+  const guard = (): ReloadOutcome | undefined => {
+    if (reloadTickets.get(id) !== ticket) return 'stale'
+    if (!reloadTargetUnchanged(state.tabs.find(item => item.id === id), snapshot)) return 'blocked'
+    return undefined
+  }
   /**
    * A session-diff tab re-reads the LEDGER, not the working tree: it has its own
    * alias/root on the tab (the sidebar may be pointing at another binding), and
@@ -3446,12 +3539,14 @@ export async function reloadTab(id: string): Promise<void> {
         path: tab.fullPath,
         display: tab.sessionDiff.display,
       })
+      const stopped = guard()
+      if (stopped !== undefined) return stopped
       if (loaded.payload === undefined) {
         // 重新载入时拿不到完整的两栏（内容被扣下 / 已无差异 / 读不到）：说清是哪一种，
         // 而不是留一个错误字符串占位。标签页本身保留，用户可以再试或改看文件。
         const notice = loaded.notice ?? 'missing'
         patchTab(id, { loading: false, error: t(diffNoticeKey(notice)), diff: undefined, model: undefined })
-        return
+        return 'failed'
       }
       patchTab(id, {
         loading: false,
@@ -3459,23 +3554,26 @@ export async function reloadTab(id: string): Promise<void> {
         diff: loaded.payload,
         model: buildDiffModel(loaded.payload),
       })
+      return 'reloaded'
     } catch (error) {
       patchTab(id, { loading: false, error: error instanceof Error ? error.message : String(error) })
+      return 'failed'
     }
-    return
   }
   const workspace = currentWorkspace()
-  if (workspace === undefined) return
+  if (workspace === undefined) return 'missing'
   if (tab.kind === 'file') {
     // Byte previews have no text buffer: fs.read would fetch a capped base64
     // window and turn the tab into "binary", hiding the preview. A revision
     // bump is the whole reload for them.
     if (isBytePreview(previewKindOf(tab.fullPath))) {
       patchTab(id, { loading: false, error: undefined, reloadNonce: (tab.reloadNonce ?? 0) + 1 })
-      return
+      return 'reloaded'
     }
     try {
       const read = await withDeadline(api.fileOp.read(workspace.alias, tab.fullPath), fileReadDeadlineMs(), t('editor.readTimeout'))
+      const stopped = guard()
+      if (stopped !== undefined) return stopped
       patchTab(id, {
         loading: false,
         error: undefined,
@@ -3494,17 +3592,20 @@ export async function reloadTab(id: string): Promise<void> {
       })
       // Only now: the new text must already be in the tab when the editor remounts.
       patchTab(id, { reloadNonce: (tab.reloadNonce ?? 0) + 1 })
+      return 'reloaded'
     } catch (error) {
       patchTab(id, { error: error instanceof Error ? error.message : String(error) })
+      return 'failed'
     }
-    return
   }
   const root = state.repoRoot
-  if (root === undefined) return
+  if (root === undefined) return 'missing'
   try {
     const payload = tab.ref !== undefined
       ? await withDeadline(loadCommitFileDiff(workspace.alias, root, tab.ref, tab.rel, tab.origPath), gitDeadlineMs(), t('editor.readTimeout'))
       : await withDeadline(loadDiff(workspace.alias, root, tab.rel, tab.staged, tab.untracked), gitDeadlineMs(), t('editor.readTimeout'))
+    const stopped = guard()
+    if (stopped !== undefined) return stopped
     patchTab(id, {
       loading: false,
       error: undefined,
@@ -3517,8 +3618,10 @@ export async function reloadTab(id: string): Promise<void> {
     // The diff now shows the CURRENT working tree, so the save baseline has to
     // follow it — a stale one would make the next save conflict with itself.
     applyDiffBaseline(id, payload)
+    return 'reloaded'
   } catch (error) {
     patchTab(id, { error: error instanceof Error ? error.message : String(error) })
+    return 'failed'
   }
 }
 

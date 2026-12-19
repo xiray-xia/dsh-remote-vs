@@ -53,6 +53,24 @@ export interface TextDiff {
 /** Compare two texts into git-shaped hunks (default 3 lines of context). */
 export declare function diffText(before: string, after: string, context?: number): TextDiff;
 /**
+ * Quote one whole `a/<path>` / `b/<path>` token for a `---`/`+++` patch header.
+ *
+ * `git apply` reads an UNQUOTED header path literally up to the first TAB/CR
+ * and to the end of the line at LF: a repo path like `a\tb.txt` would name
+ * `a` (a DIFFERENT file — and `git apply -R` would happily rewrite it), and a
+ * path with LF would end the header line early. Git's own `quote_c_style`
+ * wraps such a name in double quotes and escapes the bytes; `git apply`
+ * unquotes it back to the exact path. Ordinary UTF-8 names (CJK, spaces) keep
+ * their old, unquoted spelling, so existing patches stay byte-identical.
+ *
+ * Escapes mirror git's unquote table: `\t`, `\n`, `\r`, `\"`, `\\`, and a
+ * three-digit octal for every other C0 control byte / DEL.
+ *
+ * @param prefix - `'a'` for the old side, `'b'` for the new side.
+ * @param displayPath - repo-relative path, as the panel shows it.
+ */
+export declare function cQuotePatchPath(prefix: 'a' | 'b', displayPath: string): string;
+/**
  * Serialize one hunk as a patch `git apply` accepts (and `git apply -R` undoes).
  *
  * The `@@ -a,b +c,d @@` counts are always written out — git accepts the elided

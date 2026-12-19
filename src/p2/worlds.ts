@@ -378,13 +378,27 @@ export class RemoteWorlds {
     // no way back, the caller only ever sees "failed before it finished", and a
     // session that would otherwise run (locally, imperfectly) dies instead.
     // A silent local session beats a clear error nobody receives.
-    if (top.length === 1) return top[0]?.binding
-    // The one sanctioned tie-break: a Remote-PTC run carries the binding it
-    // resolved from the alias spelling (ptcBindingContext). Honour it only
-    // when it is literally one of the tied candidates, so a stale context
-    // can never steal another binding's directory.
+    // Remote-PTC runs carry the binding they resolved from the alias spelling
+    // (ptcBindingContext). A bound that is itself one of the byRemotePath
+    // candidates covers `dir`; when the longest set is unambiguous it wins over
+    // the longest-prefix match — including when the bound is a SHORTER ancestor
+    // of a nested binding. A=/opt, B=/opt/sub, dir=/opt/sub/x: the alias cwd
+    // resolved to A, while the translated remote spelling would longest-match
+    // B and send the worker to another host (or the wrong world).
+    //
+    // When the longest set is TIED, only a bound that is itself one of the tied
+    // candidates may break the tie (the old behaviour): a shorter ancestor —
+    // e.g. a catch-all `/` binding — still leaves the ambiguous directory local
+    // instead of guessing. A bound outside the candidate set never steals dir.
     const bound = ptcBindingContext.getStore()
-    return bound === undefined ? undefined : top.find(candidate => candidate.binding.id === bound.id)?.binding
+    const boundCandidate = bound === undefined
+      ? undefined
+      : byRemotePath.find(candidate => candidate.binding.id === bound.id)
+    if (bound !== undefined && boundCandidate !== undefined
+      && (top.length === 1 || top.some(candidate => candidate.binding.id === bound.id))) {
+      return boundCandidate.binding
+    }
+    return top.length === 1 ? top[0]?.binding : undefined
   }
 
   private tombstoneFor(dir: string): string | undefined {

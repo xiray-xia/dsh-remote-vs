@@ -391,7 +391,7 @@ export interface ExplorerValue {
      * offer, it never decides anything on the user's behalf.
      */
     dismissConflict: (id: string) => void;
-    reloadTab: (id: string) => Promise<void>;
+    reloadTab: (id: string) => Promise<ReloadOutcome>;
     info: (text: string) => void;
     fail: (text: string) => void;
 }
@@ -801,6 +801,7 @@ export declare function openFile(fullPath: string, options?: {
  *
  * @returns `reloaded` = 已按远端内容重读；`unchanged` = 无需重读（首次读取仍在飞）；
  *   `blocked` = 有未保存改动，拒绝重读（调用方不得再画标记）。
+ *   读在飞期间用户输入使其变脏时同样回 `blocked`（M-03，见 `reloadTab` 的快照护栏）。
  */
 export declare function reloadOpenedTab(id: string): Promise<'reloaded' | 'unchanged' | 'blocked'>;
 /**
@@ -879,6 +880,8 @@ export declare function saveTab(id: string, content: string, options?: {
  * be deciding for the user which version of their file to keep.
  */
 export declare function dismissConflict(id: string): void;
+/** Result of one reload attempt (see the snapshot guard in `reloadTab`). */
+export type ReloadOutcome = 'reloaded' | 'blocked' | 'stale' | 'missing' | 'failed';
 /**
  * Re-read one tab (file content or diff payload).
  *
@@ -896,8 +899,17 @@ export declare function dismissConflict(id: string): void;
  * The remount reads `initial` from the tab, so a nonce bump that raced ahead of
  * the new text would mount the editor on the old content — exactly the bug this
  * is fixing, only harder to see.
+ *
+ * GUARD (M-03): the read is followed by a REPLACEMENT of the buffer, so the
+ * edit-facing state it was issued from (dirty, text, reloadNonce and the live
+ * editor buffer) is snapshotted first, together with a per-tab ticket. If any
+ * of those moved while the read was in flight — or a newer reload started — the
+ * answer is dropped (`blocked` / `stale`) and the buffer stays as the user left
+ * it. A tab that was ALREADY dirty when the reload was requested (the
+ * confirmed "discard and reload" path) still reloads: the comparison is
+ * snapshot-based, not a bare `dirty` check.
  */
-export declare function reloadTab(id: string): Promise<void>;
+export declare function reloadTab(id: string): Promise<ReloadOutcome>;
 /** Note where the editor pane is mounted (set by the client entry). */
 export declare function setEditorSurface(surface: 'center' | 'sidebar'): void;
 /**

@@ -336,6 +336,20 @@ export interface DiffPayload {
   diff: string
   oldText: string
   newText: string
+  /**
+   * RAW after-side text for the EDITABLE working-tree pane — trailing newline
+   * included, exactly the bytes the read returned.
+   *
+   * `newText` is the DISPLAY projection (trailing newline stripped so the line
+   * model does not gain a phantom last line). Mounting the editor / comparing
+   * dirty / saving must use this raw text instead: starting from the stripped
+   * projection made every save from the diff's 变更后 pane delete the file's
+   * final newline (and a second trailing newline lost a blank line).
+   *
+   * Only an unstaged working-tree diff (and an untracked file) has an editable
+   * after side; staged and commit payloads are read-only and leave this absent.
+   */
+  editText?: string
   /** True when either side is binary (the view refuses to render it). */
   unsupported: boolean
   /**
@@ -378,7 +392,8 @@ export async function loadDiff(alias: string, root: string, path: string, staged
     // No diff exists for an untracked file, so `diffTruncated` is intentionally
     // absent: a capped read must keep the ordinary prefix model (the whole
     // `newText` shown as added), never the "only diff-reported rows" model.
-    return { diff: '', oldText: '', newText: read.text ?? '', unsupported: false, truncated: read.truncated, mtime: read.mtime, size: read.size }
+    const text = read.text ?? ''
+    return { diff: '', oldText: '', newText: text, editText: text, unsupported: false, truncated: read.truncated, mtime: read.mtime, size: read.size }
   }
   const diffOut = await run(alias, diffCommand(root, { staged, path }))
   const diff = diffOut.stdout
@@ -419,6 +434,9 @@ export async function loadDiff(alias: string, root: string, path: string, staged
     diff,
     oldText: stripTrailingNewline(oldText),
     newText: stripTrailingNewline(newText),
+    // The editable after side keeps the RAW read; `newText` above is only the
+    // display projection. A staged diff is read-only, so it carries no edit text.
+    ...(staged ? {} : { editText: newText }),
     unsupported: false,
     // Two separate facts: `truncated` is the after-side 8 MiB read cap (the
     // pane is read-only), `diffTruncated` is the 2 MB patch cap (the MODEL must
@@ -431,7 +449,11 @@ export async function loadDiff(alias: string, root: string, path: string, staged
   }
 }
 
-/** `git show` output keeps the trailing newline the file content does not need. */
+/**
+ * Display-only projection: drop ONE trailing newline from a side's text so the
+ * diff line model does not gain a phantom last line. Never use the result as
+ * an edit buffer or save baseline — `DiffPayload.editText` is the raw bytes.
+ */
 function stripTrailingNewline(text: string): string {
   return text.endsWith('\n') ? text.slice(0, -1) : text
 }
