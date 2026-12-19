@@ -479,10 +479,16 @@ export function parseContentHits(
 ): ContentSearchResult {
   const hits: ContentHit[] = []
   const max = Math.max(1, Math.floor(maxResults))
-  const charCap = Math.max(1, Math.floor(maxLineChars))
+  // Same range the command clamps `maxLineChars` to, so the parser cannot
+  // disagree with the cut budget when a caller passes an out-of-range option.
+  const charCap = Math.min(Math.max(Math.floor(maxLineChars), 80), 4000)
   // Real output is bounded by the command's cut budget; a larger raw record is
   // not one of our lines (truncated/garbled transport) and ends parsing.
-  const rawBudget = contentLineCutColumns(charCap) + 8
+  // `raw.length` counts UTF-16 units: a byte-counting `cut` yields at most
+  // `cut` units, but a character-counting BSD `cut` can yield up to twice that
+  // many (astral characters), so allow 2× before treating a record as foreign
+  // (follow-up F3). Parsing still applies the real cap to the decoded text.
+  const rawBudget = contentLineCutColumns(charCap) * 2 + 8
   let truncated = false
   let linesClipped = false
   for (const raw of stdout.split('\n')) {

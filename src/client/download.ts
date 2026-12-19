@@ -81,6 +81,15 @@ export interface SaveOptions {
    * link instead of a POST init it could never hand off when large (N2).
    */
   fallbackLink?: () => Promise<string>
+  /**
+   * Mint a FRESH GET link at the moment the browser takes the transfer.
+   *
+   * A multi-selection ticket is minted before its first GET; a slow probe of
+   * a large archive can outlive that ticket's TTL. Handing the browser a new
+   * ticket here makes the handoff independent of how long the probe took
+   * (follow-up F1). Only called when a body actually needs handing off.
+   */
+  handoffLink?: () => Promise<string>
 }
 
 /** The writable file the save picker hands back (FileSystemWritableFileStream). */
@@ -192,6 +201,35 @@ function fetchInitOf(options: SaveOptions): DownloadFetchInit & { signal?: Abort
   return { ...(options.init ?? {}), ...(options.signal === undefined ? {} : { signal: options.signal }) }
 }
 
+/** The Host predates the whole-selection ticket route (404/405). */
+class TicketRouteUnsupportedError extends Error {
+  constructor(status: number) {
+    super(`download ticket route unavailable: HTTP ${status}`)
+    this.name = 'TicketRouteUnsupportedError'
+  }
+}
+
+/**
+ * Read the Host's readable error from a failed response.
+ *
+ * JSON `{error}` first (the Host's own sentence), then plain text, then the
+ * HTTP status. Keeps a structured error from reaching the user as a raw JSON
+ * string in the fallback path (follow-up F6).
+ */
+async function responseErrorMessage(response: Response): Promise<string> {
+  const detail = await response.text().catch(() => '')
+  const trimmed = detail.trim()
+  if (trimmed === '') return `HTTP ${response.status}`
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    const error = typeof parsed === 'object' && parsed !== null ? (parsed as { error?: unknown }).error : undefined
+    if (typeof error === 'string' && error.trim() !== '') return error.trim()
+  } catch {
+    // Not JSON: the text itself is the message.
+  }
+  return trimmed
+}
+
 /** An error shaped like the one `AbortSignal` consumers expect. */
 function abortError(): Error {
   const error = new Error('download cancelled')
@@ -244,14 +282,21 @@ async function saveViaFallback(href: string, fileName: string, options: SaveOpti
    * Hand the transfer to the browser by URL — possible only for a GET. A
    * POST has no URL form: clicking one would issue a GET the route refuses,
    * so the fallback fails honestly instead of handing off a doomed request
-   * (S-13). Multi-selection calls pass `fallbackLink` so a refused picker /
-   * large body is handed off through the ticket GET instead (N2).
+   * (S-13). Multi-selection calls pass `fallbackLink` (a refused picker) and
+   * `handoffLink` (a fresh ticket for this handoff: the ticket minted before
+   * a slow 64 MiB probe may have expired by now — follow-up F1).
    */
-  const handOff = (): DownloadOutcome => {
+  const handOff = async (): Promise<DownloadOutcome> => {
     if (method !== 'GET') {
       throw new Error('download exceeds this browser buffer and a POSTed selection cannot be handed off as a URL')
     }
-    triggerDownload(href, fileName)
+    let target = href
+    if (options.handoffLink !== undefined) {
+      if (cancelled()) throw abortError()
+      target = await options.handoffLink()
+      if (cancelled()) throw abortError()
+    }
+    triggerDownload(target, fileName)
     return 'handedOff'
   }
   const canFetch = typeof fetch === 'function'
@@ -268,8 +313,7 @@ async function saveViaFallback(href: string, fileName: string, options: SaveOpti
     throw error
   }
   if (!response.ok || response.body === null) {
-    const detail = await response.text().catch(() => '')
-    throw new Error(detail.trim() === '' ? `HTTP ${response.status}` : detail.trim())
+    throw new Error(await responseErrorMessage(response))
   }
   const lengthHeader = response.headers.get('content-length')
   const parsedLength = lengthHeader === null ? Number.NaN : Number(lengthHeader)
@@ -360,7 +404,17 @@ export async function saveRemoteUrl(href: string, fileName: string, options: Sav
       // the browser when the body is large; if the caller supplied a ticket
       // factory, fall back on a plain GET link instead (and drop the POST init).
       if (options.fallbackLink !== undefined) {
-        const link = await options.fallbackLink()
+        let link: string
+        try {
+          link = await options.fallbackLink()
+        } catch (linkError) {
+          // F5: a Host without the ticket route (404/405) cannot provide a
+          // GET; keep the legacy POST fallback for a small selection instead
+          // of failing where the old client used to work (large POSTs still
+          // fail honestly inside saveViaFallback).
+          if (linkError instanceof TicketRouteUnsupportedError) return saveViaFallback(href, fileName, options)
+          throw linkError
+        }
         return saveViaFallback(link, fileName, { ...options, init: undefined })
       }
       return saveViaFallback(href, fileName, options)
@@ -444,6 +498,7 @@ export function saveRemoteDir(alias: string, path: string, options: SaveOptions 
  */
 export async function saveRemoteMany(alias: string, paths: readonly string[], options: SaveOptions = {}): Promise<DownloadOutcome> {
   const name = selectionDownloadName(paths.length)
+  const prepareTicket = (): Promise<string> => prepareSelectionLink(alias, paths, options.signal)
   const picker = (globalThis as unknown as SaveFilePickerApi).showSaveFilePicker
   if (typeof picker === 'function') {
     const request = downloadManyRequest(alias, paths)
@@ -453,11 +508,26 @@ export async function saveRemoteMany(alias: string, paths: readonly string[], op
       // A picker that refuses (expired activation/policy) must still be able
       // to download a large selection: mint the same ticket GET the no-picker
       // branch uses, rather than falling back to the un-handoff-able POST.
-      fallbackLink: () => prepareSelectionLink(alias, paths, options.signal),
+      fallbackLink: prepareTicket,
+      // If that fallback must hand a large body to the browser, mint a fresh
+      // ticket at that moment (F1).
+      handoffLink: prepareTicket,
     })
   }
-  const href = await prepareSelectionLink(alias, paths, options.signal)
-  return saveRemoteUrl(href, name, options)
+  let href: string
+  try {
+    href = await prepareTicket()
+  } catch (error) {
+    if (error instanceof TicketRouteUnsupportedError) {
+      // F5: an old Host has no ticket route. The legacy POST route still
+      // exists there, and a small selection can buffer and verify as before;
+      // a large one fails honestly (a POST cannot be handed to the browser).
+      const request = downloadManyRequest(alias, paths)
+      return saveRemoteUrl(request.url, name, { ...options, init: request.init })
+    }
+    throw error
+  }
+  return saveRemoteUrl(href, name, { ...options, handoffLink: prepareTicket })
 }
 
 /**
@@ -475,19 +545,25 @@ async function prepareSelectionLink(alias: string, paths: readonly string[], sig
   if (cancelled()) throw abortError()
   const request = downloadManyTicketRequest(alias, paths)
   const response = await fetch(request.url, { ...request.init, ...(signal === undefined ? {} : { signal }) })
+  if (cancelled()) throw abortError()
+  if (response.status === 404 || response.status === 405) {
+    // No ticket route on this Host (F5): tell saveRemoteMany to use the legacy
+    // POST path where one still exists.
+    try {
+      await response.body?.cancel()
+    } catch {
+      // Already consumed/closed.
+    }
+    throw new TicketRouteUnsupportedError(response.status)
+  }
+  if (!response.ok) throw new Error(await responseErrorMessage(response))
   let body: unknown = null
   try {
     body = await response.json()
   } catch {
-    // A non-JSON error body falls back to the status line below.
+    // A non-JSON 200 body yields the explicit "no link" error below.
   }
   if (cancelled()) throw abortError()
-  if (!response.ok) {
-    const detail = typeof body === 'object' && body !== null && typeof (body as { error?: unknown }).error === 'string'
-      ? (body as { error: string }).error
-      : ''
-    throw new Error(detail.trim() === '' ? `HTTP ${response.status}` : detail.trim())
-  }
   const href = typeof body === 'object' && body !== null && typeof (body as { url?: unknown }).url === 'string'
     ? (body as { url: string }).url
     : ''

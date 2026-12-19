@@ -4,7 +4,7 @@
   "note": "Written by `pnpm run build`; `node build-manifest.mjs --check` verifies src/ and lib/ still match.",
   "inputs": {
     "algorithm": "sha256",
-    "digest": "579c63a7c258ed30ecad65b624b66b6014d00cfe9dbc1281386469fa12c91692",
+    "digest": "8bcfc163a154c84c44a9abc0958077b6567028fdb48347c832387072053fcb8c",
     "count": 204,
     "files": {
       "build-manifest.mjs": "2735166590ef7d4de5c35fc0b2d678413d7c0294f080c2107776207d63ee7382",
@@ -67,7 +67,7 @@
       "src/client/css.d.ts": "72d9c74aacaec7e323b66ef159a8e3435d3b31a5d5afc726056bd9d9c3dc777e",
       "src/client/ctx-soft-get.ts": "3418ddf513964ebecd8e88fbbdeec23f477c90b87f8b5a4790d5c8b1f9eab325",
       "src/client/doctor.ts": "b0e7179d9eb4dd6cb725c9fe6afc6454cf06337a3a6fa046c83eb905d201bf83",
-      "src/client/download.ts": "ff600f31e3a3744b677e7edf9cfd4ec259a367571663e8c97d4cbc79fe7dd0ff",
+      "src/client/download.ts": "09bb5c9d96e82897c2f94efcf7b4db1ddbf0374c2f578e1e3fedd9428414481a",
       "src/client/downloads.ts": "0b28cedbfdc77d735fa3640ce78e762521803a3289276a4f3ade9acef0ee2fd1",
       "src/client/drag-expand.ts": "a747cb1d8396faefc695c16da89e6e49276d2f549b23050c19d07e70c486e1f1",
       "src/client/editor-capability.ts": "93abe923d0fb9c334564773cbcfd51164a51cea997a4a9e84d0a6a26a8940499",
@@ -195,8 +195,8 @@
       "src/protocol.ts": "6f7921f18e2241d38b0d1501ca586526adb2d4c3b67fffa2663cfa9c758dae02",
       "src/proxy.ts": "38706da0d53ba66472678275129011cfec358cd4b7ad6ac2f8116eec0506cd92",
       "src/ptc-runtime.ts": "d437af134077af1cc39b780cfb39f09b9316c90d1cf03cd80360684f68e45ab3",
-      "src/routes.ts": "271322d3467309086c5eb17c29b45a53da4d61c65e53953d968370624b9a9748",
-      "src/search-ops.ts": "ce9b0a8baa81c6b9b9267dde7c7b444da4080aba7f61bbb2a541e0f70ed4aaa4",
+      "src/routes.ts": "b18410b57a99cebffe85920d1e427ca49e8f9830d2791773e47f05c6cf46d01f",
+      "src/search-ops.ts": "c15ca489a4ab66e5a900a071af98c2fd1090d4c3761a45b08b30835377fd4afb",
       "src/sftp.ts": "d15af2ab30db7bb403dfe58d2b95ca5c04741c4ffb6a1807ae9de242f41d394b",
       "src/store.ts": "800bc0eb875940de93ba80098447a2aa9d10aaa3df691b6ea4f7ac3bf76b51e9",
       "src/terminal.ts": "499340b2a1050b0286775330d0aab02f1a761279f3fce872b95fd5b448ee23f5",
@@ -215,15 +215,15 @@
   },
   "outputs": {
     "algorithm": "sha256",
-    "digest": "cc836fc85d887a0a06127bae2930a49c6ba1eb3feb7c20495201de4bd0ab6336",
+    "digest": "36103c2e85b5220c473aca2b0fbfffe3855033ca5cdcec2225c6a82310d40758",
     "count": 206,
     "excluded": [
       "lib/build-manifest.json",
       "lib/**/*.map"
     ],
     "files": {
-      "lib/client.js": "909a873482cd45d4a9dffd307b408c587d9cabba7ebf8d5c054894e65abf4024",
-      "lib/index.js": "ccb289151a6c71af254d1538cfbe241bb8034afe7906b9d84e59c4dc93946188",
+      "lib/client.js": "9cb626b61fa36f548f4c045d96e41f18a09bce5736a41f9f148172d5e6c5c5a4",
+      "lib/index.js": "e46ec290b6e631c631502a4fefff7556aef0a6c43714907bb352602326d2ee8a",
       "lib/p2-bridge-refs.js": "ad22b8c37cf801d7a4383047892eb494d15c95b3085b1c46dbafec03a0c54283",
       "lib/p2-bridge.js": "e110694b662fcf8e0440b95823db8f3470f6e048e331b3c6f9bfb8bdc8902bc6",
       "lib/p2-router-fs.js": "1a56347ae5fd4990c712d51d993b7a71ff98e1b3881c17ff51325cdf4e65e596",
@@ -288,7 +288,7 @@
       "lib/types/client/connection.d.ts": "49529deb812ebb563475e4d189d1b2491411ba75f2369a2119a74367a43e0b29",
       "lib/types/client/ctx-soft-get.d.ts": "977565bef579f700802bf044e87e75503f5d1460a4a90869a352e3069e8a59d4",
       "lib/types/client/doctor.d.ts": "58f1a2698fcc8df8fa5fdd4de29dbf98b5fff771b6c30895352f05ccf80a983f",
-      "lib/types/client/download.d.ts": "3e6275ffa1ef01ddcd9255c32fa72aebfc89d8d92a302199efa498fbc7e6170a",
+      "lib/types/client/download.d.ts": "da52c72af151b9eea4a7f09aa97e658531de21c7d3f6c056f82fbb26ad8fc0cc",
       "lib/types/client/downloads.d.ts": "c199d7bb161a552732bd0a41e198bf31256cca11545273062b7dcec9b54ee5f3",
       "lib/types/client/drag-expand.d.ts": "239eab9121ac395dc8981cc46f8763301837e35d4821cafdabc69d6df44ea95b",
       "lib/types/client/editor-capability.d.ts": "eedd0d0ba29e58fdab44b5c9e0e58afcab0bf721d45da138f156d04e8c2d86b7",

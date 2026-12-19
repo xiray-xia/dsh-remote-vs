@@ -71,6 +71,15 @@ export interface SaveOptions {
      * link instead of a POST init it could never hand off when large (N2).
      */
     fallbackLink?: () => Promise<string>;
+    /**
+     * Mint a FRESH GET link at the moment the browser takes the transfer.
+     *
+     * A multi-selection ticket is minted before its first GET; a slow probe of
+     * a large archive can outlive that ticket's TTL. Handing the browser a new
+     * ticket here makes the handoff independent of how long the probe took
+     * (follow-up F1). Only called when a body actually needs handing off.
+     */
+    handoffLink?: () => Promise<string>;
 }
 /** File name a remote POSIX path should be saved as. */
 export declare function downloadFileName(path: string): string;

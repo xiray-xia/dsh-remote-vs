@@ -211,10 +211,12 @@ const DOWNLOAD_MANY_BODY_LIMIT = 4 * 1024 * 1024
  * anchor click, which can only issue a GET. The selection itself stays in the
  * POST body (S-13) and only an opaque token rides in that GET URL. Tickets are
  * loopback-only like every route, unguessable (192 random bits), bounded in
- * number, expire quickly and allow a few redemptions: the fallback may probe
- * the body once and, when it exceeds the buffer cap, cancel that transfer and
- * hand the same URL to the browser. Nothing is written to disk; a Host restart
- * simply invalidates outstanding links.
+ * number, expire quickly and allow a few redemptions. A ticket only has to
+ * cover the short window until its GET starts: when the fallback's 64 MiB
+ * probe crosses the buffer cap it cancels that read and mints a FRESH ticket
+ * for the browser handoff (F1, `handoffLink` in download.ts), so a slow probe
+ * can never outlive the link the browser is given. Nothing is written to disk;
+ * a Host restart simply invalidates outstanding links.
  */
 const SELECTION_TICKET_TTL_MS = 5 * 60_000
 const SELECTION_TICKET_MAX_USES = 3
@@ -222,7 +224,9 @@ const SELECTION_TICKET_CAP = 32
 
 interface SelectionTicket {
   alias: string
-  command: string
+  /** Validated selection (paths are length-capped in readSelectionBody, so
+   * the map stays bounded); the shell command is rebuilt on redemption. */
+  paths: string[]
   name: string
   expiresAt: number
   usesLeft: number
@@ -763,6 +767,13 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
     for (const path of paths) {
       if (!path.startsWith('/')) {
         writeJson(res, 400, { error: `path must be absolute: ${path}` })
+        return undefined
+      }
+      // A POSIX pathname cannot exceed PATH_MAX (4096 bytes) and UTF-16 code
+      // units never outnumber UTF-8 bytes for a valid Unicode string, so any
+      // real path fits this; the cap keeps stored tickets small (F4).
+      if (path.length > 4096) {
+        writeJson(res, 400, { error: `path too long: ${path.length} characters (max 4096)` })
         return undefined
       }
     }
@@ -1796,7 +1807,18 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
         // Validate every entry BEFORE the archive starts: a vanished/renamed
         // entry would otherwise surface as a truncated download.
         if (!(await statSelection(alias, paths, res))) return
-        await streamArchive(alias, selectionArchiveCommand(paths), res, selectionDownloadName(paths.length))
+        let command: string
+        try {
+          // Build the normalized command INSIDE the error fence: a path that
+          // stats fine can still normalize to the remote root (`/`, `/..`) and
+          // must answer the Host's JSON error (502), not reject the handler
+          // into the webserver's bare 400 (F2).
+          command = selectionArchiveCommand(paths)
+        } catch (error) {
+          writeRouteError(res, error)
+          return
+        }
+        await streamArchive(alias, command, res, selectionDownloadName(paths.length))
       },
     },
     // ----------------------------------- download (multi selection ticket, N2)
@@ -1827,9 +1849,16 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
             writeJson(res, 410, { error: 'download link expired; start the selection download again' })
             return
           }
+          let command: string
+          try {
+            command = selectionArchiveCommand(ticket.paths)
+          } catch (error) {
+            writeRouteError(res, error)
+            return
+          }
           ticket.usesLeft -= 1
           if (ticket.usesLeft <= 0) selectionTickets.delete(token)
-          await streamArchive(ticket.alias, ticket.command, res, ticket.name)
+          await streamArchive(ticket.alias, command, res, ticket.name)
           return
         }
         if (req.method !== 'POST') {
@@ -1839,19 +1868,41 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
         const selection = await readSelectionBody(req, res)
         if (selection === undefined) return
         if (!(await statSelection(selection.alias, selection.paths, res))) return
+        try {
+          // Validate/normalize before a ticket exists: root-like selections
+          // must answer the Host JSON error (F2) and never be ticketed. The
+          // command itself is rebuilt from the stored paths on redemption.
+          selectionArchiveCommand(selection.paths)
+        } catch (error) {
+          writeRouteError(res, error)
+          return
+        }
         const now = Date.now()
         for (const [key, entry] of selectionTickets) {
           if (entry.expiresAt <= now || entry.usesLeft <= 0) selectionTickets.delete(key)
         }
-        while (selectionTickets.size >= SELECTION_TICKET_CAP) {
-          const oldest = selectionTickets.keys().next().value
-          if (oldest === undefined) break
-          selectionTickets.delete(oldest)
+        if (selectionTickets.size >= SELECTION_TICKET_CAP) {
+          // Prefer evicting a never-redeemed (abandoned) ticket. Active ones
+          // (probe running / awaiting handoff) are never displaced; if every
+          // slot is active answer 503 instead of silently breaking a download
+          // that is already in flight (F4).
+          let evicted = false
+          for (const [key, entry] of selectionTickets) {
+            if (entry.usesLeft === SELECTION_TICKET_MAX_USES) {
+              selectionTickets.delete(key)
+              evicted = true
+              break
+            }
+          }
+          if (!evicted) {
+            writeJson(res, 503, { error: 'too many active downloads; retry in a few minutes' })
+            return
+          }
         }
         const token = randomBytes(24).toString('base64url')
         selectionTickets.set(token, {
           alias: selection.alias,
-          command: selectionArchiveCommand(selection.paths),
+          paths: selection.paths,
           name: selectionDownloadName(selection.paths.length),
           expiresAt: now + SELECTION_TICKET_TTL_MS,
           usesLeft: SELECTION_TICKET_MAX_USES,
