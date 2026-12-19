@@ -436,9 +436,11 @@ export async function saveRemoteUrl(href: string, fileName: string, options: Sav
     throw error
   }
   if (!response.ok || response.body === null) {
-    const detail = await response.text().catch(() => '')
+    // NIT-2: the picker path reports the Host's structured error the same way
+    // the fallback does instead of showing the raw JSON envelope.
+    const message = await responseErrorMessage(response)
     await discard(handle)
-    throw new Error(detail.trim() === '' ? `HTTP ${response.status}` : detail.trim())
+    throw new Error(message)
   }
   const lengthHeader = response.headers.get('content-length')
   const parsedTotal = lengthHeader === null ? Number.NaN : Number(lengthHeader)

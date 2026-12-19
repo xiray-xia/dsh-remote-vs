@@ -4,7 +4,7 @@
   "note": "Written by `pnpm run build`; `node build-manifest.mjs --check` verifies src/ and lib/ still match.",
   "inputs": {
     "algorithm": "sha256",
-    "digest": "8bcfc163a154c84c44a9abc0958077b6567028fdb48347c832387072053fcb8c",
+    "digest": "345ef5d21d829d4d6c9aa6c9a8d780be456c9fb92bd6dd62be7078d7c28714c5",
     "count": 204,
     "files": {
       "build-manifest.mjs": "2735166590ef7d4de5c35fc0b2d678413d7c0294f080c2107776207d63ee7382",
@@ -67,7 +67,7 @@
       "src/client/css.d.ts": "72d9c74aacaec7e323b66ef159a8e3435d3b31a5d5afc726056bd9d9c3dc777e",
       "src/client/ctx-soft-get.ts": "3418ddf513964ebecd8e88fbbdeec23f477c90b87f8b5a4790d5c8b1f9eab325",
       "src/client/doctor.ts": "b0e7179d9eb4dd6cb725c9fe6afc6454cf06337a3a6fa046c83eb905d201bf83",
-      "src/client/download.ts": "09bb5c9d96e82897c2f94efcf7b4db1ddbf0374c2f578e1e3fedd9428414481a",
+      "src/client/download.ts": "211d8231c2b75565c2acc52f67731295bf4b162f5d89fcaaafc34c89bf28f337",
       "src/client/downloads.ts": "0b28cedbfdc77d735fa3640ce78e762521803a3289276a4f3ade9acef0ee2fd1",
       "src/client/drag-expand.ts": "a747cb1d8396faefc695c16da89e6e49276d2f549b23050c19d07e70c486e1f1",
       "src/client/editor-capability.ts": "93abe923d0fb9c334564773cbcfd51164a51cea997a4a9e84d0a6a26a8940499",
@@ -195,7 +195,7 @@
       "src/protocol.ts": "6f7921f18e2241d38b0d1501ca586526adb2d4c3b67fffa2663cfa9c758dae02",
       "src/proxy.ts": "38706da0d53ba66472678275129011cfec358cd4b7ad6ac2f8116eec0506cd92",
       "src/ptc-runtime.ts": "d437af134077af1cc39b780cfb39f09b9316c90d1cf03cd80360684f68e45ab3",
-      "src/routes.ts": "b18410b57a99cebffe85920d1e427ca49e8f9830d2791773e47f05c6cf46d01f",
+      "src/routes.ts": "a870e39d85031a3dd0bc2d9fecdd6c20bb039cbf3942cd0599be5929a52f7ef3",
       "src/search-ops.ts": "c15ca489a4ab66e5a900a071af98c2fd1090d4c3761a45b08b30835377fd4afb",
       "src/sftp.ts": "d15af2ab30db7bb403dfe58d2b95ca5c04741c4ffb6a1807ae9de242f41d394b",
       "src/store.ts": "800bc0eb875940de93ba80098447a2aa9d10aaa3df691b6ea4f7ac3bf76b51e9",
@@ -215,15 +215,15 @@
   },
   "outputs": {
     "algorithm": "sha256",
-    "digest": "36103c2e85b5220c473aca2b0fbfffe3855033ca5cdcec2225c6a82310d40758",
+    "digest": "48d58e64ddc09071401049647efaf9d2ffb1fa7d6c5d19bda006c933f2ff7cfc",
     "count": 206,
     "excluded": [
       "lib/build-manifest.json",
       "lib/**/*.map"
     ],
     "files": {
-      "lib/client.js": "9cb626b61fa36f548f4c045d96e41f18a09bce5736a41f9f148172d5e6c5c5a4",
-      "lib/index.js": "e46ec290b6e631c631502a4fefff7556aef0a6c43714907bb352602326d2ee8a",
+      "lib/client.js": "5d8919febb1154966d909b907e0775918c333d10ae3aaf8f5fb5abbcd773b096",
+      "lib/index.js": "b41b9b29a6534956c6b090a82be1865bca11dc7245b67f83e73071293f59ee55",
       "lib/p2-bridge-refs.js": "ad22b8c37cf801d7a4383047892eb494d15c95b3085b1c46dbafec03a0c54283",
       "lib/p2-bridge.js": "e110694b662fcf8e0440b95823db8f3470f6e048e331b3c6f9bfb8bdc8902bc6",
       "lib/p2-router-fs.js": "1a56347ae5fd4990c712d51d993b7a71ff98e1b3881c17ff51325cdf4e65e596",

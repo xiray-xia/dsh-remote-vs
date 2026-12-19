@@ -217,8 +217,19 @@ const DOWNLOAD_MANY_BODY_LIMIT = 4 * 1024 * 1024
  * for the browser handoff (F1, `handoffLink` in download.ts), so a slow probe
  * can never outlive the link the browser is given. Nothing is written to disk;
  * a Host restart simply invalidates outstanding links.
+ *
+ * Capacity/lifetime (F4-R): an UNUSED link lives {@link SELECTION_TICKET_TTL_MS}
+ * and is protected from eviction for {@link SELECTION_TICKET_UNUSED_GRACE_MS};
+ * a link whose GET has started is kept only for a short idle window
+ * ({@link SELECTION_TICKET_IDLE_MS}) so a legacy page can still anchor with
+ * the same URL after its probe. Completed small selections and fresh-ticket
+ * handoffs therefore do not occupy slots for the full TTL. At capacity only an
+ * abandoned unused ticket older than the grace is evicted; otherwise the new
+ * request gets 503 (never silently displacing a pending link).
  */
 const SELECTION_TICKET_TTL_MS = 5 * 60_000
+const SELECTION_TICKET_IDLE_MS = 30_000
+const SELECTION_TICKET_UNUSED_GRACE_MS = 60_000
 const SELECTION_TICKET_MAX_USES = 3
 const SELECTION_TICKET_CAP = 32
 
@@ -228,6 +239,9 @@ interface SelectionTicket {
    * the map stays bounded); the shell command is rebuilt on redemption. */
   paths: string[]
   name: string
+  /** Issued time; the unused-eviction grace (F4-R) is measured from here. */
+  createdAt: number
+  /** Hard TTL until first use, then a sliding idle window after each GET start. */
   expiresAt: number
   usesLeft: number
 }
@@ -769,11 +783,13 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
         writeJson(res, 400, { error: `path must be absolute: ${path}` })
         return undefined
       }
-      // A POSIX pathname cannot exceed PATH_MAX (4096 bytes) and UTF-16 code
-      // units never outnumber UTF-8 bytes for a valid Unicode string, so any
-      // real path fits this; the cap keeps stored tickets small (F4).
+      // Memory cap for stored tickets (F4): Linux PATH_MAX is 4096 BYTES incl.
+      // the NUL, and UTF-16 units never outnumber UTF-8 bytes for a valid
+      // Unicode string, so a real Linux path is at most 4095 units. The check
+      // is in UTF-16 units and is a deliberate upper bound: a non-Linux SFTP
+      // server allowing longer paths would need a larger cap (NIT-1).
       if (path.length > 4096) {
-        writeJson(res, 400, { error: `path too long: ${path.length} characters (max 4096)` })
+        writeJson(res, 400, { error: `path too long: ${path.length} UTF-16 units (max 4096)` })
         return undefined
       }
     }
@@ -1858,6 +1874,11 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           }
           ticket.usesLeft -= 1
           if (ticket.usesLeft <= 0) selectionTickets.delete(token)
+          // Every GET start slides the expiry to a short idle window: enough
+          // for a legacy page to anchor with the same ticket after its probe,
+          // but completed selections do not hold a slot for the full TTL
+          // (F4-R). An already-running stream is unaffected by expiry.
+          else ticket.expiresAt = now + SELECTION_TICKET_IDLE_MS
           await streamArchive(ticket.alias, command, res, ticket.name)
           return
         }
@@ -1882,20 +1903,21 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           if (entry.expiresAt <= now || entry.usesLeft <= 0) selectionTickets.delete(key)
         }
         if (selectionTickets.size >= SELECTION_TICKET_CAP) {
-          // Prefer evicting a never-redeemed (abandoned) ticket. Active ones
-          // (probe running / awaiting handoff) are never displaced; if every
-          // slot is active answer 503 instead of silently breaking a download
-          // that is already in flight (F4).
+          // F4-R: only an ABANDONED unused ticket (older than the grace) may
+          // be displaced. A freshly issued link, a probe, or a fresh handoff
+          // ticket waiting for its anchor is never evicted; if every slot is
+          // occupied the new request gets 503 instead of silently breaking a
+          // download that is already in flight.
           let evicted = false
           for (const [key, entry] of selectionTickets) {
-            if (entry.usesLeft === SELECTION_TICKET_MAX_USES) {
+            if (entry.usesLeft === SELECTION_TICKET_MAX_USES && now - entry.createdAt >= SELECTION_TICKET_UNUSED_GRACE_MS) {
               selectionTickets.delete(key)
               evicted = true
               break
             }
           }
           if (!evicted) {
-            writeJson(res, 503, { error: 'too many active downloads; retry in a few minutes' })
+            writeJson(res, 503, { error: 'too many recent selection downloads; retry in a few seconds' })
             return
           }
         }
@@ -1904,6 +1926,7 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           alias: selection.alias,
           paths: selection.paths,
           name: selectionDownloadName(selection.paths.length),
+          createdAt: now,
           expiresAt: now + SELECTION_TICKET_TTL_MS,
           usesLeft: SELECTION_TICKET_MAX_USES,
         })
