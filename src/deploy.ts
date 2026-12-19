@@ -8,7 +8,7 @@
  * cached build for the probed platform, the pipeline falls back to the
  * probe-bundle marker (P0 behavior).
  */
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { dirname, join, posix, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -378,15 +378,34 @@ export function helperSupportsPtc(entry: HelperCacheEntry): boolean {
     && (entry.ptcBootstrapProtocol ?? 0) >= PTC_BOOTSTRAP_PROTOCOL
 }
 
+/** True when the out-of-cache pins (or the explicit opt-in) trust this entry. */
+export function helperTrustedForPush(entry: HelperCacheEntry): boolean {
+  const pin = classifyHelperTarball(entry.tarball, entry.tarballSha256, entry.binarySha256)
+  return pin.kind === 'vendored' || (pin.kind === 'self-built' && selfBuiltHelperAllowed())
+}
+
+/** All trusted PTC-capable cached builds for a platform, newest first. */
+export function listPtcHelpers(platform: string, dir: string = helpersDir()): HelperCacheEntry[] {
+  return listCachedHelpers(dir).filter(helper => helper.platform === platform && helperSupportsPtc(helper) && helperTrustedForPush(helper))
+}
+
 /**
  * Newest cached helper that can run the embedded PTC worker.
  *
  * The PTC helper connection pins this build (and its version path) separately
  * from the ordinary fs/sandbox connection, so an older deployed helper keeps
  * serving existing Remote sessions until their own reconnect.
+ *
+ * SEC-D1-N1: only TRUSTED builds are candidates — a vendored (content-pinned)
+ * build, or a self-built build the operator explicitly opted into. A newer
+ * unpinned self-built entry used to shadow the cached vendored build here,
+ * then fail in `pushHelper`'s pin check with no fallback, so Remote-PTC was
+ * dead despite a usable vendored helper sitting in the cache. A pin MISMATCH
+ * is excluded even under the opt-in (the upload path refuses it too), keeping
+ * the selection fail-closed without widening trust.
  */
 export function pickPtcHelper(platform: string, dir: string = helpersDir()): HelperCacheEntry | undefined {
-  return listCachedHelpers(dir).find(helper => helper.platform === platform && helperSupportsPtc(helper))
+  return listPtcHelpers(platform, dir)[0]
 }
 
 /**
@@ -624,8 +643,37 @@ export interface PushOptions {
 /**
  * Run the version-aware push: probe -> resolve helper (or probe-bundle
  * fallback) -> compare -> skip or push -> write back.
+ *
+ * D2-10: pushes for the SAME alias are serialized through a per-alias queue.
+ * The ordinary dial, the PTC on-demand deploy and the settings-page button
+ * are independent single-flight chains, so two concurrent pushes used to
+ * share `verDir.next` / the live-dir swap (and store writes) and corrupt
+ * each other. Different aliases still run in parallel. Unique temp names
+ * (below) cover the remaining same-millisecond / cross-process collision.
  */
+const pushPipelineTails = new Map<string, Promise<void>>()
+
 export async function pushPipeline(
+  pool: RemotePool,
+  store: RemoteStore,
+  alias: string,
+  opts: PushOptions = {},
+): Promise<PushReport> {
+  const prior = pushPipelineTails.get(alias) ?? Promise.resolve()
+  let releaseCurrent: () => void = () => undefined
+  const current = new Promise<void>(resolve => { releaseCurrent = resolve })
+  const tail = prior.then(() => current)
+  pushPipelineTails.set(alias, tail)
+  await prior
+  try {
+    return await pushPipelineOnce(pool, store, alias, opts)
+  } finally {
+    releaseCurrent()
+    if (pushPipelineTails.get(alias) === tail) pushPipelineTails.delete(alias)
+  }
+}
+
+async function pushPipelineOnce(
   pool: RemotePool,
   store: RemoteStore,
   alias: string,
@@ -766,7 +814,7 @@ async function pushHelper(
   const paths: HelperInstallPaths = {
     root,
     verDir: `${root}/dsh-ssh-helper-${helper.version}-${helper.platform}`,
-    tmpFile: `${root}/.tmp-${helper.version}-${Date.now()}.tar.gz`,
+    tmpFile: `${root}/.tmp-${helper.version}-${Date.now()}-${randomUUID()}.tar.gz`,
   }
   try {
     const files = new RemoteFiles(pool)

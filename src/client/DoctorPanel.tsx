@@ -52,7 +52,18 @@ function probeOnce(alias: string): Promise<DoctorItem[]> {
   const running = inFlight.get(alias)
   if (running !== undefined) return running
   const settled = api.exec(alias, doctorScript(), DOCTOR_TIMEOUT_MS).then(
-    result => parseDoctor(result.stdout, result.stderr, result.exitCode),
+    result => {
+      // D9-N5: a null exitCode means the run never answered; keep the specific
+      // cause (connect error / timeout / stderr) instead of the generic reason.
+      if (result.exitCode === null) {
+        const parts: string[] = []
+        if (result.timedOut) parts.push(`remote command timed out after ${DOCTOR_TIMEOUT_MS} ms`)
+        if (result.error?.trim()) parts.push(result.error.trim())
+        if (result.stderr.trim() !== '') parts.push(`stderr: ${result.stderr.trim()}`)
+        if (parts.length > 0) return doctorFailure(parts.join('; '))
+      }
+      return parseDoctor(result.stdout, result.stderr, result.exitCode)
+    },
     // The request itself failed (dead link, host refused the route). That is not
     // an answer about any tool: every row is unknown, with the reason.
     (e: unknown) => doctorFailure(e instanceof Error ? e.message : String(e)),

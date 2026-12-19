@@ -737,8 +737,9 @@ function contextOf(
 /** `modelSelection` → `{ provider, model, effort }`. */
 function selectionOf(value: unknown): { provider?: string; model?: string; effort?: string } {
   const record = asRecord(value)
-  // `next` is the pre-0.2.3 spelling of the same "recorded but unused" slot.
-  const face = asRecord(record?.lastUsed) ?? asRecord(record?.next) ?? asRecord(record?.pending)
+  // D9-N3: rc.4 wire `next` (= pending ?? lastUsed) is the CURRENT effective
+  // selection, so it wins over `lastUsed`; `pending` is the older spelling.
+  const face = asRecord(record?.next) ?? asRecord(record?.lastUsed) ?? asRecord(record?.pending)
   if (face === undefined) return {}
   return {
     ...(asString(face.provider) !== undefined ? { provider: asString(face.provider) } : {}),

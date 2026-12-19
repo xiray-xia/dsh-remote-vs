@@ -160,6 +160,21 @@ export function parseSshConfig(text: string): ParsedImport {
   // pass 2 because `ProxyJump` may name a block that appears LATER in the file —
   // and because a jump host that is itself skipped (no IdentityFile) must not be
   // recorded as a live alias.
+  // `Host *` match-all defaults (D2-07): the common ssh_config shape puts
+  // User/IdentityFile/Port in a `Host *` block and lets each concrete host say
+  // only its HostName. Defaults fill only fields the concrete block does not
+  // set (specific wins over global, wherever the `Host *` block sits);
+  // HostName is never inherited — one global hostname for every alias would
+  // corrupt them all. First value per key wins among several `Host *` blocks,
+  // matching the within-block first-wins rule above.
+  const globalDefaults = new Map<string, string>()
+  for (const block of blocks) {
+    if (block.patterns.length !== 1 || block.patterns[0] !== '*') continue
+    for (const [key, value] of block.fields) {
+      if (key === 'hostname') continue
+      if (!globalDefaults.has(key)) globalDefaults.set(key, value)
+    }
+  }
   const candidates: CandidateHost[] = []
   for (const block of blocks) {
     // A `Host a b` line declares TWO names with the same fields: import each
@@ -173,10 +188,12 @@ export function parseSshConfig(text: string): ParsedImport {
       if (special.length === 0) skipped.push({ alias: '(empty)', reason: 'Host line has no pattern' })
       continue
     }
-    const rawPort = block.fields.get('port')
+    const effectiveFields = new Map(globalDefaults)
+    for (const [key, value] of block.fields) effectiveFields.set(key, value)
+    const rawPort = effectiveFields.get('port')
     const port = rawPort === undefined ? 22 : validPort(rawPort)
-    const identityFile = block.fields.get('identityfile')?.split(/\s+/)[0]
-    const user = block.fields.get('user') ?? ''
+    const identityFile = effectiveFields.get('identityfile')?.split(/\s+/)[0]
+    const user = effectiveFields.get('user') ?? ''
     for (const alias of concrete) {
       if (port === undefined) {
         skipped.push({ alias, reason: `invalid Port '${rawPort ?? ''}' (expected 1-65535)` })
@@ -194,11 +211,11 @@ export function parseSshConfig(text: string): ParsedImport {
       }
       candidates.push({
         alias,
-        hostname: block.fields.get('hostname') ?? alias,
+        hostname: effectiveFields.get('hostname') ?? alias,
         port,
         user,
         identityFile,
-        fields: block.fields,
+        fields: effectiveFields,
       })
     }
   }

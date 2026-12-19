@@ -17,7 +17,7 @@ export function WorkspacesView(props: {
   hosts: RemoteHostSummary[]
   workspaces: RemoteWorkspaceBinding[]
   routing: RemoteRoutingStatus
-  onChanged: () => void
+  onChanged: () => void | Promise<void>
   /** False while the panel is off screen: the live poll below only runs on screen. */
   visible?: boolean
   /** Open the files view for a binding; omitted where no files view exists (settings section hides the button). */
@@ -40,11 +40,22 @@ export function WorkspacesView(props: {
   const changedRef = useRef(props.onChanged)
   changedRef.current = props.onChanged
   const visible = props.visible !== false
+  // D9-N7: in-flight latch — a slow read (>2.5s) must not stack overlapping
+  // refreshes (and let an older reply land after a newer one).
+  const inFlightRef = useRef(false)
   useEffect(() => {
     if (!visible) return
-    changedRef.current()
-    const timer = window.setInterval(() => { changedRef.current() }, 2500)
-    return () => { window.clearInterval(timer) }
+    const tick = (): void => {
+      if (inFlightRef.current) return
+      inFlightRef.current = true
+      void Promise.resolve(changedRef.current()).then(
+        () => { inFlightRef.current = false },
+        () => { inFlightRef.current = false },
+      )
+    }
+    tick()
+    const timer = window.setInterval(tick, 2500)
+    return () => { window.clearInterval(timer); inFlightRef.current = false }
   }, [visible])
 
   /**

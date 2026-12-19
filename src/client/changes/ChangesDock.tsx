@@ -575,12 +575,21 @@ export function ChangesDock(props: ChangesDockProps): React.ReactNode {
   /**
    * 审阅标记是按"行数 + 状态"建键的，两种视图对同一文件给出的数字按定义不同。
    *
-   * 清理/切换标记时按**两份列表的并集**来判：只用当前视图那张表，切一次作用域就会
-   * 把另一边的 ✓ 全删掉，而它们描述的是另一条轴上仍然有效的审阅。
+   * 清理/切换标记时按**会话累计 + 全部保留轮次的并集**来判：只用当前选中那张表，
+   * 切一次作用域、切一次轮次、或选到一个空轮次，就会把别的轴/别的轮的 ✓ 全删掉，
+   * 而它们描述的仍是各自冻结列表上有效的审阅（D7-07）。Host 已淘汰的轮次不在
+   * `turns` 里，其标记才随之清掉——那时那一轮的列表本身也已经看不到了。
    */
   const reviewable = useMemo(
-    () => (turnFiles.length === 0 ? sessionFiles : [...sessionFiles, ...turnFiles]),
-    [sessionFiles, turnFiles],
+    () => {
+      const all = [...sessionFiles, ...turnFiles]
+      if (latestTurnView !== undefined) all.push(...latestTurnView.files)
+      if (turns !== undefined) {
+        for (const entry of turns) all.push(...entry.files)
+      }
+      return all
+    },
+    [sessionFiles, turnFiles, latestTurnView, turns],
   )
 
   /**
@@ -681,6 +690,13 @@ export function ChangesDock(props: ChangesDockProps): React.ReactNode {
     if (reloaded === 'blocked') {
       applyChangeSet(tabId, null)
       setDiffNotice({ path: file.path, notice: 'dirty' })
+      return
+    }
+    if (reloaded === 'failed') {
+      // 重读失败：缓冲区还是旧的那份，画标记就是拿新行号量旧文本。清标记，
+      // 并如实说远端读不到（`missing`）——这里没有未保存编辑，不谎报 `dirty`。
+      applyChangeSet(tabId, null)
+      setDiffNotice({ path: file.path, notice: 'missing' })
       return
     }
     applyChangeSet(tabId, set)

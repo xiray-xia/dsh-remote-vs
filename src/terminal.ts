@@ -179,6 +179,36 @@ export const TERMINAL_MAX_FRAME_BYTES = 1024 * 1024
  */
 const PRE_READY_INPUT_MAX_CHARS = 1024 * 1024
 
+/** Bracketed-paste markers (see the client-side input chunking). */
+const BRACKETED_PASTE_START = '\x1b[200~'
+const BRACKETED_PASTE_END = '\x1b[201~'
+
+function countMarker(text: string, marker: string): number {
+  let count = 0
+  let at = 0
+  while ((at = text.indexOf(marker, at)) !== -1) {
+    count += 1
+    at += marker.length
+  }
+  return count
+}
+
+/**
+ * The reset a TRUNCATED pre-ready flush must append — or '' when none is due.
+ *
+ * The dial-window buffer is sticky-truncated at its bound: if the cut lands
+ * inside a bracketed paste (its `ESC[201~` frame was dropped), flushing the
+ * prefix alone would leave the shell in paste mode, swallowing every later
+ * keystroke as paste text. Appending the end marker closes the block the
+ * shell actually received. A paste the buffer already closed (more starts
+ * than ends is false) gets no spurious marker.
+ */
+export function unterminatedBracketedPasteReset(text: string): string {
+  return countMarker(text, BRACKETED_PASTE_START) > countMarker(text, BRACKETED_PASTE_END)
+    ? BRACKETED_PASTE_END
+    : ''
+}
+
 /**
  * `WebSocket.OPEN` (RFC 6455 readyState 1).
  *
@@ -331,6 +361,17 @@ export class TerminalSessionRegistry {
       }
     }
     if (preReadyDropped) {
+      // Close a bracketed paste the truncation cut in half (see
+      // `unterminatedBracketedPasteReset`): without this the shell stays in
+      // paste mode and later input is eaten as paste text.
+      const pasteReset = unterminatedBracketedPasteReset(preReadyInput.join(''))
+      if (pasteReset !== '') {
+        try {
+          channel.write(pasteReset)
+        } catch {
+          // The channel is closing; the write has nowhere to go.
+        }
+      }
       this.queueOut(session, '\r\n[dsh-remote] input typed while connecting exceeded the pre-connect buffer; excess was dropped\r\n')
     }
     this.send(ws, { t: 'ready', id })

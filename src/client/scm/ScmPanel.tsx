@@ -10,7 +10,7 @@
  */
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type ReactNode } from 'react'
 import type { GitBranch, GitRemote, GitStash, RemoteExecResult } from '../../protocol.ts'
-import { gitReadSettleMs, gitState, shallowEqual, useExplorerSelector, type ExplorerValue } from '../store.tsx'
+import { dropUntrackedDirPaths, gitReadSettleMs, gitState, shallowEqual, useExplorerSelector, type ExplorerValue } from '../store.tsx'
 import { RemoteApiError, gitTimeoutMs } from '../api.ts'
 import {
   branchOp,
@@ -685,8 +685,13 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
     // A discard moves worktree rows only: the stash / branch / remote lists
     // cannot have changed, so the extras stay out of it.
     await guard('discard', async () => {
-      if (entry.status === '?') await discardPaths(alias, repoRoot, [], [entry.path])
-      else await discardPaths(alias, repoRoot, [entry.path], [])
+      if (entry.status === '?') {
+        await discardPaths(alias, repoRoot, [], [entry.path])
+        // D6-N1: the directory row is still untracked, so the next status
+        // adoption would keep the whole expansion — deleted child included.
+        // The delete just succeeded; its row leaves the expansion with it.
+        dropUntrackedDirPaths([entry.path])
+      } else await discardPaths(alias, repoRoot, [entry.path], [])
       toast(t('scm.discarded'))
     }, 'status')
   }
@@ -802,7 +807,11 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
   }
 
   const doCommit = async (): Promise<void> => {
-    if (repoRoot === undefined || message.trim() === '') return
+    // D6-N4: the busy gate lives HERE, in the one entry point the button and
+    // the Ctrl+Enter shortcut share — the button's `disabled` cannot stop
+    // the shortcut (or a second press before the re-render), so the verb
+    // itself must refuse to launch a second commit over a running one.
+    if (busy !== undefined || repoRoot === undefined || message.trim() === '') return
     // A commit is a real state transition and the user expects to wait for it:
     // the full status stays. The extras do not — a commit changes no stash,
     // branch or remote.
@@ -1582,6 +1591,8 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
                           const tracked = changes.filter(item => item.status !== '?').map(item => item.path)
                           const untracked = changes.filter(item => item.status === '?').map(item => item.path)
                           await discardPaths(alias, repoRoot, tracked, untracked)
+                          // D6-N1: same prune as the single-row discard above.
+                          dropUntrackedDirPaths(untracked)
                           toast(t('scm.discarded'))
                         })
                       })()
@@ -1839,7 +1850,21 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
                               title={t('scm.removeRemote')}
                               danger
                               disabled={busy !== undefined}
-                              onClick={() => { void guard('remote', async () => { await remoteOp(alias, repoRoot, { kind: 'remove', name: remote.name }) }) }}
+                              onClick={() => {
+                                void (async () => {
+                                  // D6-N2: removing a remote drops its URL
+                                  // config — same confirm as delete-branch /
+                                  // drop-stash, reusing the existing keys.
+                                  const ok = await confirmDialog({
+                                    title: t('scm.removeRemote'),
+                                    text: remote.name,
+                                    danger: true,
+                                    okText: t('files.delete'),
+                                  })
+                                  if (!ok) return
+                                  await guard('remote', async () => { await remoteOp(alias, repoRoot, { kind: 'remove', name: remote.name }) })
+                                })()
+                              }}
                             >
                               <IconTrash size={13} />
                             </IconButton>

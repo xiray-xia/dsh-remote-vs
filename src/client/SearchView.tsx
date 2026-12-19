@@ -399,6 +399,12 @@ export function SearchView(): ReactNode {
       return
     }
     const ticket = ++seq.current
+    // D4-N3: supersede any in-flight search whichever mode this run is. The
+    // abort used to live only in the content branch, so switching
+    // content -> name left the old grep/rg running out its 120 s budget in
+    // the background (its result was seq-ignored, but the slot/CPU was spent).
+    runAbort.current?.abort()
+    runAbort.current = undefined
     setBusy(true)
     setError(undefined)
     setWarning(undefined)
@@ -432,7 +438,10 @@ export function SearchView(): ReactNode {
         })
         // Replace (not just ignore) the previous search: abort first so the
         // remote process group stops, then run this one with its own controller.
-        runAbort.current?.abort()
+        // (Explicit ref type: flow narrowing above has already seen
+        // `current` as undefined on another path, which would make a plain
+        // `runAbort.current?.abort()` a `never` here.)
+        ;(runAbort as { current: AbortController | undefined }).current?.abort()
         const controller = new AbortController()
         runAbort.current = controller
         const result = await runContentSearch(alias, command, controller.signal)

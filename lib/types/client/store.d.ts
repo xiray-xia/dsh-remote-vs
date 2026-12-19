@@ -308,7 +308,7 @@ export interface ExplorerValue {
     setRepoSubdir: (subdir: string) => Promise<void>;
     /** Repositories found under the workspace root, as workspace-relative dirs. */
     discoverRepos: () => Promise<string[]>;
-    refreshAll: () => void;
+    refreshAll: () => Promise<void>;
     /**
      * Re-read git for the binding on screen.
      *
@@ -463,8 +463,7 @@ export declare function useExplorerSelector<T>(selector: (snapshot: ExplorerValu
 export declare function repoRelative(repoRoot: string | undefined, fullPath: string): string;
 /** Install the context and load hosts/workspaces once per page. */
 export declare function bootstrap(ctx: Context): void;
-/** Reload hosts + workspace bindings and the routing status. */
-export declare function refreshAll(): void;
+export declare function refreshAll(): Promise<void>;
 /**
  * Reopen the file tabs this browser had for the current workspace.
  *
@@ -771,6 +770,17 @@ export declare function stageOptimistic(paths: readonly string[], staged: boolea
  */
 export declare function toggleUntrackedDir(dirPath: string): Promise<void>;
 /**
+ * Drop just-deleted paths from the expanded-directory rows (D6-N1).
+ *
+ * Deleting an untracked child from the panel (`discard`, delete-untracked,
+ * discard-all) leaves the directory row itself untracked, so the
+ * status-adoption prune keeps the whole expansion — deleted child included,
+ * still clickable, still staging/failing against a file that is gone. The
+ * delete already succeeded when this runs, so the rows go with it at once;
+ * the next status adoption then has nothing stale left to keep.
+ */
+export declare function dropUntrackedDirPaths(paths: readonly string[]): void;
+/**
  * Hard settle deadline for ONE queued git read (`scm/read-queue.ts`).
  *
  * A read that never settles would keep its key reserved forever: later `join`
@@ -809,10 +819,12 @@ export declare function openFile(fullPath: string, options?: {
  * - 字节预览（图片 / PDF / Office）没有文本缓冲区，重读等价于递增 revision 让预览刷新。
  *
  * @returns `reloaded` = 已按远端内容重读；`unchanged` = 无需重读（首次读取仍在飞）；
- *   `blocked` = 有未保存改动，拒绝重读（调用方不得再画标记）。
+ *   `blocked` = 有未保存改动，拒绝重读（调用方不得再画标记）；
+ *   `failed` = 远端读失败，缓冲区原样保留（调用方清标记并说明读不到，
+ *   不得当作 dirty、更不得谎报 reloaded 后在旧文本上画标记）。
  *   读在飞期间用户输入使其变脏时同样回 `blocked`（M-03，见 `reloadTab` 的快照护栏）。
  */
-export declare function reloadOpenedTab(id: string): Promise<'reloaded' | 'unchanged' | 'blocked'>;
+export declare function reloadOpenedTab(id: string): Promise<'reloaded' | 'unchanged' | 'blocked' | 'failed'>;
 /**
  * Binding table for the click interceptor (`remote-file-open.ts`).
  *

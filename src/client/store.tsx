@@ -51,7 +51,7 @@ import { resolveRevertMode, revertRowForScope, revertScopeOf } from './changes/r
 import { applyStageOverrides, bucketStatus, buildTreeMarks, insertStagedEntry, optimisticStageDetail, type StageOverride, type StatusBuckets, type TreeMarks } from './scm/status-map.ts'
 import { loadCommitFileDiff, findRepos, loadDiff, loadHead, loadStatusDetail, probeRepoRoot, probeStatusDir, probeStatusPaths, applyHunk, stagePaths, unstagePaths, type DiffPayload } from './scm/actions.ts'
 import { StageCoordinator } from './scm/stage-queue.ts'
-import { collapseDir, dropExpandedRows, expandDir, pruneDirExpansions, type DirExpansions } from './scm/untracked-dirs.ts'
+import { collapseDir, dropExpandedRows, expandDir, isUntrackedDirRow, pruneDirExpansions, type DirExpansions } from './scm/untracked-dirs.ts'
 import { ReadQueue } from './scm/read-queue.ts'
 import {
   gitCacheKey,
@@ -446,6 +446,17 @@ let tabsRestored = false
 let tabsPersistReady = false
 
 /**
+ * D10-N1 restore provenance: the restore's OWN opens activate each reopened
+ * tab, so "active changed since restore started" cannot tell a user click
+ * from the restore itself. These flags record only USER choices made while
+ * a restore is in flight (`activateTab`, or an `openFile` not coming from
+ * `openStoredTab`), so the stored selection is not forced over them.
+ */
+let tabsRestoreInFlight = false
+let restoreOwnOpenDepth = 0
+let userChoseTabDuringRestore = false
+
+/**
  * Persist the current file tabs for the current workspace.
  *
  * Called from every publish (a tab opened / closed / switched re-renders the
@@ -465,9 +476,10 @@ function persistTabsIfChanged(): void {
   const active = activeTab?.kind === 'file' ? activeTab.fullPath : undefined
   const signature = `${workspace.id}\u0000${active ?? ''}\u0000${paths.join('\u0000')}`
   if (signature === persistedTabsSignature) return
-  // See `tabsPersistReady`: an empty strip before the restore has run is the
-  // bootstrap's transient state, not a user closing their last tab.
-  if (!tabsPersistReady && paths.length === 0) return
+  // See `tabsPersistReady`: until the restore finishes the strip holds only a
+  // prefix of the stored set — writing it would shrink storage to that prefix
+  // (and a mid-restore reload would lose the not-yet-restored paths).
+  if (!tabsPersistReady) return
   persistedTabsSignature = signature
   try {
     const all = readStoredTabs()
@@ -716,7 +728,7 @@ export interface ExplorerValue {
   setRepoSubdir: (subdir: string) => Promise<void>
   /** Repositories found under the workspace root, as workspace-relative dirs. */
   discoverRepos: () => Promise<string[]>
-  refreshAll: () => void
+  refreshAll: () => Promise<void>
   /**
    * Re-read git for the binding on screen.
    *
@@ -1251,10 +1263,15 @@ export function bootstrap(ctx: Context): void {
 }
 
 /** Reload hosts + workspace bindings and the routing status. */
-export function refreshAll(): void {
-  if (state.ctx === undefined) return
-  Promise.all([api.getHosts(), api.getWorkspaces()]).then(
+let refreshSeq = 0
+export function refreshAll(): Promise<void> {
+  if (state.ctx === undefined) return Promise.resolve()
+  // D9-N7 (store face): only the newest issued refresh may apply its reply;
+  // an older overlapping reply is dropped instead of rolling state back.
+  const issued = ++refreshSeq
+  return Promise.all([api.getHosts(), api.getWorkspaces()]).then(
     ([hosts, payload]) => {
+      if (issued !== refreshSeq) return
       // Apply the Host's effective timeouts FIRST: `refreshGit()` right below
       // computes its deadline from them, and a stale default would cut a large
       // repository off at the old 45 s before the raised value could apply.
@@ -1292,6 +1309,7 @@ export function refreshAll(): void {
       void refreshGit('join')
     },
     (error: unknown) => {
+      if (issued !== refreshSeq) return
       patch({ ready: true, error: error instanceof RemoteApiError ? error.message : String(error) })
     },
   )
@@ -1334,7 +1352,8 @@ const TAB_RESTORE_WAIT_MS = 300_000
 const TAB_RESTORE_POLL_MS = 50
 
 async function openStoredTab(alias: string, fullPath: string): Promise<StoredTabOutcome> {
-  openFile(fullPath)
+  restoreOwnOpenDepth += 1
+  try { openFile(fullPath) } finally { restoreOwnOpenDepth -= 1 }
   const id = tabIdOf(alias, fullPath)
   const attempts = Math.ceil(TAB_RESTORE_WAIT_MS / TAB_RESTORE_POLL_MS)
   for (let attempt = 0; attempt < attempts; attempt += 1) {
@@ -1411,11 +1430,18 @@ export function restoreStoredTabs(): void {
     return
   }
   const paths = stored.paths.slice(0, TAB_RESTORE_LIMIT)
+  const droppedByLimit = stored.paths.length - paths.length
+  const activeTabIdAtStart = state.activeTabId
   const activePath = stored.active
+  const restoredTabIds = new Set(paths.map(p => tabIdOf(workspace.alias, p)))
+  tabsRestoreInFlight = true
+  userChoseTabDuringRestore = false
   void (async () => {
     try {
       const { restored, missing, unknown } = await reopenTabs(workspace.alias, paths)
-      if (activePath !== undefined) {
+      // D10-N1: only restore the stored selection if the user has not picked
+      // a tab (or opened a file) while the slow restore was running.
+      if (activePath !== undefined && !userChoseTabDuringRestore && (state.activeTabId === activeTabIdAtStart || (state.activeTabId !== undefined && restoredTabIds.has(state.activeTabId)))) {
         const id = tabIdOf(workspace.alias, activePath)
         if (state.tabs.some(tab => tab.id === id)) patch({ activeTabId: id })
       }
@@ -1423,10 +1449,13 @@ export function restoreStoredTabs(): void {
       if (missing > 0) toast(t('editor.tabsRestoreMissing').replace('{count}', String(missing)), true)
       // Slow is not missing: say so, and keep the tab for the next reload.
       if (unknown > 0) toast(t('editor.tabsRestoreUnknown').replace('{count}', String(unknown)), false)
+      if (droppedByLimit > 0) toast(t('editor.tabsRestoreTruncated').replace('{count}', String(droppedByLimit)), false)
     } finally {
       // From here on the strip is the user's, not the bootstrap's: an empty one
       // means they closed everything.
+      tabsRestoreInFlight = false
       tabsPersistReady = true
+      persistTabsIfChanged()
     }
   })()
 }
@@ -2585,21 +2614,63 @@ export async function toggleUntrackedDir(dirPath: string): Promise<void> {
     mirrorUntrackedDirs()
     return
   }
-  // A double click must not buy two probes: the second click only arrives while
-  // the first one's answer is still in flight.
-  if (dirProbes.has(dirPath)) return
   const target = scmTarget()
   if (target === undefined) return
-  dirProbes.add(dirPath)
+  // A double click must not buy two probes: the second click only arrives while
+  // the first one's answer is still in flight. D6-N3: the in-flight key carries
+  // the repository identity, not just the path — the same-named `dir/` in a
+  // repository switched to mid-probe must be expandable at once, and must not
+  // be blocked by (or overwritten by) the old repository's answer.
+  const probeKey = `${stageTargetKey(target)}\n${dirPath}`
+  if (dirProbes.has(probeKey)) return
+  dirProbes.add(probeKey)
   try {
     const stdout = await probeStatusDir(target.alias, target.root, dirPath)
-    // Read the state AFTER the round trip: another directory may have been
-    // expanded (or this one collapsed) while the probe was in flight.
+    // Re-check after the round trip (D6-N3): the picker may have moved to
+    // another repository while the probe was in flight, and these rows are
+    // relative to THEIR root. An answer whose repository is no longer on
+    // screen is dropped, never planted here. Read the state AFTER the round
+    // trip too: another directory may have been expanded (or this one
+    // collapsed) while the probe was in flight.
+    const now = scmTarget()
+    if (now === undefined || now.alias !== target.alias || now.root !== target.root) return
+    // And the row itself must still be visible: a status adopted mid-probe
+    // that no longer reports this untracked directory has already removed
+    // the ground this expansion would hang from.
+    if (state.status !== undefined && !state.status.entries.some(entry => entry.path === dirPath && isUntrackedDirRow(entry))) return
     patch({ untrackedDirs: expandDir(state.untrackedDirs, dirPath, stdout) })
     mirrorUntrackedDirs()
+  } catch (error) {
+    // rc-N1: a failed or capped probe is an error the user must see (the
+    // panel's gitError banner, plus the caller's toast) — never a silent
+    // empty expansion. Blame only the repository the probe was issued for:
+    // after a switch the failure belongs to a workspace off screen now.
+    const now = scmTarget()
+    if (now !== undefined && now.alias === target.alias && now.root === target.root) {
+      patch({ gitError: error instanceof Error ? error.message : String(error) })
+    }
+    throw error
   } finally {
-    dirProbes.delete(dirPath)
+    dirProbes.delete(probeKey)
   }
+}
+
+/**
+ * Drop just-deleted paths from the expanded-directory rows (D6-N1).
+ *
+ * Deleting an untracked child from the panel (`discard`, delete-untracked,
+ * discard-all) leaves the directory row itself untracked, so the
+ * status-adoption prune keeps the whole expansion — deleted child included,
+ * still clickable, still staging/failing against a file that is gone. The
+ * delete already succeeded when this runs, so the rows go with it at once;
+ * the next status adoption then has nothing stale left to keep.
+ */
+export function dropUntrackedDirPaths(paths: readonly string[]): void {
+  if (paths.length === 0) return
+  const next = dropExpandedRows(state.untrackedDirs, paths)
+  if (next === state.untrackedDirs) return
+  patch({ untrackedDirs: next })
+  mirrorUntrackedDirs()
 }
 
 /** Directory rows whose expansion probe is in flight (see `toggleUntrackedDir`). */
@@ -2802,6 +2873,7 @@ function withDeadline<T>(promise: Promise<T>, ms: number, label: string): Promis
 
 /** Open (or focus) a remote file in the editor tab strip. */
 export function openFile(fullPath: string, options: { line?: number } = {}): void {
+  if (tabsRestoreInFlight && restoreOwnOpenDepth === 0) userChoseTabDuringRestore = true
   captureLiveBuffer()
   const workspace = currentWorkspace()
   if (workspace === undefined || fullPath === '') return
@@ -2890,10 +2962,12 @@ export function openFile(fullPath: string, options: { line?: number } = {}): voi
  * - 字节预览（图片 / PDF / Office）没有文本缓冲区，重读等价于递增 revision 让预览刷新。
  *
  * @returns `reloaded` = 已按远端内容重读；`unchanged` = 无需重读（首次读取仍在飞）；
- *   `blocked` = 有未保存改动，拒绝重读（调用方不得再画标记）。
+ *   `blocked` = 有未保存改动，拒绝重读（调用方不得再画标记）；
+ *   `failed` = 远端读失败，缓冲区原样保留（调用方清标记并说明读不到，
+ *   不得当作 dirty、更不得谎报 reloaded 后在旧文本上画标记）。
  *   读在飞期间用户输入使其变脏时同样回 `blocked`（M-03，见 `reloadTab` 的快照护栏）。
  */
-export async function reloadOpenedTab(id: string): Promise<'reloaded' | 'unchanged' | 'blocked'> {
+export async function reloadOpenedTab(id: string): Promise<'reloaded' | 'unchanged' | 'blocked' | 'failed'> {
   const tab = state.tabs.find(item => item.id === id)
   if (tab === undefined || tab.kind !== 'file') return 'unchanged'
   if (tab.loading) return 'unchanged'
@@ -2904,6 +2978,12 @@ export async function reloadOpenedTab(id: string): Promise<'reloaded' | 'unchang
   // wrapper must not turn it into `reloaded` (the panel would then draw marks
   // over a buffer the re-read never updated).
   if (outcome === 'blocked') return 'blocked'
+  // Batch D (fc residual): a failed read never touched the buffer, so it must
+  // not fold into `reloaded` — the caller would paint fresh marks over the
+  // stale text the user is looking at. It is its own answer: clear the marks
+  // and say the remote could not be read (not `blocked`/dirty, which would
+  // blame an unsaved edit that does not exist).
+  if (outcome === 'failed') return 'failed'
   return outcome === 'stale' || outcome === 'missing' ? 'unchanged' : 'reloaded'
 }
 
@@ -2993,7 +3073,11 @@ export function openDiff(rel: string, staged: boolean, untracked = false, origPa
   const bucketOrigPath = staged && !untracked ? deriveViews(state.status ?? EMPTY_STATUS).buckets.staged.find(entry => entry.path === rel)?.oldPath : undefined
   const renameFrom = origPath !== undefined && origPath !== '' && origPath !== rel ? origPath : bucketOrigPath !== undefined && bucketOrigPath !== '' && bucketOrigPath !== rel ? bucketOrigPath : undefined
   const effectiveOrigPath = staged && !untracked ? renameFrom : undefined
-  const id = `diff:${workspace.alias}:${root}:${rel}:${staged ? 'staged' : 'worktree'}${effectiveOrigPath === undefined ? '' : `:<-${effectiveOrigPath}`}`
+  // D6-N6: `untracked` is part of the identity. A worktree diff (against the
+  // index) and an untracked diff (against empty) of the same path load
+  // through different flavours and reload through them; sharing one id let
+  // upsertTab reuse the other flavour's tab and keep its stale flag.
+  const id = `diff:${workspace.alias}:${root}:${rel}:${staged ? 'staged' : 'worktree'}${untracked ? ':untracked' : ''}${effectiveOrigPath === undefined ? '' : `:<-${effectiveOrigPath}`}`
   const diffPath = `${root.replace(/\/+$/, '')}/${rel}`
   upsertTab({
     id,
@@ -3129,6 +3213,7 @@ function diffModelOf(payload: DiffPayload): DiffModel | undefined {
 }
 
 export function activateTab(id: string): void {
+  if (tabsRestoreInFlight) userChoseTabDuringRestore = true
   // Switching away from a file tab remounts the editor, so the outgoing live
   // buffer has to be captured first — otherwise every tab click silently
   // discards edits typed since that tab was loaded (the tab's `text` is only

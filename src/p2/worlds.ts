@@ -19,7 +19,7 @@ import type {} from '@deepseek-ai/dsh-working-directory'
 import type {} from '@deepseek-ai/dsh-workspace'
 import type { RemoteStore } from '../store.ts'
 import type { RemotePool } from '../pool.ts'
-import { EXPECTED_HELPER_PROTOCOL, HELPER_PLATFORMS, HELPER_VERSION_RE, deployFailure, pickPtcHelper, probe, protocolOfStoredHelper, pushPipeline, type PushReport } from '../deploy.ts'
+import { EXPECTED_HELPER_PROTOCOL, HELPER_PLATFORMS, HELPER_VERSION_RE, deployFailure, listPtcHelpers, probe, protocolOfStoredHelper, pushPipeline, type PushReport } from '../deploy.ts'
 import { pushHostNotice } from '../notices.ts'
 import { aliasRoot } from '../paths.ts'
 import type { RemoteHostEntry, RemoteWorkspaceBinding } from '../protocol.ts'
@@ -1183,8 +1183,14 @@ export class RemoteWorlds {
       }
       platform = probed.platform
     }
-    const cached = pickPtcHelper(platform)
-    if (cached === undefined) {
+    // SEC-D1-N1: walk the TRUSTED PTC candidates newest-first. `listPtcHelpers`
+    // already excludes unpinned self-built builds (unless opted in) and pin
+    // mismatches, so an untrusted newer entry cannot shadow the vendored one;
+    // and if a candidate nevertheless cannot be pushed (e.g. its tarball no
+    // longer hashes to its sidecar on recompute), fall through to the next
+    // trusted candidate instead of failing the dial outright.
+    const candidates = listPtcHelpers(platform)
+    if (candidates.length === 0) {
       throw new Error(
         `PTC helper for ${alias}: no cached helper with PTC bootstrap protocol >= 6 for ${platform}; `
         + 'install/rebuild the vendored dsh-ssh-helper first',
@@ -1192,24 +1198,34 @@ export class RemoteWorlds {
     }
     let helper = deploy?.helper
     let home = deploy?.home
-    if (
-      helper === undefined
-      || helper.version !== cached.version
-      || helper.sha256 !== cached.binarySha256
-      || home === undefined
-      || home === ''
-    ) {
-      const report = await pushPipeline(this.deps.pool, this.deps.store, alias, {
-        version: cached.version,
-        preserveDeployOnFailure: true,
-      })
+    let cached: (typeof candidates)[number] | undefined
+    let lastFailure: string | undefined
+    for (const candidate of candidates) {
       if (attempt.cancelled) throw this.ptcDialCancelled(alias)
-      if (report.action === 'failed') {
-        throw new Error(`PTC helper deploy for ${alias} failed: ${report.detail}`)
-      }
       deploy = this.deps.store.require(alias).deploy
       helper = deploy?.helper
       home = deploy?.home
+      if (helper !== undefined && helper.version === candidate.version && helper.sha256 === candidate.binarySha256 && home !== undefined && home !== '') {
+        cached = candidate
+        break
+      }
+      const report = await pushPipeline(this.deps.pool, this.deps.store, alias, {
+        version: candidate.version,
+        preserveDeployOnFailure: true,
+      })
+      if (attempt.cancelled) throw this.ptcDialCancelled(alias)
+      if (report.action === 'failed') { lastFailure = report.detail; continue }
+      deploy = this.deps.store.require(alias).deploy
+      helper = deploy?.helper
+      home = deploy?.home
+      if (helper !== undefined && helper.version === candidate.version && helper.sha256 === candidate.binarySha256 && home !== undefined && home !== '') {
+        cached = candidate
+        break
+      }
+      lastFailure = report.detail
+    }
+    if (cached === undefined) {
+      throw new Error(`PTC helper deploy for ${alias} failed: ${lastFailure ?? 'no trusted cached PTC helper could be deployed'}`)
     }
     if (helper === undefined || home === undefined || home === '') {
       throw new Error(`PTC helper for ${alias}: deploy record did not retain helper coordinates`)

@@ -308,8 +308,13 @@ export function PortsView(props: {
   const [forwardError, setForwardError] = useState<string | undefined>(undefined)
   const [listen, setListen] = useState<RemoteListenPortsResult | undefined>(undefined)
   const [listenError, setListenError] = useState<string | undefined>(undefined)
-  /** Rules that failed to come back after a reload (shown, never silently dropped). */
-  const [restoreFailed, setRestoreFailed] = useState<StoredRule[]>([])
+  /**
+   * Rules that failed to come back after a reload, KEYED BY ALIAS (shown,
+   * never silently dropped): a host switch must not wipe the failure banner —
+   * returning to that host re-shows its own entry. Only the visible host's
+   * entry renders (see `visibleRestoreFailed` below).
+   */
+  const [restoreFailedByAlias, setRestoreFailedByAlias] = useState<Readonly<Record<string, StoredRule[]>>>({})
   /** The form's own failure, or a one-click forward's — one banner, one place. */
   const [actionError, setActionError] = useState<string | undefined>(undefined)
   /**
@@ -343,6 +348,9 @@ export function PortsView(props: {
     ? alias
     : (props.hosts[0]?.alias ?? '')
 
+  /** This host's restore failures, if any (the banner's only data source). */
+  const visibleRestoreFailed = restoreFailedByAlias[effectiveAlias] ?? []
+
   /**
    * Async answers must not land after unmount, and a host switch must not let
    * the previous host's answer win a race against the new one. `alive` covers
@@ -358,6 +366,14 @@ export function PortsView(props: {
 
   const forwardSeq = useRef(0)
   const listenSeq = useRef(0)
+  /**
+   * Host whose read is currently in flight per loader ('' = none). Keyed by
+   * host so a switch is never blocked by the previous host's lingering read,
+   * and cleared only by the flight that still owns the sequence (a forced
+   * refresh supersedes — its predecessor's finally must not clear its flag).
+   */
+  const forwardsInFlight = useRef('')
+  const listenInFlight = useRef('')
   /**
    * The alias the panel is on NOW, for async code.
    *
@@ -388,8 +404,15 @@ export function PortsView(props: {
     }
   }, [props.followAlias])
 
-  const reloadForwards = useCallback(async (host: string): Promise<void> => {
+  const reloadForwards = useCallback(async (host: string, force = false): Promise<void> => {
     if (host === '') return
+    // Poll overlap guard: a tick that finds this host's previous read still
+    // in flight skips this beat instead of stacking another request. The
+    // seq discard kept answers honest, but only by throwing work away; on a
+    // slow host every 4 s tick used to pile a new read on the old one. A
+    // manual refresh passes `force` so it never feels ignored.
+    if (!force && forwardsInFlight.current === host) return
+    forwardsInFlight.current = host
     const seq = ++forwardSeq.current
     try {
       const list = await api.forwards(host)
@@ -399,11 +422,17 @@ export function PortsView(props: {
     } catch (error) {
       if (!alive.current || seq !== forwardSeq.current) return
       setForwardError(errorText(error))
+    } finally {
+      if (seq === forwardSeq.current && forwardsInFlight.current === host) forwardsInFlight.current = ''
     }
   }, [])
 
-  const loadListen = useCallback(async (host: string): Promise<void> => {
+  const loadListen = useCallback(async (host: string, force = false): Promise<void> => {
     if (host === '') return
+    // Same in-flight skip as the forwards poll (the listen poll is 30 s, but
+    // a slow remote exec can outlive it just the same).
+    if (!force && listenInFlight.current === host) return
+    listenInFlight.current = host
     const seq = ++listenSeq.current
     try {
       const result = await api.listenPorts(host)
@@ -413,6 +442,8 @@ export function PortsView(props: {
     } catch (error) {
       if (!alive.current || seq !== listenSeq.current) return
       setListenError(errorText(error))
+    } finally {
+      if (seq === listenSeq.current && listenInFlight.current === host) listenInFlight.current = ''
     }
   }, [])
 
@@ -422,13 +453,14 @@ export function PortsView(props: {
    * The previous host's forwards and ports are not this host's anything: showing
    * them under the new picker would invite the user to stop a tunnel they did
    * not see. They are re-fetched immediately by the effects below.
+   * Restore failures are the exception: they are keyed by alias in state, so
+   * they survive the switch and re-appear when their host is picked again.
    */
   useEffect(() => {
     setForwards(undefined)
     setForwardError(undefined)
     setListen(undefined)
     setListenError(undefined)
-    setRestoreFailed([])
     setActionError(undefined)
   }, [effectiveAlias])
 
@@ -482,13 +514,17 @@ export function PortsView(props: {
   /**
    * Restore the remembered rules for one host, once per mount.
    *
-   * Once per host per mount, not on every visibility flip: a forward that fails
-   * (the remote port is closed) would otherwise be retried on every rail switch,
-   * costing an SSH channel each time and re-raising the same banner. The rules
-   * are posted IN ORDER because the Host is the one place that knows whether a
-   * local port is free — a parallel burst would race for the same port.
+  * Once per host per mount, not on every visibility flip: a forward that fails
+  * (the remote port is closed) would otherwise be retried on every rail switch,
+  * costing an SSH channel each time and re-raising the same banner. The rules
+  * are posted IN ORDER because the Host is the one place that knows whether a
+  * local port is free — a parallel burst would race for the same port.
    *
-   * The live list is read FIRST: reloading the page does not restart the Host,
+   * That once-only mark is earned by SUCCESS (or by nothing to restore): a
+   * restore that failed, or was interrupted by a host switch, unmarks the
+   * host again, so revisiting it retries instead of the failure being final.
+  *
+  * The live list is read FIRST: reloading the page does not restart the Host,
    * so tunnels from before the reload are usually still listening and must not be
    * reported as "could not be restored" (a duplicate start is rejected).
    */
@@ -504,7 +540,12 @@ export function PortsView(props: {
       let live: RemoteForwardState[] = []
       try {
         live = await api.forwards(host)
-        if (!alive.current || aliasRef.current !== host) return
+        if (!alive.current || aliasRef.current !== host) {
+          // Interrupted before anything was restored: unmark so returning
+          // to this host retries rather than skipping forever.
+          restored.current.delete(host)
+          return
+        }
         setForwards(previous => mergeForwards(previous, live))
       } catch {
         // "Cannot read the live list" is treated as "unknown": a duplicate start
@@ -512,7 +553,10 @@ export function PortsView(props: {
       }
       const failed: StoredRule[] = []
       for (const rule of rules) {
-        if (!alive.current || aliasRef.current !== host) return
+        if (!alive.current || aliasRef.current !== host) {
+          restored.current.delete(host)
+          return
+        }
         const already = live.some(item =>
           item.remoteHost === rule.remoteHost
           && item.remotePort === rule.remotePort
@@ -530,7 +574,25 @@ export function PortsView(props: {
           failed.push(rule)
         }
       }
-      if (failed.length > 0 && alive.current && aliasRef.current === host) setRestoreFailed(failed)
+      if (!alive.current || aliasRef.current !== host) {
+        restored.current.delete(host)
+        return
+      }
+      if (failed.length > 0) {
+        setRestoreFailedByAlias(previous => ({ ...previous, [host]: failed }))
+        // Failure is not completion: unmark so revisiting this host retries
+        // the restore (its banner entry above stays until a retry succeeds
+        // or the user forgets the rules).
+        restored.current.delete(host)
+      } else {
+        // Fully restored: drop any stale banner entry for this host.
+        setRestoreFailedByAlias(previous => {
+          if (!(host in previous)) return previous
+          const next = { ...previous }
+          delete next[host]
+          return next
+        })
+      }
     })()
   }, [props.visible, effectiveAlias, adoptForward])
 
@@ -540,7 +602,7 @@ export function PortsView(props: {
     try {
       // Both loaders own their request token and error state, so a failure in
       // one never hides the answer of the other, and neither rejects.
-      await Promise.all([reloadForwards(effectiveAlias), loadListen(effectiveAlias)])
+      await Promise.all([reloadForwards(effectiveAlias, true), loadListen(effectiveAlias, true)])
     } finally {
       if (alive.current) clearBusy('refresh')
     }
@@ -668,7 +730,15 @@ export function PortsView(props: {
               {t('ports.connections').replace('{count}', String(forward.connections))}
             </span>
             <span style={{ flex: 1 }} />
-            <IconButton title={t('ports.copyUrl')} onClick={() => { void copyText(forward.localUrl).then(() => toast(t('ports.copied'))) }}>
+            <IconButton
+              title={t('ports.copyUrl')}
+              onClick={() => {
+                void copyText(forward.localUrl).then(copied => {
+                  if (copied) toast(t('ports.copied'))
+                  else toast(t('term.copyAllFailed'), true)
+                })
+              }}
+            >
               <IconCopy size={13} />
             </IconButton>
             {/* A forward is only useful if it is reachable from the browser, so
@@ -792,17 +862,22 @@ export function PortsView(props: {
 
       {props.hosts.length === 0 && <div className="rvs-banner warn">{t('ports.noHosts')}</div>}
       {forwardError !== undefined && <div className="rvs-banner error">{forwardError}</div>}
-      {restoreFailed.length > 0 && (
+      {visibleRestoreFailed.length > 0 && (
         <div className="rvs-banner warn rvs-ports-restore">
-          <span>{t('ports.restoreFailed').replace('{count}', String(restoreFailed.length))}</span>
+          <span>{t('ports.restoreFailed').replace('{count}', String(visibleRestoreFailed.length))}</span>
           <button
             type="button"
             className="rvs-chip"
             onClick={() => {
               // These rules have no live row to stop from, so forgetting them is
               // the only way to stop the retry/banner cycle on every mount.
-              for (const rule of restoreFailed) forgetStoredRule(effectiveAlias, rule)
-              setRestoreFailed([])
+              for (const rule of visibleRestoreFailed) forgetStoredRule(effectiveAlias, rule)
+              setRestoreFailedByAlias(previous => {
+                if (!(effectiveAlias in previous)) return previous
+                const next = { ...previous }
+                delete next[effectiveAlias]
+                return next
+              })
             }}
           >
             {t('ports.forgetFailed')}

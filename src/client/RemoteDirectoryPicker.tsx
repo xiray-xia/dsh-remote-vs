@@ -27,6 +27,8 @@ export function RemoteDirectoryPicker(props: {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
   const generation = useRef(0)
+  /** Alias the current `home` was probed for; a late reply for a previous alias is dropped. */
+  const homeAliasRef = useRef('')
   const boxRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -58,12 +60,19 @@ export function RemoteDirectoryPicker(props: {
     generation.current += 1
     setEntries([])
     setError(undefined)
+    // D9-N2: home/path from a previous alias must not survive a switch: reset
+    // now, and drop a late $HOME reply that belongs to the old alias.
+    setHome('')
+    homeAliasRef.current = props.alias
     const start = props.initialPath.trim() !== '' ? props.initialPath.trim() : undefined
+    setPath(start ?? '/')
+    setDraft(start ?? '/')
+    const alias = props.alias
     // Resolve $HOME once for the Home shortcut (failure falls back to /).
-    api.exec(props.alias, 'printf %s "$HOME"', 15000).then(
+    api.exec(alias, 'printf %s "$HOME"', 15000).then(
       (r) => {
         const h = r.success ? r.stdout.trim() : ''
-        if (h.startsWith('/')) setHome(h)
+        if (homeAliasRef.current === alias && h.startsWith('/')) setHome(h)
       },
       () => undefined,
     )

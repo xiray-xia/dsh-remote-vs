@@ -92,6 +92,24 @@ export declare function clientDeadlineForServerBudget(serverBudgetMs: number, ex
  */
 export declare function execClientDeadlineMs(timeoutMs: number): number;
 /**
+ * Heartbeat interval of the exec-stream route (`: ping` SSE comments).
+ * Mirrored here because the client cannot import the route constant.
+ */
+export declare const EXEC_STREAM_HEARTBEAT_MS = 15000;
+/**
+ * Client idle deadline for one streaming exec (audit D2-09).
+ *
+ * The route heartbeats every 15 s and the command itself carries the real
+ * `timeoutMs` budget server-side, so an absolute client deadline derived
+ * from that budget would either duplicate the server's (better-classified)
+ * timeout or kill a legitimately long, live stream. What the client must
+ * bound is SILENCE: no data and no heartbeat means the Host/socket is gone
+ * (TCP half-open, wedged host loop) and no exit frame will ever arrive.
+ * Six missed heartbeats (90 s) is generous against jitter yet finite;
+ * the padded exec deadline caps it for tiny budgets.
+ */
+export declare function execStreamIdleTimeoutMs(timeoutMs: number): number;
+/**
  * Client deadline for one SFTP operation: slot queue + cold dial + session
  * open. Exported for the outer `withDeadline` guards around file reads.
  */

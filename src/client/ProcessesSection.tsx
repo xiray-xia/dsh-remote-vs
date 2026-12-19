@@ -259,8 +259,11 @@ export function ProcessesSection(props: {
         && result !== undefined && result.tool !== 'none' && result.tool !== 'unknown' && (
         <div className="rvs-empty">{t('proc.empty')}</div>
       )}
+      {/* No live region on this table: the panel re-polls every few seconds, and a
+          live table would make a screen reader re-read the whole table
+          on every poll. Rows stay reachable by ordinary navigation. */}
       {expanded && rows.length > 0 && (
-        <div className="rvs-proc-table rvs-scroll" role="table" aria-label={t('proc.title')} aria-live="polite">
+        <div className="rvs-proc-table rvs-scroll" role="table" aria-label={t('proc.title')}>
           <div className="rvs-proc-row rvs-proc-row-head" role="row">
             <span role="columnheader">PID</span>
             <span role="columnheader">PPID</span>

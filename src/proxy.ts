@@ -217,6 +217,11 @@ function parseProxyAddress(value: string): { host: string; port: number } | unde
   return { host, port }
 }
 
+/** ssh short options that take a following (or attached) value (OpenSSH usage line). */
+const SSH_VALUE_OPTIONS = new Set(['B', 'b', 'c', 'D', 'E', 'e', 'F', 'I', 'i', 'J', 'L', 'l', 'm', 'O', 'o', 'P', 'p', 'Q', 'R', 'S', 'W', 'w'])
+/** ssh short options that take no value and may be clustered (`-vN`, `-tt`). */
+const SSH_NO_ARG_OPTIONS = new Set(['4', '6', 'A', 'a', 'C', 'f', 'G', 'g', 'K', 'k', 'M', 'N', 'n', 'q', 's', 'T', 't', 'V', 'v', 'X', 'x', 'Y', 'y'])
+
 /** What a `ProxyCommand` line means to this plugin. */
 export type ProxyCommandPlan =
   | { kind: 'proxy'; proxy: Omit<ProxyConfig, 'username' | 'password'> }
@@ -247,27 +252,38 @@ export function parseProxyCommand(command: string): ProxyCommandPlan {
     let user: string | undefined
     let port: number | undefined
     let destination: string | undefined
+    let endOfOptions = false
     for (let index = 1; index < words.length; index += 1) {
       const word = words[index] ?? ''
-      if (word === '-W' || word.startsWith('-W')) {
-        forwards = true
-        // `-W` takes `%h:%p` (what to forward), never the jump host. OpenSSH also
-        // accepts the value attached (`ssh -W%h:%p bastion`), which is one word.
-        if (word === '-W') index += 1
-        continue
-      }
-      // Options that consume a following value we do not need.
-      if (word === '-l' || word === '-p' || word === '-o' || word === '-i' || word === '-F' || word === '-J') {
-        const value = words[index + 1]
-        if (word === '-l') user = value
-        if (word === '-p') {
-          const parsedPort = Number.parseInt(value ?? '', 10)
-          if (Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535) port = parsedPort
+      if (!endOfOptions && word === '--') { endOfOptions = true; continue }
+      if (!endOfOptions && word.length > 1 && word.startsWith('-')) {
+        // Parse the short-option cluster: no-arg flags may cluster (`-vN`); a
+        // value option consumes the rest of the word (`-W%h:%p`, `-p2222`) or,
+        // when nothing follows it in the word, the NEXT word (`-c aes256-ctr`).
+        // Without the value table that next word was read as the jump host
+        // (D2-06). An option we cannot classify is refused by name instead of
+        // guessing whether it eats a value.
+        let consumedNext = false
+        for (let at = 1; at < word.length; at += 1) {
+          const opt = word[at] ?? ''
+          if (SSH_NO_ARG_OPTIONS.has(opt)) continue
+          if (!SSH_VALUE_OPTIONS.has(opt)) {
+            return { kind: 'unsupported', reason: `ProxyCommand ssh option -${opt} is not supported` }
+          }
+          let value = word.slice(at + 1)
+          if (value.startsWith('=')) value = value.slice(1)
+          if (value === '') { value = words[index + 1] ?? ''; consumedNext = true }
+          if (opt === 'W') forwards = true
+          else if (opt === 'l') user = value
+          else if (opt === 'p') {
+            const parsedPort = Number.parseInt(value, 10)
+            if (Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535) port = parsedPort
+          }
+          break
         }
-        index += 1
+        if (consumedNext) index += 1
         continue
       }
-      if (word.startsWith('-')) continue
       destination ??= word
     }
     if (!forwards) return { kind: 'unsupported', reason: 'ProxyCommand ssh must use -W %h:%p' }

@@ -38,8 +38,12 @@ export function assertAbsPath(path: string): string {
  * `dir`.
  */
 export function joinAbs(dir: string, name: string): string {
-  const clean = name.trim().replace(/^\/+/, '')
-  if (clean === '' || clean.split('/').some(seg => seg === '' || seg === '.' || seg === '..')) {
+  // D4-N2: do NOT trim the name. Leading/trailing spaces are legal in a POSIX
+  // filename (`' a.txt '` from a dropped upload), and trimming silently
+  // renamed it to a different file. Only empty / pure-whitespace segments are
+  // refused (the old trim-to-empty case), so a spaced name round-trips.
+  const clean = name.replace(/^\/+/, '')
+  if (clean === '' || clean.split('/').some(seg => seg.trim() === '' || seg === '.' || seg === '..')) {
     throw new Error(`invalid name: ${name}`)
   }
   return `${assertAbsPath(dir)}/${clean}`

@@ -21,6 +21,17 @@ export interface TerminalRegistryOptions {
  * process that also runs the agent.
  */
 export declare const TERMINAL_MAX_FRAME_BYTES: number;
+/**
+ * The reset a TRUNCATED pre-ready flush must append — or '' when none is due.
+ *
+ * The dial-window buffer is sticky-truncated at its bound: if the cut lands
+ * inside a bracketed paste (its `ESC[201~` frame was dropped), flushing the
+ * prefix alone would leave the shell in paste mode, swallowing every later
+ * keystroke as paste text. Appending the end marker closes the block the
+ * shell actually received. A paste the buffer already closed (more starts
+ * than ends is false) gets no spurious marker.
+ */
+export declare function unterminatedBracketedPasteReset(text: string): string;
 export declare class TerminalSessionRegistry {
     private readonly pool;
     private readonly options;

@@ -6,6 +6,7 @@
  */
 import { Client, type ClientChannel } from 'ssh2'
 import { readFileSync } from 'node:fs'
+import { posix } from 'node:path'
 import { connect as tlsConnect, type TLSSocket } from 'node:tls'
 import type { Duplex } from 'node:stream'
 import { SshRpcPeer, SSH_PROTOCOL_VERSION } from '@deepseek-ai/dsh-ssh/protocol'
@@ -490,8 +491,13 @@ export class RpcConnection {
     if (hello === undefined || conn === undefined || this.dead !== undefined || this.disposed) {
       throw this.dead ?? new Error('helper RPC is not connected')
     }
-    const remote = endpoint.path
-    if (!remote.startsWith(`${hello.root}/`) || /[:\r\n\0]/u.test(remote)) {
+    // Normalize before the containment check: a helper-returned path may
+    // carry `..` segments that escape hello.root (e.g. `<root>/../../x`
+    // passes a raw prefix test), and hello.root itself may end in '/'.
+    // The normalized path is also what gets forwarded below.
+    const root = posix.normalize(hello.root).replace(/\/+$/u, '')
+    const remote = posix.normalize(endpoint.path).replace(/^\/+/, '/')
+    if (!remote.startsWith(`${root}/`) || remote.length <= root.length + 1 || /[:\r\n\0]/u.test(remote)) {
       throw new Error('helper returned an invalid stream path')
     }
     const generation = this.generation

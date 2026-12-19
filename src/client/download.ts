@@ -319,6 +319,10 @@ async function discard(handle: SaveFileHandle): Promise<void> {
  *   `'handedOff'` when the browser owns an unverified transfer.
  */
 export async function saveRemoteUrl(href: string, fileName: string, options: SaveOptions = {}): Promise<DownloadOutcome> {
+  // D4-N1: a cancel that landed before this call (e.g. during the runner's stat
+  // preflight) must not open the save picker at all. The fallback path already
+  // checked its signal on entry; the picker path never did.
+  if (options.signal?.aborted === true) throw abortError()
   const picker = (globalThis as unknown as SaveFilePickerApi).showSaveFilePicker
   if (typeof picker !== 'function') {
     return saveViaFallback(href, fileName, options)
@@ -333,7 +337,13 @@ export async function saveRemoteUrl(href: string, fileName: string, options: Sav
     }
     throw error
   }
-  const signal = options.signal
+  // D4-N1: cancelled while the picker was open — do not fetch into the picked
+  // file (and remove the empty target the picker may have created).
+  const signal: AbortSignal | undefined = options.signal
+  if (signal !== undefined && signal.aborted) {
+    await discard(handle)
+    throw abortError()
+  }
   let response: Response
   try {
     response = await fetch(href, fetchInitOf(options))

@@ -628,6 +628,8 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
   useEffect(() => {
     if (!fileHistoryOpen) return
     const onKeyDown = (event: KeyboardEvent): void => {
+      // D10-N2: same IME guard as every other window-level Esc handler here.
+      if (event.isComposing === true || event.keyCode === 229) return
       if (event.key !== 'Escape') return
       event.preventDefault()
       event.stopPropagation()

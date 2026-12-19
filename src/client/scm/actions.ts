@@ -314,7 +314,18 @@ export async function probeStatusPaths(alias: string, root: string, paths: reado
  * repository-wide walk.
  */
 export async function probeStatusDir(alias: string, root: string, dir: string): Promise<string> {
+  // `run` throws on a non-zero exit, and statusDirCommand keeps git's own
+  // status (statusOk), so a failed probe surfaces instead of reading as an
+  // empty directory (rc-scm N1).
   const out = await run(alias, statusDirCommand(root, dir), 60_000)
+  // `head -c GIT_CAP` can cut on a clean record boundary: stdout AT the cap
+  // means the listing was truncated. Expanding a partial listing would show
+  // a subset of the directory as if it were whole, so refuse it the same way
+  // loadStatusDetail flags its own cap (there the panel can carry the flag;
+  // here the only honest answers are the full listing or an error).
+  if (diffByteLength(out.stdout) >= GIT_CAP) {
+    throw new GitOpError(`git status for ${dir} was truncated at the ${GIT_CAP}-byte cap — collapse and expand again, or expand a narrower directory`)
+  }
   return out.stdout
 }
 
@@ -781,8 +792,10 @@ export function patchFileName(input: string): string | undefined {
   if (name === '' || name === '.' || name === '..') return undefined
   // A plain file name only: the patch lands in the repository root, so any
   // separator (or a control character that could smuggle a second shell
-  // word past the quoting in patchGenerateCommand) refuses the name.
-  if (/[/\\\u0000-\u001f]/.test(name)) return undefined
+  // word past the quoting in patchGenerateCommand) refuses the name. DEL is
+  // in the set on purpose: exactly `assertPatchFileName`'s classes (D6-N7),
+  // so a name refused here is refused there and nowhere in between.
+  if (/[/\\\u0000-\u001f\u007f]/.test(name)) return undefined
   return name.endsWith('.patch') ? name : `${name}.patch`
 }
 

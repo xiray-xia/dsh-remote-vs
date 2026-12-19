@@ -600,6 +600,8 @@ export function HostFormView(props: {
   /** Collapsed by default: most hosts go out directly, and the chip says so. */
   const [proxyOpen, setProxyOpen] = useState(false)
   const [proxyError, setProxyError] = useState<string | undefined>(undefined)
+  const [portError, setPortError] = useState<string | undefined>(undefined)
+  const authGroupName = useId()
   /**
    * "Leave it empty to keep it" is only true while the endpoint is UNCHANGED.
    *
@@ -619,6 +621,15 @@ export function HostFormView(props: {
   const jumpChoices = props.hosts.filter(entry => entry.alias !== props.initial?.alias).map(entry => entry.alias)
 
   const save = (): void => {
+    // D9-N4: an unparsable/out-of-range port must not silently become 22
+    // (parseInt also swallowed trailing junk like `2222abc`). Reject here.
+    const portText = port.trim()
+    const portNum = /^\d+$/.test(portText) ? Number(portText) : NaN
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      setPortError(t('form.invalidPort'))
+      return
+    }
+    setPortError(undefined)
     const problem = proxyFormProblem(proxy, jumpChoices)
     if (problem !== undefined) {
       // Show the message next to the fields it is about, and open the section so
@@ -634,12 +645,11 @@ export function HostFormView(props: {
       return
     }
     setProxyError(undefined)
-    const portNum = Number.parseInt(port, 10)
     const setting = proxySettingOf(proxy)
     const form: HostForm = {
       alias: alias.trim(),
       host: host.trim(),
-      port: Number.isFinite(portNum) ? portNum : 22,
+      port: portNum,
       user: user.trim(),
       auth: kind === 'key'
         ? {
@@ -648,7 +658,9 @@ export function HostFormView(props: {
             ...(passphrase !== '' ? { passphrase } : {}),
           }
         : { kind: 'password', password },
-      ...(description.trim() !== '' ? { description: description.trim() } : {}),
+      // D9-N1: always send (possibly '') so a cleared description actually clears;
+      // omitting it made the server keep the old value (`?? current`).
+      description: description.trim(),
       ...(setting === undefined ? {} : { proxy: setting }),
     }
     props.onSave(form)
@@ -673,7 +685,7 @@ export function HostFormView(props: {
         </div>
         <div style={{ flex: 1 }}>
           <Field label={t('form.port')}>
-            <input value={port} disabled={props.busy} onChange={(e) => setPort(e.target.value)} style={inputStyle} />
+            <input value={port} disabled={props.busy} onChange={(e) => { setPort(e.target.value); setPortError(undefined) }} style={inputStyle} />
           </Field>
         </div>
         <div style={{ flex: 1 }}>
@@ -685,10 +697,10 @@ export function HostFormView(props: {
       <div style={{ marginBottom: 8, fontSize: 12 }}>
         <span style={{ opacity: 0.75, marginRight: 8 }}>{t('form.auth')}</span>
         <label style={{ marginRight: 10 }}>
-          <input type="radio" checked={kind === 'key'} disabled={props.busy} onChange={() => setKind('key')} /> {t('form.authKey')}
+          <input type="radio" name={authGroupName} checked={kind === 'key'} disabled={props.busy} onChange={() => setKind('key')} /> {t('form.authKey')}
         </label>
         <label>
-          <input type="radio" checked={kind === 'password'} disabled={props.busy} onChange={() => setKind('password')} /> {t('form.authPassword')}
+          <input type="radio" name={authGroupName} checked={kind === 'password'} disabled={props.busy} onChange={() => setKind('password')} /> {t('form.authPassword')}
         </label>
       </div>
       {kind === 'key' ? (
@@ -741,6 +753,7 @@ export function HostFormView(props: {
       <Field label={t('form.description')}>
         <input value={description} disabled={props.busy} onChange={(e) => setDescription(e.target.value)} style={inputStyle} />
       </Field>
+      {portError !== undefined && <Notice kind="error">{portError}</Notice>}
       <Row>
         <Btn kind="primary" onClick={save} disabled={props.busy}>{t('hosts.save')}</Btn>
         <Btn onClick={props.onCancel} disabled={props.busy}>{t('hosts.cancel')}</Btn>
@@ -1089,7 +1102,7 @@ export function HostsView(props: {
             <ProxyChip chip={proxyChipOf(t, h.proxy, props.proxyDefault)} />
             <span style={{ fontSize: 12, opacity: 0.75 }}>
               {h.auth === 'key' ? (h.keyReady ? '🔑✓' : '🔑?') : '🔒'}
-              {h.managedKey ? ' (managed)' : ''}
+              {h.managedKey ? t('hosts.managed') : ''}
             </span>
           </Row>
           <div style={{ fontSize: 12, margin: '4px 0' }}>

@@ -18,8 +18,11 @@
  * construction until it succeeds rides out that cascade instead of dying
  * on the first collision.
  *
- * Only the registry-collision error is retried; anything else propagates
- * exactly as it would from a class plugin. Construction is side-effect free
+ * Only the registry-collision error is retried; anything else on the first
+ * (synchronous) attempt propagates exactly as it would from a class plugin,
+ * while on an async retry it is logged and retrying stops — a throw inside
+ * a timer callback would become an uncaughtException and kill the Host.
+ * Construction is side-effect free
  * when it throws (registration is the constructor's first act and the throw
  * happens before the registry write), so discarding the instance is safe.
  */

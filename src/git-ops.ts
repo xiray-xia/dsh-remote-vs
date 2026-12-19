@@ -267,7 +267,12 @@ export function statusPathsCommand(workdir: string, paths: readonly string[]): s
 export function statusDirCommand(workdir: string, dir: string): string {
   const clean = assertRepoPath(dir).replace(/\/+$/, '')
   if (clean === '') throw new Error('a directory path is required')
-  return capped(`${git(workdir)} status --porcelain=v1 -z --untracked-files=all -- ${shQuote(`${clean}/`)}`)
+  // statusOk for the same reason as statusDetailCommand/statusPathsCommand:
+  // the exit code IS the answer here. Through `capped` (`| head -c`) a failed
+  // probe reported head's 0 and an empty stdout, which expandDir faithfully
+  // turned into a silent empty expansion — the directory looked opened and
+  // empty when git had simply failed (rc-scm N1).
+  return statusOk(`${git(workdir)} status --porcelain=v1 -z --untracked-files=all -- ${shQuote(`${clean}/`)}`)
 }
 
 /** Branch header only (`## branch...upstream [ahead N, behind M]`), NUL safe. */

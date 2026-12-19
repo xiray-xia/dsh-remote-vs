@@ -129,11 +129,32 @@ export function dropExpandedRows(current: DirExpansions, paths: readonly string[
  */
 export function pruneDirExpansions(current: DirExpansions, detail: GitStatusDetail): DirExpansions {
   let next: Map<string, readonly ChangeEntry[]> | undefined
-  for (const dirPath of current.keys()) {
+  // D6-N1: a child the fresh status carries as its OWN tracked record (staged
+  // by another route, conflicted, modified…) now lives in the main list. Its
+  // expansion row would list the same path twice, so it drops out here — at
+  // every status adoption (a refresh or a local stage), not only when the
+  // whole directory row dies. Untracked children have no record of their own
+  // under `-u normal` (only the `dir/` row), so they are untouched by this.
+  const byPath = new Map<string, GitPathStatus>()
+  for (const entry of detail.entries) {
+    if (!byPath.has(entry.path)) byPath.set(entry.path, entry)
+  }
+  for (const [dirPath, rows] of current) {
     const alive = detail.entries.some(entry => entry.path === dirPath && isUntrackedDirRow(entry))
-    if (alive) continue
+    if (!alive) {
+      next = next ?? new Map(current)
+      next.delete(dirPath)
+      continue
+    }
+    const kept = rows.filter(row => {
+      const entry = byPath.get(row.path)
+      return entry === undefined || (entry.x === '?' && entry.y === '?')
+    })
+    if (kept.length === rows.length) continue
     next = next ?? new Map(current)
-    next.delete(dirPath)
+    // Nothing left under it: collapse rather than show an empty expansion.
+    if (kept.length === 0) next.delete(dirPath)
+    else next.set(dirPath, kept)
   }
   return next ?? current
 }

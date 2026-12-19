@@ -567,6 +567,13 @@ export function TerminalView(props: {
   const focusedTab = tabs.find(tab => tab.id === focusedId)
   const isSplit = split.layout !== 'single'
 
+  // One focus truth: in split layouts paneTabIds ignores activeId (first N
+  // tabs), so an activeId past the panes would fork from the focused pane
+  // the tab strip and copy-all actually use. Pull activeId back to it.
+  useEffect(() => {
+    if (focusedId !== undefined && focusedId !== activeId) setActiveId(focusedId)
+  }, [focusedId, activeId])
+
   /**
    * Remote home of a tab's host, for `~/path` tokens printed in its terminal.
    *
@@ -667,14 +674,19 @@ export function TerminalView(props: {
         />
         <div className="rvs-term-layoutbtns">
           {LAYOUT_ORDER.map(layout => (
-            <IconButton
+            // A native button, not IconButton: the pressed layout state must
+            // be announced (aria-pressed) and IconButton cannot carry it.
+            <button
               key={layout}
+              type="button"
+              className={`rvs-hbtn${split.layout === layout ? ' active' : ''}`}
               title={layoutButtonTitle(layout, t)}
-              className={split.layout === layout ? 'active' : undefined}
-              onClick={() => setSplit(prev => ({ ...prev, layout }))}
+              aria-label={layoutButtonTitle(layout, t)}
+              aria-pressed={split.layout === layout}
+              onClick={(e) => { e.stopPropagation(); setSplit(prev => ({ ...prev, layout })) }}
             >
               {layoutGlyph(layout)}
-            </IconButton>
+            </button>
           ))}
         </div>
         <select
@@ -769,6 +781,10 @@ export function TerminalView(props: {
               </div>
             )}
             <div className="rvs-term-pane-body">
+            {/* Seed only a FRESH shell: a tab that already knows its
+                session id reattaches to the live shell, whose cwd may
+                have moved since open — re-typing the opening cd would
+                silently drag it back. */}
             {tab.connected ? (
               <XTerm
                 key={`${tab.id}:${tab.nonce}`}
@@ -797,7 +813,7 @@ export function TerminalView(props: {
                   // revealed in the tree (see `jumpToTerminalPath`).
                   void jumpToTerminalPath(tab.alias, token, context)
                 }}
-                {...(tab.initialCommand === undefined ? {} : { initialInput: tab.initialCommand })}
+                {...(tab.session === undefined && tab.initialCommand !== undefined ? { initialInput: tab.initialCommand } : {})}
                 onReady={(id) => patchTab(tab.id, { session: id, connected: true, note: undefined })}
                 onExit={(code, message) => {
                   // A socket that goes away is NOT the shell exiting: the Host

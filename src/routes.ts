@@ -873,7 +873,10 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
             const entry = store.create(body as unknown as HostPayload)
             writeJson(res, 201, { host: store.summarize(entry) })
           } catch (error) {
-            writeJson(res, 400, { error: error instanceof Error ? error.message : String(error) })
+            // A corrupt store is the service's fault (503 + path), not the
+            // caller's (400): same mapping as GET /hosts (D3-09).
+            if (isStoreError(error)) writeStoreError(res, error)
+            else writeJson(res, 400, { error: error instanceof Error ? error.message : String(error) })
           }
           return
         }
@@ -895,7 +898,18 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
         monitor.forget(alias)
         forgetProcesses(alias)
         void worlds.dropHost(alias).catch(() => undefined)
-        if (!store.remove(alias)) {
+        // Wrapped (D3-09): a corrupt store must answer the same JSON
+        // 503 + path as every other store route, never throw out of the
+        // handler into the host webserver's bare 400.
+        let removed: boolean
+        try {
+          removed = store.remove(alias)
+        } catch (error) {
+          if (isStoreError(error)) writeStoreError(res, error)
+          else writeJson(res, 400, { error: error instanceof Error ? error.message : String(error) })
+          return
+        }
+        if (!removed) {
           writeJson(res, 404, { error: `unknown host alias: ${alias}` })
           return
         }
@@ -930,10 +944,15 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           void worlds.dropHost(alias).catch(() => undefined)
           writeJson(res, 200, { host: store.summarize(entry) })
         } catch (error) {
-          // The update itself was refused (400/404), so the stored host did NOT
-          // change: its connections still match the configuration and must stay.
-          const status = (error instanceof Error ? error.message : '').startsWith('unknown host alias') ? 404 : 400
-          writeJson(res, status, { error: error instanceof Error ? error.message : String(error) })
+          // A corrupt store is a 503 with its path (D3-09); the host did NOT
+          // change either way, so its connections must stay.
+          if (isStoreError(error)) writeStoreError(res, error)
+          else {
+            // The update itself was refused (400/404), so the stored host did NOT
+            // change: its connections still match the configuration and must stay.
+            const status = (error instanceof Error ? error.message : '').startsWith('unknown host alias') ? 404 : 400
+            writeJson(res, status, { error: error instanceof Error ? error.message : String(error) })
+          }
         }
       },
     },
@@ -1157,10 +1176,14 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           const result = await bootstrap(pool, store, body.alias)
           writeJson(res, 200, result)
         } catch (error) {
-          const message = error instanceof Error ? error.message : String(error)
-          // An unknown alias is the caller's mistake; everything else failed while
-          // generating the keypair or pushing it to the host.
-          writeJson(res, message.startsWith('unknown host alias') ? 404 : 502, { error: message })
+          // A corrupt store is a 503 with its path (D3-09), not a keygen failure.
+          if (isStoreError(error)) writeStoreError(res, error)
+          else {
+            const message = error instanceof Error ? error.message : String(error)
+            // An unknown alias is the caller's mistake; everything else failed while
+            // generating the keypair or pushing it to the host.
+            writeJson(res, message.startsWith('unknown host alias') ? 404 : 502, { error: message })
+          }
         }
       },
     },
@@ -1299,6 +1322,23 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
         let sent = 0
         const FORWARD_CAP = 4 * 1024 * 1024
         /**
+         * Set once output was dropped past the cap (D3-08): the exit frame
+         * carries truncated:true and one truncated frame announces it live,
+         * so the client's tail is honestly labelled as the FIRST
+         * FORWARD_CAP bytes rather than passed off as the real tail. The
+         * extra wire fields ride outside the ExecStreamEvent union
+         * (protocol.ts is outside this change's write scope); older clients
+         * ignore unknown frame types and fields.
+         */
+        let truncated = false
+        let truncationNoted = false
+        const noteTruncated = (): void => {
+          truncated = true
+          if (truncationNoted) return
+          truncationNoted = true
+          send({ t: 'truncated', truncated: true } as unknown as ExecStreamEvent)
+        }
+        /**
          * Stop the remote process group exactly once.
          *
          * The disconnect may happen while `pool.exec` is still acquiring the
@@ -1356,9 +1396,16 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
             ...(timeoutMs === undefined ? {} : { timeoutMs }),
             ...lane,
             onData: (stream, text) => {
-              if (outputClosed || sent >= FORWARD_CAP) return
+              if (outputClosed) return
+              if (sent >= FORWARD_CAP) {
+                noteTruncated()
+                return
+              }
               sent += Buffer.byteLength(text, 'utf8')
               send({ t: stream, d: text })
+              // The chunk that crosses the cap is forwarded whole (existing
+              // behaviour); everything after it is dropped and now MARKED.
+              if (sent > FORWARD_CAP) noteTruncated()
             },
             onCancel: (handle) => {
               cancel = handle
@@ -1375,8 +1422,9 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
             exitCode: result.exitCode,
             timedOut: result.timedOut,
             durationMs: result.durationMs,
+            ...(truncated ? { truncated: true } : {}),
             ...(result.error === undefined ? {} : { error: result.error }),
-          })
+          } as ExecStreamEvent)
         } catch (error) {
           send({
             t: 'exit',
@@ -1458,6 +1506,13 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
               }
               if (expectSize !== undefined && (typeof expectSize !== 'number' || !Number.isFinite(expectSize))) {
                 throw new BadRequestError('expectSize must be a finite number')
+              }
+              // A size-only baseline is not a lock the write engine can honour
+              // (sftp.ts checks the guard under expectMtime): accepting it
+              // would silently turn a guarded save into an unguarded write
+              // (D3-07). Refuse it as the caller mistake it is.
+              if (expectSize !== undefined && expectMtime === undefined) {
+                throw new BadRequestError('expectSize requires expectMtime: a size-only guard would be silently dropped')
               }
               const guard = typeof expectMtime === 'number'
                 ? { expectMtime, ...(typeof expectSize === 'number' ? { expectSize } : {}) }
@@ -2087,7 +2142,8 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
             await worlds.syncWorkspaces().catch(() => undefined)
             writeJson(res, 201, { workspace: binding, aliasPath })
           } catch (error) {
-            writeJson(res, 400, { error: error instanceof Error ? error.message : String(error) })
+            if (isStoreError(error)) writeStoreError(res, error)
+            else writeJson(res, 400, { error: error instanceof Error ? error.message : String(error) })
           }
           return
         }
@@ -2100,7 +2156,17 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           writeJson(res, 400, { error: 'id query parameter is required' })
           return
         }
-        if (!store.removeWorkspace(id)) {
+        // Wrapped (D3-09): a corrupt store answers the same JSON 503 +
+        // path as every other store route, never a bare host 400.
+        let removed: boolean
+        try {
+          removed = store.removeWorkspace(id)
+        } catch (error) {
+          if (isStoreError(error)) writeStoreError(res, error)
+          else writeJson(res, 400, { error: error instanceof Error ? error.message : String(error) })
+          return
+        }
+        if (!removed) {
           writeJson(res, 404, { error: `unknown workspace id: ${id}` })
           return
         }
@@ -2712,7 +2778,10 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           }
           writeJson(res, 200, { hosts })
         } catch (error) {
-          writeJson(res, 502, { error: error instanceof Error ? error.message : String(error) })
+          // A corrupt store is a 503 with its path (D3-09), not a failed
+          // remote probe: naming the file is what lets the user repair it.
+          if (isStoreError(error)) writeStoreError(res, error)
+          else writeJson(res, 502, { error: error instanceof Error ? error.message : String(error) })
         }
       },
     },

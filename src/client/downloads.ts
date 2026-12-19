@@ -226,7 +226,19 @@ const newTask = (task: Pick<DownloadTask, 'name' | 'directory'> & Partial<Pick<D
 export function startDownload(alias: string, path: string, hint: { name: string; directory: boolean }): string {
   const { id, controller } = newTask({ name: hint.name, directory: hint.directory })
   launch(id, controller, async (options) => {
+    // D4-N1: `api.fileOp.stat` takes no signal, so a cancel landing during the
+    // preflight can only be honoured at the boundaries around it — check before
+    // stat (no needless round trip) and again after it returns, before any
+    // save picker is allowed to open.
+    const throwIfAborted = (): void => {
+      if (!options.signal.aborted) return
+      const error = new Error('download cancelled')
+      error.name = 'AbortError'
+      throw error
+    }
+    throwIfAborted()
     const entry = await api.fileOp.stat(alias, path)
+    throwIfAborted()
     // Seed the size from the stat, not from the HTTP response alone: the route
     // sends `content-length`, but a shell or proxy in front of the page may
     // strip it (DSH Desktop's forwarder deletes it), and then a plain file

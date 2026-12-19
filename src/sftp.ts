@@ -490,6 +490,13 @@ export class RemoteFiles {
     // ~30 minutes for the same call. The client adds its allowances on top
     // of this same constant, so the server's timeout error always wins.
     const writeTimeoutMs = this.options.writeTimeoutMs?.() ?? DEFAULT_WRITE_TIMEOUT_MS
+    // Defense in depth (D3-07): the lock below is checked under
+    // expectMtime, so a size-only guard would silently become an
+    // unguarded write. Refuse it loudly here too, before any dial, so
+    // no caller path can recreate that hole.
+    if (guard?.expectSize !== undefined && guard.expectMtime === undefined) {
+      throw new Error('expectSize requires expectMtime: a size-only guard would be silently dropped')
+    }
     return this.pool.withSftp(alias, async (sftp) => {
       /** Set once the target may be mid-swap: such failures are never reworded. */
       let replacing = false

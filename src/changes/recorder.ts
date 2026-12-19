@@ -482,6 +482,16 @@ interface Ledger {
   absorbed: boolean
   /** True once a repository below the session root has been looked for. */
   adoptedSubdir: boolean
+  /**
+   * The specific "no repository" reason recorded when the adopt-below probe
+   * found MORE THAN ONE candidate (`adoptRepositoryBelow`). Kept apart from
+   * `unavailable` because every later failed tracked scan would otherwise
+   * overwrite it with the generic root failure ("not a git repository") and
+   * the actionable "set the repository directory" guidance would be lost
+   * after the very first poll (D7-06). Cleared with the observation on a
+   * root move, and by any successful tracked scan.
+   */
+  belowCandidatesUnavailable: string | undefined
   /** The session root as first resolved; root may be this plus subdir. */
   baseRoot: string
   /** Explicit repository directory inside the root ('' = the root itself). */
@@ -590,7 +600,9 @@ interface Ledger {
    * Filled only at rotation — `closeTurn` landing a NEWER turn pushes the
    * delta it replaced in here, trimmed by {@link trimTurnHistory}. A
    * correction (`correctTurn`) rebuilds the CURRENT turn in place and never
-   * rotates. Cleared with the rest of the observation on a root move.
+   * rotates; it may only TRIM this list when the rebuilt current turn grew
+   * past the byte budget (D7-08). Cleared with the rest of the observation
+   * on a root move.
    */
   turnHistory: TurnDelta[]
   /**
@@ -1266,6 +1278,7 @@ export class SessionChanges {
     ledger.baselineTaken = false
     ledger.absorbed = false
     ledger.adoptedSubdir = false
+    ledger.belowCandidatesUnavailable = undefined
     ledger.repoPrefix = ''
     // A root move supersedes any missing-subdir memory of the old root; the
     // fallback path in `scanTracked` re-records it AFTER this reset when the
@@ -1385,6 +1398,7 @@ export class SessionChanges {
       startedAt: Date.now(),
       absorbed: false,
       adoptedSubdir: false,
+      belowCandidatesUnavailable: undefined,
       baseRoot: root,
       subdir: '',
       repoPrefix: '',
@@ -1886,6 +1900,16 @@ export class SessionChanges {
     // The correction has landed: the view is final for this turn.
     const stored = ledger.turnDelta
     if (stored !== undefined) stored.provisional = false
+    // The rebuild may have GROWN this turn (the slow scan's new files are in
+    // it now), so the retained history is re-trimmed against the new size:
+    // rotation at closeTurn trimmed against the pre-correction bytes, and
+    // without this pass the total can sit over the history byte budget by up
+    // to one corrected turn (D7-08). Trimming only evicts history entries;
+    // the current turn is never in the list being trimmed.
+    ledger.turnHistory = trimTurnHistory(
+      ledger.turnHistory,
+      ledger.turnDelta?.cached === true ? ledger.turnDelta.bytes : 0,
+    )
     ledger.turnAfter = this.turnSnapshotOf(listed, collected.now)
     // The snapshot and its cap verdict move TOGETHER (review S-24): leaving the
     // old `turnAfterTruncated` behind made the next close treat files the cut
@@ -2198,6 +2222,7 @@ export class SessionChanges {
     if (ledger.root !== root) return undefined
     if (tracked.ok) {
       ledger.unavailable = undefined
+      ledger.belowCandidatesUnavailable = undefined
       return { root, entries: await this.trackedEntries(ledger, root, tracked.stdout) }
     }
     // The configured repository directory may belong to a DIFFERENT workspace
@@ -2220,6 +2245,7 @@ export class SessionChanges {
       const retry = await this.run(ledger.alias, trackedStatusCommand(root))
       if (retry.ok) {
         ledger.unavailable = undefined
+        ledger.belowCandidatesUnavailable = undefined
         return { root, entries: await this.trackedEntries(ledger, root, retry.stdout) }
       }
       ledger.unavailable = retry.reason
@@ -2232,13 +2258,17 @@ export class SessionChanges {
         const retry = await this.run(ledger.alias, trackedStatusCommand(root))
         if (retry.ok) {
           ledger.unavailable = undefined
+          ledger.belowCandidatesUnavailable = undefined
           return { root, entries: await this.trackedEntries(ledger, root, retry.stdout) }
         }
         ledger.unavailable = retry.reason
         return undefined
       }
     }
-    ledger.unavailable = tracked.reason
+    // A multi-candidate probe verdict is more specific than the root failure
+    // and stays the reported reason until a scan succeeds or the root moves
+    // (D7-06) — the generic `tracked.reason` would erase the remedy.
+    ledger.unavailable = ledger.belowCandidatesUnavailable ?? tracked.reason
     return undefined
   }
 
@@ -2314,8 +2344,9 @@ export class SessionChanges {
       .filter(line => line !== '' && !line.includes('/') && line !== '.')
     if (found.length === 0) return undefined
     if (found.length > 1) {
-      ledger.unavailable = `no git repository at the workspace root, and ${found.length} candidates below it`
+      ledger.belowCandidatesUnavailable = `no git repository at the workspace root, and ${found.length} candidates below it`
         + ' — set the repository directory in Source Control'
+      ledger.unavailable = ledger.belowCandidatesUnavailable
       return undefined
     }
     const adopted = `${ledger.root}/${found[0]}`

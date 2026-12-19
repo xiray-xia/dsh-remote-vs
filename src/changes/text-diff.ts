@@ -159,7 +159,9 @@ function myers(before: string[], after: string[]): Op[] | undefined {
  * keep exact counts and never report an unchanged line as deleted+added.
  * Returns `undefined` when the region shares no unique line in order; only
  * then does the caller fall back to replacing that region alone, whose
- * counts are its true size.
+ * counts are the patch's counts: every line of the region is emitted as a
+ * `-`/`+` line, so a line present on both sides counts on both sides even
+ * when a shorter edit exists — patch counts, not a minimal edit size.
  */
 function anchoredScript(before: string[], after: string[]): Op[] | undefined {
   const uniqueIndexOf = (input: string[]): Map<string, number> => {

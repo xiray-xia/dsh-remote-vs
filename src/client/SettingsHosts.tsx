@@ -347,16 +347,29 @@ export function SettingsWorkspacesSection(_props: SettingsSectionOwnerProps): Re
   const [routing, setRouting] = useState<RemoteRoutingStatus>({ mode: 'off', aliasPaths: {}, tombstones: [] })
   const [error, setError] = useState<string | undefined>(undefined)
 
-  const refresh = useCallback(() => {
+  // D9-N7: skip while a read is in flight, and drop a reply that a newer
+  // refresh has already superseded (seq guard) instead of writing stale rows.
+  const seqRef = useRef(0)
+  const refreshInFlightRef = useRef(false)
+  const refresh = useCallback((): Promise<void> => {
+    if (refreshInFlightRef.current) return Promise.resolve()
+    refreshInFlightRef.current = true
+    const issued = ++seqRef.current
     setError(undefined)
-    Promise.all([api.getHosts(), api.getWorkspaces()]).then(
+    return Promise.all([api.getHosts(), api.getWorkspaces()]).then(
       ([h, w]) => {
+        if (issued !== seqRef.current) return
         setHosts(h)
         setWorkspaces(w.workspaces)
         setRouting({ mode: w.mode, aliasPaths: w.aliasPaths, tombstones: w.tombstones })
       },
-      (e: unknown) => setError(e instanceof RemoteApiError ? e.message : String(e)),
-    )
+      (e: unknown) => {
+        if (issued !== seqRef.current) return
+        setError(e instanceof RemoteApiError ? e.message : String(e))
+      },
+    ).finally(() => {
+      if (issued === seqRef.current) refreshInFlightRef.current = false
+    })
   }, [])
 
   useEffect(() => {
@@ -364,9 +377,9 @@ export function SettingsWorkspacesSection(_props: SettingsSectionOwnerProps): Re
   }, [refresh])
 
   /** Same cross-surface sync as the hosts section: see the note there. */
-  const reload = useCallback(() => {
-    refresh()
-    refreshSidebarStore()
+  const reload = useCallback((): Promise<void> => {
+    void refreshSidebarStore()
+    return refresh()
   }, [refresh])
 
   return (

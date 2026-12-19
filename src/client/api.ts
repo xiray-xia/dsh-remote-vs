@@ -247,6 +247,29 @@ export function execClientDeadlineMs(timeoutMs: number): number {
 }
 
 /**
+ * Heartbeat interval of the exec-stream route (`: ping` SSE comments).
+ * Mirrored here because the client cannot import the route constant.
+ */
+export const EXEC_STREAM_HEARTBEAT_MS = 15_000
+
+/**
+ * Client idle deadline for one streaming exec (audit D2-09).
+ *
+ * The route heartbeats every 15 s and the command itself carries the real
+ * `timeoutMs` budget server-side, so an absolute client deadline derived
+ * from that budget would either duplicate the server's (better-classified)
+ * timeout or kill a legitimately long, live stream. What the client must
+ * bound is SILENCE: no data and no heartbeat means the Host/socket is gone
+ * (TCP half-open, wedged host loop) and no exit frame will ever arrive.
+ * Six missed heartbeats (90 s) is generous against jitter yet finite;
+ * the padded exec deadline caps it for tiny budgets.
+ */
+export function execStreamIdleTimeoutMs(timeoutMs: number): number {
+  const budget = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 60_000
+  return Math.min(6 * EXEC_STREAM_HEARTBEAT_MS, Math.max(2 * EXEC_STREAM_HEARTBEAT_MS, execClientDeadlineMs(budget)))
+}
+
+/**
  * Client deadline for one SFTP operation: slot queue + cold dial + session
  * open. Exported for the outer `withDeadline` guards around file reads.
  */
@@ -368,6 +391,49 @@ function withDeadlineSignal(
       clearTimeout(timer)
       caller?.removeEventListener('abort', onCallerAbort)
     },
+  }
+}
+
+/**
+ * Race one stream step (the fetch establishment, or one `reader.read()`)
+ * against an idle deadline. Any chunk — data or heartbeat comment —
+ * resolves the read and re-arms the window on the next iteration, so a
+ * live stream is never killed by the budget it is still spending; only
+ * silence trips this. Expiry surfaces as a deadline-flagged 504 (our own
+ * budget, not a proven-dead link), matching `call()`'s deadline errors.
+ */
+/**
+ * Abort plumbing for one streamed fetch: forwards the caller's abort into
+ * a controller the idle deadline can also fire, so an expiry cancels the
+ * underlying fetch instead of merely abandoning the read (D2-09).
+ */
+function streamAbortController(caller: AbortSignal | undefined): { signal: AbortSignal; abort: () => void; forget: () => void } {
+  const controller = new AbortController()
+  const onAbort = (): void => controller.abort(caller?.reason)
+  if (caller?.aborted) controller.abort(caller.reason)
+  else caller?.addEventListener('abort', onAbort, { once: true })
+  return {
+    signal: controller.signal,
+    abort: () => controller.abort(),
+    forget: () => caller?.removeEventListener('abort', onAbort),
+  }
+}
+
+async function withStreamIdleDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          const failure = new RemoteApiError(504, `execStream timed out after ${timeoutSeconds(ms)} without data or a heartbeat`)
+          failure.deadline = true
+          reject(failure)
+        }, ms)
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
   }
 }
 
@@ -656,6 +722,10 @@ export function uploadFile(options: {
       if (xhr.status >= 200 && xhr.status < 300) {
         // The bytes are on the remote host now: the quick-open index is stale.
         noteRemoteWrite()
+        // One-shot Host notices ride this JSON body exactly like call()
+        // responses (D3-10): consuming them server-side without showing
+        // them would silently eat e.g. a helper-push toast.
+        dispatchHostNotices(body)
         const size = typeof body === 'object' && body !== null && typeof (body as { size?: unknown }).size === 'number'
           ? (body as { size: number }).size
           : options.blob.size
@@ -690,7 +760,25 @@ export function uploadFile(options: {
       }
       reject(failure)
     }
-    xhr.onerror = () => reject(new RemoteApiError(0, 'upload failed: connection error'))
+    xhr.onerror = () => {
+      // Same attribution as the onload transport path above (rb-fu N2):
+      // a network-layer failure is a link failure against THIS upload's
+      // alias — flagged transport, noted on that alias, and shortened
+      // to the localized sentence on repeats. A bare rejection here used
+      // to leave the chip green and the editor editable over a dead link.
+      const failure = new RemoteApiError(0, 'upload failed: connection error')
+      failure.transport = true
+      const repeat = connectionStateOf(options.alias) === 'error'
+      noteConnectionFailure(options.alias, failure)
+      if (repeat) {
+        console.debug('[dsh-remote-vs] transport error:', failure.message)
+        const localized = new RemoteApiError(0, makeT(detectLang())('connection.actionFailed'))
+        localized.transport = true
+        reject(localized)
+        return
+      }
+      reject(failure)
+    }
     xhr.onabort = () => reject(new RemoteApiError(0, 'upload cancelled'))
     xhr.send(options.blob)
   })
@@ -950,13 +1038,25 @@ export const api = {
       }))
       if (!response.ok || response.body === null) {
         let message = `request failed: HTTP ${response.status}`
+        let rawError: string | undefined
+        let code: unknown
         try {
-          const data = await response.json() as { error?: unknown }
-          if (typeof data.error === 'string') message = data.error
+          const data = await response.json() as { error?: unknown; code?: unknown }
+          if (typeof data.error === 'string') { message = data.error; rawError = data.error }
+          code = data.code
         } catch {
           // Keep the status-based message.
         }
-        throw new RemoteApiError(response.status, message)
+        // Same fence localization as call() (D3-10): this bare fetch used
+        // to show the raw loopback refusal where every other path explains it.
+        const fenced = loopbackFenceMessage(response.status, rawError)
+        const failure = new RemoteApiError(response.status, fenced ?? message)
+        if (fenced !== undefined) {
+          failure.detail = rawError
+          console.debug('[dsh-remote-vs] remote access refused by the loopback fence:', rawError)
+        }
+        if (code === 'deadline') failure.deadline = true
+        throw failure
       }
       const reader = response.body.getReader()
       const decoder = new TextDecoder()
@@ -1078,33 +1178,77 @@ export const api = {
     // streams for minutes, and holding the foreground counter for that long
     // would starve every background git read (and make the panel's own refresh
     // wait for itself).
-    const response = await requestGate.runForeground(() => fetch(REMOTE_API.execStream, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        alias,
-        command,
-        timeoutMs,
-        ...(lane === undefined || lane === 'exec' ? {} : { lane }),
-      }),
-      ...(handlers.signal === undefined ? {} : { signal: handlers.signal }),
-    }))
+    const streamAbort = streamAbortController(handlers.signal)
+    const forgetCaller = (): void => streamAbort.forget()
+    let response: Response
+    try {
+      // Establishment: padded exec deadline. Body: heartbeat-aware idle (D2-09).
+      response = await withStreamIdleDeadline(requestGate.runForeground(() => fetch(REMOTE_API.execStream, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          alias,
+          command,
+          timeoutMs,
+          ...(lane === undefined || lane === 'exec' ? {} : { lane }),
+        }),
+        signal: streamAbort.signal,
+      })), execClientDeadlineMs(timeoutMs))
+    } catch (error) {
+      forgetCaller()
+      streamAbort.abort()
+      throw error
+    }
     if (!response.ok || response.body === null) {
+      forgetCaller()
       let message = `request failed: HTTP ${response.status}`
+      let rawError: string | undefined
+      let code: unknown
       try {
-        const data = await response.json() as { error?: unknown }
-        if (typeof data.error === 'string') message = data.error
+        const data = await response.json() as { error?: unknown; code?: unknown }
+        if (typeof data.error === 'string') { message = data.error; rawError = data.error }
+        code = data.code
       } catch {
         // Keep the status-based message.
       }
-      throw new RemoteApiError(response.status, message)
+      // Same fence localization as call() (D3-10): this bare fetch used to
+      // show the raw loopback refusal where every other path explains it.
+      const fenced = loopbackFenceMessage(response.status, rawError)
+      const failure = new RemoteApiError(response.status, fenced ?? message)
+      if (fenced !== undefined) {
+        failure.detail = rawError
+        console.debug('[dsh-remote-vs] remote access refused by the loopback fence:', rawError)
+      }
+      if (code === 'deadline') failure.deadline = true
+      throw failure
     }
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
     let exit: Extract<ExecStreamEvent, { t: 'exit' }> | undefined
+    let exitTruncated = false
+    // D3-08 honesty: past the host's 4 MiB forward cap the tail is DROPPED,
+    // so what accumulated is the first 4 MiB — say so in the output itself.
+    let truncationNoted = false
+    const noteTruncated = (): void => {
+      if (truncationNoted) return
+      truncationNoted = true
+      handlers.onData?.('err', '\n[dsh-remote-vs] output truncated at the host forwarding cap (4 MiB): the rest was dropped \u2014 what you see is the FIRST part, not the tail\n')
+    }
+    const idleMs = execStreamIdleTimeoutMs(timeoutMs)
     for (;;) {
-      const { done, value } = await reader.read()
+      let chunk: Awaited<ReturnType<typeof reader.read>>
+      try {
+        chunk = await withStreamIdleDeadline(reader.read(), idleMs)
+      } catch (error) {
+        forgetCaller()
+        if (error instanceof RemoteApiError && error.deadline === true) {
+          streamAbort.abort()
+          void reader.cancel().catch(() => undefined)
+        }
+        throw error
+      }
+      const { done, value } = chunk
       if (done) break
       buffer += decoder.decode(value, { stream: true })
       const { frames, rest } = takeSseFrames(buffer)
@@ -1114,22 +1258,34 @@ export const api = {
         if (payload === null || typeof payload !== 'object') continue
         const event = payload as ExecStreamEvent
         if (event.t === 'out' || event.t === 'err') handlers.onData?.(event.t, event.d)
-        else if (event.t === 'exit') exit = event
+        // Older hosts never send these; tolerate them structurally (the
+        // protocol union lives outside this change's write scope).
+        else if ((event as { t: string }).t === 'truncated') noteTruncated()
+        else if (event.t === 'exit') {
+          exit = event
+          exitTruncated = (event as { truncated?: unknown }).truncated === true
+          if (exitTruncated) noteTruncated()
+        }
       }
     }
+    forgetCaller()
     if (exit === undefined) throw new RemoteApiError(502, 'stream ended without an exit frame')
     // The streaming path carries `pull`/`sync`, which merge into the worktree:
     // same invalidation as the unary path above.
     if (exit.success) afterRemoteCommand(command)
-    return {
+    const result: RemoteExecResult & { truncated?: boolean } = {
       success: exit.success,
       exitCode: exit.exitCode,
       timedOut: exit.timedOut,
       stdout: '',
       stderr: '',
       durationMs: exit.durationMs,
+      // Runtime-carried past the protocol type (outside this write scope):
+      // callers that care can read it structurally today.
+      ...(exitTruncated ? { truncated: true } : {}),
       ...(exit.error === undefined ? {} : { error: exit.error }),
     }
+    return result
   },
   // -- workspaces
   getWorkspaces: () => call<{ workspaces: RemoteWorkspaceBinding[] } & RemoteRoutingStatus & RemotePluginMeta>(REMOTE_API.workspaces),

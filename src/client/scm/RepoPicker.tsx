@@ -15,7 +15,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api } from '../api.ts'
 import { normalizeRepoSubdir, repoSubdirOf, repoWorkdir } from '../../git-ops.ts'
-import { resolveRepoRoot } from './actions.ts'
+import { probeRepoRoot } from './actions.ts'
 import { IconButton, IconChevronRight, IconClose, IconFolder, IconRefresh, FolderIcon, MiniSpinner, useModalFocus } from '../vsc/kit.tsx'
 import { useExplorer } from '../store.tsx'
 
@@ -65,6 +65,9 @@ export function RepoPicker(props: {
   useEffect(() => {
     let cancelled = false
     setListing(true)
+    // D6-N5: a listing/typed-path error belongs to the directory it was
+    // raised in; navigating must not keep showing it over the new directory.
+    setError(undefined)
     setProbe({ kind: 'loading' })
     api.fileOp.list(props.alias, cwd).then(
       (entries) => {
@@ -84,12 +87,16 @@ export function RepoPicker(props: {
         setError(e instanceof Error ? e.message : String(e))
       },
     )
-    resolveRepoRoot(props.alias, cwd).then(
-      (found) => {
+    // D6-N5: probeRepoRoot keeps "not a repository" apart from "the probe
+    // failed" — resolveRepoRoot folds both into undefined, which showed a
+    // timeout/host failure as this directory not being a git repository.
+    probeRepoRoot(props.alias, cwd).then(
+      (probe) => {
         if (cancelled) return
-        if (found === undefined) setProbe({ kind: 'none' })
-        else if (found === cwd) setProbe({ kind: 'root' })
-        else setProbe({ kind: 'inside', subdir: repoSubdirOf(props.root, found) ?? found })
+        if (probe.kind === 'failed') setProbe({ kind: 'error', message: probe.error })
+        else if (probe.kind === 'none') setProbe({ kind: 'none' })
+        else if (probe.root === cwd) setProbe({ kind: 'root' })
+        else setProbe({ kind: 'inside', subdir: repoSubdirOf(props.root, probe.root) ?? probe.root })
       },
       (e: unknown) => {
         if (cancelled) return

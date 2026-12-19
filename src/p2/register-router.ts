@@ -18,8 +18,11 @@
  * construction until it succeeds rides out that cascade instead of dying
  * on the first collision.
  *
- * Only the registry-collision error is retried; anything else propagates
- * exactly as it would from a class plugin. Construction is side-effect free
+ * Only the registry-collision error is retried; anything else on the first
+ * (synchronous) attempt propagates exactly as it would from a class plugin,
+ * while on an async retry it is logged and retrying stops — a throw inside
+ * a timer callback would become an uncaughtException and kill the Host.
+ * Construction is side-effect free
  * when it throws (registration is the constructor's first act and the throw
  * happens before the registry write), so discarding the instance is safe.
  */
@@ -91,7 +94,16 @@ export function registerRouterService(
           safeLog(() => ctx.logger.error('dsh-remote-vs: service %s still held by the previous provider after %dms; registration keeps retrying in the background', name, escalateAfterMs))
         }
         const delay = Math.min(maxDelayMs, firstDelayMs * 2 ** (collisions - 1))
-        timer = setTimeout(attempt, delay)
+        timer = setTimeout(() => {
+          try {
+            attempt()
+          } catch (error) {
+            // Async retry path: the effect setup already returned, so there is
+            // no loader to fail the fiber through — throwing here would land
+            // in the event loop as an uncaughtException. Log and stop instead.
+            safeLog(() => ctx.logger.error('dsh-remote-vs: service %s registration retry failed: %s', name, error instanceof Error ? error.message : String(error)))
+          }
+        }, delay)
         timer.unref?.()
         return
       }

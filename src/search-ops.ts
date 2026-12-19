@@ -354,10 +354,10 @@ export function contentSearchCommand(dir: string, query: string, options: Conten
     `trap 'rm -rf "$d"' 0 1 2 15`,
     `if command -v rg >/dev/null 2>&1; then`,
     `  ${announce('rg')}`,
-    `  { ${rg} 2>"$d/err"; printf '%s' $? > "$d/st"; } | cut -c1-${lineChars} | head -n ${max + 1}`,
+    `  { ${rg} 2>"$d/err"; printf '%s' $? > "$d/st"; } | cut -c1-${lineChars + 1} | head -n ${max + 1}`,
     `else`,
     `  ${announce('grep')}`,
-    `  { ${grep} 2>"$d/err"; printf '%s' $? > "$d/st"; } | cut -c1-${lineChars} | head -n ${max + 1}`,
+    `  { ${grep} 2>"$d/err"; printf '%s' $? > "$d/st"; } | cut -c1-${lineChars + 1} | head -n ${max + 1}`,
     `fi`,
     `cat "$d/err" >&2`,
     `st=$(cat "$d/st" 2>/dev/null)`,
@@ -450,12 +450,16 @@ export function parseContentHits(
     if (colon <= 0) continue
     const line = Number(rest.slice(0, colon))
     if (!Number.isFinite(line) || line <= 0) continue
-    const text = rest.slice(colon + 1)
-    // Compare against the cap the command used. `cut -c1-N` keeps N characters,
-    // so a line of exactly N is only "possibly clipped" when it is the LAST
-    // field (there is nothing after it to prove otherwise); flag at N-1 to stay
-    // conservative, but against the CALLER's N.
-    if (text.length >= charCap - 1) linesClipped = true
+    let text = rest.slice(colon + 1)
+    // D4-N4: the command cuts one SENTINEL column past the cap (`cut -c1-N+1`),
+    // so the parser can tell "exactly N, complete" from "was longer, cut":
+    // only a line arriving LONGER than the cap was clipped, and it is trimmed
+    // back to the cap. The old `length >= N-1` flagged a complete 499-char
+    // line (cap 500) as clipped.
+    if (text.length > charCap) {
+      linesClipped = true
+      text = text.slice(0, charCap)
+    }
     if (hits.length >= max) {
       truncated = true
       break

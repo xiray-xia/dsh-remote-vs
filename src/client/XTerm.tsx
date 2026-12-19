@@ -124,8 +124,9 @@ export function XTerm(props: {
   focused?: boolean
   /**
    * Line typed into the fresh shell once its PTY reports ready (a menu entry's
-   * `cd`). Sent ONCE per mount: a reconnect is a new mount and thus a new shell,
-   * which correctly re-runs the line.
+   * `cd`). Sent ONCE per mount. The parent passes this only when the tab has
+   * no known session id (a fresh shell): a reattach remount receives none,
+   * so the line can never re-run inside a live shell whose cwd has moved.
    */
   initialInput?: string
   /** Translator for the right-click menu (copy / paste / select all). */
@@ -441,7 +442,8 @@ export function XTerm(props: {
      * 80x24 for its whole life. Sizes are only sent after `ready`.
      */
     let hostReady = false
-    /** The seeded line is typed at most once per mount (a reconnect re-mounts). */
+    /** The seeded line is typed at most once per mount; the parent only
+     *  passes one for a fresh shell, never for a reattach (see the prop doc). */
     let seeded = false
     let exitReported = false
     const reportExit = (code: number | null, message?: string): void => {

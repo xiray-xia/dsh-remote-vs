@@ -572,8 +572,14 @@ export function MonitorView(props: {
               <Fact
                 label={t('monitor.sockets')}
                 value={formatSockets(metrics.tcpCount, metrics.udpCount, unknown)}
-                title={processTitle}
-                detail={processTitle}
+              />
+              {/* The process/thread pair as a VISIBLE fact: it used to ride
+                  only on the sockets fact's title, unreachable to anyone who
+                  cannot hover. `monitor.procThreads` already words both
+                  counts (and the unknown placeholder for a missing half). */}
+              <Fact
+                label={t('proc.title')}
+                value={processTitle ?? unknown}
               />
             </div>
             <div className="rvs-monitor-sparks">

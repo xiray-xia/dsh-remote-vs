@@ -163,12 +163,24 @@ export declare function pickCached(platform: string, version?: string, expectedP
 export declare const PTC_BOOTSTRAP_PROTOCOL = 6;
 /** True when a cached helper build carries a compatible embedded PTC worker. */
 export declare function helperSupportsPtc(entry: HelperCacheEntry): boolean;
+/** True when the out-of-cache pins (or the explicit opt-in) trust this entry. */
+export declare function helperTrustedForPush(entry: HelperCacheEntry): boolean;
+/** All trusted PTC-capable cached builds for a platform, newest first. */
+export declare function listPtcHelpers(platform: string, dir?: string): HelperCacheEntry[];
 /**
  * Newest cached helper that can run the embedded PTC worker.
  *
  * The PTC helper connection pins this build (and its version path) separately
  * from the ordinary fs/sandbox connection, so an older deployed helper keeps
  * serving existing Remote sessions until their own reconnect.
+ *
+ * SEC-D1-N1: only TRUSTED builds are candidates — a vendored (content-pinned)
+ * build, or a self-built build the operator explicitly opted into. A newer
+ * unpinned self-built entry used to shadow the cached vendored build here,
+ * then fail in `pushHelper`'s pin check with no fallback, so Remote-PTC was
+ * dead despite a usable vendored helper sitting in the cache. A pin MISMATCH
+ * is excluded even under the opt-in (the upload path refuses it too), keeping
+ * the selection fail-closed without widening trust.
  */
 export declare function pickPtcHelper(platform: string, dir?: string): HelperCacheEntry | undefined;
 /**
@@ -235,10 +247,6 @@ export interface PushOptions {
      */
     preserveDeployOnFailure?: boolean;
 }
-/**
- * Run the version-aware push: probe -> resolve helper (or probe-bundle
- * fallback) -> compare -> skip or push -> write back.
- */
 export declare function pushPipeline(pool: RemotePool, store: RemoteStore, alias: string, opts?: PushOptions): Promise<PushReport>;
 /** Paths of one helper install attempt (absolute, probe-derived + whitelisted version). */
 export interface HelperInstallPaths {
