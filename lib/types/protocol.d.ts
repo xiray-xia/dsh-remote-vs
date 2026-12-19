@@ -33,7 +33,14 @@ export declare const REMOTE_API: {
     readonly download: "/api/dsh-remote/download";
     /** Streaming directory download: a remote `tar -czf -` of the directory. */
     readonly downloadDir: "/api/dsh-remote/download-dir";
-    /** Streaming multi-selection download: one remote tar of repeated `path` params. */
+    /**
+     * Streaming multi-selection download: ONE POSTed remote tar.
+     *
+     * The selection rides in the JSON body (`{alias, paths}`), never in the
+     * query: 100 entries with ~140-char paths built a ~17 KB request line that
+     * Node's default `maxHeaderSize` refused with 431 before the route ran
+     * (audit S-13). The URL therefore stays bare whatever the paths are.
+     */
     readonly downloadMany: "/api/dsh-remote/download-many";
     /** Cross-host transfer: copy a selection from one host to another's directory. */
     readonly transfer: "/api/dsh-remote/transfer";
@@ -77,11 +84,21 @@ export declare const REMOTE_API: {
 /** Methods the {@link REMOTE_API.workbench} route answers. */
 export type WorkbenchMethod = 'workbench.fleet' | 'workbench.message' | 'workbench.jobs' | 'workbench.jobsOutput' | 'workbench.jobsKill';
 /**
- * Most entries one multi-selection download may archive. The selection rides in
- * the request URL (one `path` param per entry), so this bounds both the archive
- * and the request line; a larger selection should download its folder instead.
+ * Most entries one multi-selection download may archive.
+ *
+ * The selection rides in the POST body (see {@link RemoteDownloadManyRequest}),
+ * so this bounds the archive members; the body itself is capped host-side
+ * (413 past the cap), which keeps the whole request bounded without putting
+ * the paths on the request line. A larger selection should download its
+ * folder instead.
  */
 export declare const MAX_SELECTION_DOWNLOAD = 100;
+/** Body of the multi-selection download POST: the host plus every selected path. */
+export interface RemoteDownloadManyRequest {
+    alias: string;
+    /** Absolute remote paths, at most {@link MAX_SELECTION_DOWNLOAD} of them. */
+    paths: string[];
+}
 /** Suggested/attachment file name for one multi-selection archive. */
 export declare function selectionDownloadName(count: number): string;
 /**
@@ -1592,9 +1609,13 @@ export interface TasksFleetResult {
     tasks: FleetTaskInfo[];
     /** False when the session has no Agent Teams board. */
     teamEnabled: boolean;
-    /** True when any list hit its host-side cap. */
+    /** True when any list hit a host-side cap (including the per-session message fold). */
     truncated: boolean;
-    /** Pre-cap number of messages; omitted by older hosts (client falls back to length). */
+    /**
+     * Pre-cap number of messages, including any dropped by the per-session
+     * fold cap before the family merge; omitted by older hosts (client falls
+     * back to length).
+     */
     messageTotal?: number;
     /** Pre-cap number of background task rows; omitted by older hosts. */
     taskTotal?: number;

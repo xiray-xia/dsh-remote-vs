@@ -860,7 +860,9 @@ export function DiffView(props: { tab: EditorTab; visible: boolean; offline?: bo
     const prompt = buildReviewPrompt({
       alias: store.alias,
       // The prompt describes THIS tab's diff, so it names the tab's repo.
-      root: tab.repoRoot ?? store.repoRoot ?? store.root,
+      // A session diff lives in its ledger repository, a git diff in the
+      // repository it was opened from; never the picker's current root.
+      root: tab.sessionDiff?.root ?? tab.repoRoot ?? store.root,
       rel: tab.rel,
       fullPath: tab.fullPath,
       scope: reviewScopeOf(tab.staged, tab.ref),

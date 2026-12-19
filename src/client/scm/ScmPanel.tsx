@@ -301,7 +301,13 @@ const ChangeRowView = memo(function ChangeRowView(props: ChangeRowProps): ReactN
       title={expandable ? `${entry.path}\n${t('scm.dirToggle')}` : `${entry.path}\n${t('scm.openHint')}`}
       onClick={activate}
       onContextMenu={(event) => actions.current.openMenu(event, entry)}
-      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') activate() }}
+      onKeyDown={(e) => {
+        // Inner controls (the stage/discard IconButtons) own their keys: a
+        // button Enter/Space must activate ONLY the button, not also bubble
+        // here and open the diff / expand the directory (D6-S6).
+        if (e.target !== e.currentTarget) return
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate() }
+      }}
     >
       {/* The chevron slot is reserved on EVERY row (11px), so a directory row
           and its files stay in one column instead of shifting by an icon. */}
@@ -1429,6 +1435,11 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
       {repoRoot !== undefined && store.gitError !== undefined && (
         <div className="rvs-banner error">{t('scm.refreshFailed')} {store.gitError}</div>
       )}
+      {/* A capped listing must not read as a complete one: counts and the
+          staged set below may be partial (D6-S4). */}
+      {repoRoot !== undefined && buckets.truncated === true && (
+        <div className="rvs-banner warn">{t('scm.statusTruncated')}</div>
+      )}
       <div className="rvs-scroll">
         {repoRoot === undefined && (
           <div className="rvs-empty">
@@ -1511,8 +1522,13 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
                   <IconUndo size={13} />
                 </button>
               </div>
-              {staged.length === 0 && changes.length > 0 && (
+              {staged.length === 0 && changes.length > 0 && !buckets.truncated && (
                 <div style={{ marginTop: 6, fontSize: 11, color: 'var(--rvs-fg3)' }}>{t('scm.commitNeedsStage')}</div>
+              )}
+              {/* Zero staged rows proves nothing on a truncated listing — the
+                  staged half may be exactly what the cap cut away (D6-S4). */}
+              {staged.length === 0 && buckets.truncated && (
+                <div style={{ marginTop: 6, fontSize: 11, color: 'var(--rvs-fg3)' }}>{t('scm.statusTruncated')}</div>
               )}
             </div>
 
@@ -1760,7 +1776,8 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
                                 ⤵
                               </IconButton>
                             )}
-                            {!branch.head && branch.remote === true && (
+                            {/* Publish belongs on LOCAL branches: a remote-tracking row's name is `origin/x`, and pushing it creates refs/remotes/... without ever setting an upstream (D6-S2). */}
+                            {branch.remote !== true && branch.upstream === '' && (
                               <IconButton
                                 title={t('scm.publish')}
                                 disabled={busy !== undefined}

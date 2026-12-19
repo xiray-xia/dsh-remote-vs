@@ -398,6 +398,12 @@ export declare class RemotePool {
      * explicitly trust the new key (S-01); a corrupt/unreadable pin is recorded
      * for guidance only and never becomes actionable. A matching key, a first-use
      * recording or `forget` clears the pending issue.
+     *
+     * Every verdict re-reads the store pin first (D2-08): `store.hostFingerprint`
+     * re-reads the shared file, so a sibling process's re-pin wins over this
+     * pool's memory copy — memory-first refused the sibling's just-trusted key
+     * forever, and the trust route then 409-staled against an issue whose `was`
+     * this pool could never move (a refresh-proof dead loop).
      */
     hostVerifierFor(alias: string): (key: Buffer) => boolean;
     /**

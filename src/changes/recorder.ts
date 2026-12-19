@@ -1455,8 +1455,18 @@ export class SessionChanges {
   private async refresh(ledger: Ledger): Promise<void> {
     if (ledger.disposed || ledger.root === '') return
     const scanStartedAt = Date.now()
+    const rootAtScan = ledger.root
     const scanned = await this.scanTracked(ledger)
-    if (ledger.disposed || scanned === undefined) return
+    if (ledger.disposed) return
+    if (scanned === undefined) {
+      // A failed scan still counts as an attempt: stamp `ledger.at` (the
+      // same stamp the failed-publish branches write) so `touch()` backs
+      // off for the self-heal window instead of rescanning on every poll
+      // (D7-05). A root move mid-scan yields `undefined` too, but then the
+      // mover's own refresh owns the new root — do not stamp over it.
+      if (ledger.root === rootAtScan) ledger.at = Date.now()
+      return
+    }
     // The root may have moved while the scan was in flight (the user picked
     // another repository directory). `scanTracked` reports the root its entries
     // belong to, so a mismatch means someone else owns the observation now —

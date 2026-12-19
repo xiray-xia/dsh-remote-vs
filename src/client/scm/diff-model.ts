@@ -158,10 +158,13 @@ export function buildDiffModel(input: DiffInput): DiffModel {
       if (paired !== undefined) {
         // Pure insertions that sit before this anchor line.
         while (j < paired) {
-          push({ old: '', new: newLines[j - 1] as string, oldNum: null, newNum: j, inNew: true, oldDel: false, newAdd: true })
+          push({ old: '', new: newLines[j - 1] ?? '', oldNum: null, newNum: j, inNew: true, oldDel: false, newAdd: true })
           j += 1
         }
-        const newText = newLines[paired - 1] as string
+        // `paired` comes from the diff's new-side numbering; a payload whose
+        // newText lost a trailing blank line (or any other shortfall) must
+        // degrade to an empty cell, not throw TypeError and lose the file.
+        const newText = newLines[paired - 1] ?? ''
         const changed = oldText.replace(/\r$/, '') !== newText.replace(/\r$/, '')
         push({
           old: oldText,

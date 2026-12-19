@@ -31,6 +31,8 @@ export interface StatusBuckets {
   ignored: string[]
   /** Badge count: staged + unstaged + untracked (conflicts excluded). */
   total: number
+  /** True when the listing was cut short (4000-entry or byte cap): counts are partial. */
+  truncated: boolean
 }
 
 /** True for a merge-conflict pair (UU/AA/DD/AU/UA/DU/UD). */
@@ -110,6 +112,9 @@ export function bucketStatus(detail: GitStatusDetail): StatusBuckets {
     // badge counts entries, and every entry is either staged, changed or
     // conflicted — exactly the three sections the panel renders.
     total: staged.length + merged.length + conflicts.length,
+    // The cap cuts the DETAIL, not the buckets: without carrying the flag
+    // here the panel read a truncated list as a complete one (D6-S4).
+    truncated: detail.truncated,
   }
 }
 

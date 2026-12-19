@@ -171,6 +171,15 @@ export interface TerminalRegistryOptions {
 export const TERMINAL_MAX_FRAME_BYTES = 1024 * 1024
 
 /**
+ * Input buffered while `pool.shell()` is still dialing (see `open`): the
+ * ceiling for the pre-connect queue, in UTF-16 code units. A cold dial
+ * takes seconds and the client's socket is already open, so keystrokes and
+ * a paste or two land here; past this bound further frames are dropped and
+ * the drop is announced on the terminal, never silent.
+ */
+const PRE_READY_INPUT_MAX_CHARS = 1024 * 1024
+
+/**
  * `WebSocket.OPEN` (RFC 6455 readyState 1).
  *
  * Used to detect a socket that closed while a shell was still being opened: the
@@ -194,10 +203,57 @@ export class TerminalSessionRegistry {
   /** Open a shell and attach the first socket. */
   async open(ws: WebSocket, alias: string, cols: number, rows: number): Promise<string> {
     const id = randomUUID().slice(0, 8)
+    // S-20: listen BEFORE dialing. The client socket is already open while
+    // `pool.shell()` connects (seconds on a cold connection), so anything
+    // typed meanwhile arrived at a socket with no `message` listener and
+    // was silently discarded. Buffer it here instead and flush it to the
+    // channel, in order, the moment the shell exists. `hookSocket` (called
+    // below) attaches the live handler; this one then stands down via
+    // `dialing` — it stays attached but ignores every later frame.
+    const preReadyInput: string[] = []
+    let preReadyChars = 0
+    let preReadyDropped = false
+    let preReadySize: { cols: number; rows: number } | undefined
+    let dialing = true
+    ws.on('message', (raw) => {
+      if (!dialing) return
+      const bytes = Array.isArray(raw) ? raw.reduce((total, part) => total + part.byteLength, 0) : raw.byteLength
+      if (bytes > TERMINAL_MAX_FRAME_BYTES) {
+        dialing = false
+        preReadyInput.length = 0
+        try {
+          ws.close(1009)
+        } catch {
+          // Already gone.
+        }
+        return
+      }
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(String(raw))
+      } catch {
+        return
+      }
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return
+      const frame = parsed as { t?: unknown; d?: unknown; cols?: unknown; rows?: unknown }
+      if (frame.t === 'in' && typeof frame.d === 'string') {
+        // Sticky: once the bound is hit the stream is truncated there — a
+        // later small frame must not jump over the dropped bytes.
+        if (preReadyDropped || preReadyChars + frame.d.length > PRE_READY_INPUT_MAX_CHARS) {
+          preReadyDropped = true
+          return
+        }
+        preReadyChars += frame.d.length
+        preReadyInput.push(frame.d)
+      } else if (frame.t === 'resize' && typeof frame.cols === 'number' && Number.isFinite(frame.cols) && typeof frame.rows === 'number' && Number.isFinite(frame.rows)) {
+        preReadySize = { cols: frame.cols, rows: frame.rows }
+      }
+    })
     let channel: ClientChannel
     try {
       channel = await this.pool.shell(alias, { cols, rows })
     } catch (error) {
+      dialing = false
       this.send(ws, { t: 'error', message: error instanceof Error ? error.message : String(error) })
       try {
         ws.close(1011)
@@ -253,7 +309,30 @@ export class TerminalSessionRegistry {
         }
       }
     })
+    // The shell exists now: the early listener above stands down, and every
+    // buffered frame is flushed to the channel in arrival order before
+    // `ready` goes out — so the client's seeded line (sent on `ready`)
+    // still lands after anything the user typed during the dial. This block
+    // is synchronous, so no live `in` frame can interleave with the flush.
+    dialing = false
+    if (preReadySize !== undefined) {
+      try {
+        channel.setWindow(preReadySize.rows, preReadySize.cols, 0, 0)
+      } catch {
+        // Resizing a closing channel: there is nothing left to size.
+      }
+    }
     this.hookSocket(session, ws)
+    for (const text of preReadyInput) {
+      try {
+        channel.write(text)
+      } catch {
+        // The channel is closing; the write has nowhere to go.
+      }
+    }
+    if (preReadyDropped) {
+      this.queueOut(session, '\r\n[dsh-remote] input typed while connecting exceeded the pre-connect buffer; excess was dropped\r\n')
+    }
     this.send(ws, { t: 'ready', id })
     return id
   }

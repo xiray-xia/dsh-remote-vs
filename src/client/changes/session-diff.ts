@@ -51,7 +51,7 @@ function splitLines(text: string): string[] {
  *
  * @param newText - 改后全文（远端当前内容；读不到时传 ''）。
  * @param hunks - Host 给的 hunk（按行号升序）。
- * @returns 改前全文（行之间用 `\n`，末尾不带换行；`''` = 改前没有内容）。
+ * @returns 改前全文（行之间用 `\n`；最后一行是空行时多带一个 `\n`，否则它会被下游 `splitLines` 吃掉；`''` = 改前没有内容）。
  */
 export function beforeTextOf(newText: string, hunks: readonly UnifiedHunk[]): string {
   const lines = splitLines(newText)
@@ -90,7 +90,12 @@ export function beforeTextOf(newText: string, hunks: readonly UnifiedHunk[]): st
     before.push(lines[cursor] as string)
     cursor += 1
   }
-  return before.join('\n')
+  const joined = before.join('\n')
+  // 尾空行也要保住：下游 `splitLines` 会把文本末尾单个空元素去掉，
+  // `['a', ''].join('\n')` 是 `'a\n'`，再 split 只剩 `['a']`——那行就丢了
+  // （且 hunk 里它的行号还在，投影时会读到 `undefined`）。多补一个 `\n`
+  // 后 `'a\n\n'` 正好 split 回 `['a', '']`。
+  return before[before.length - 1] === '' ? `${joined}\n` : joined
 }
 
 /**
@@ -135,7 +140,9 @@ export function sessionDiffPayload(
   return {
     diff: patch,
     oldText: beforeTextOf(newText, diff.hunks),
-    newText: splitLines(newText).join('\n'),
+    // 原样传：`splitLines(newText).join('\n')` 会把尾空行折叠掉（`'a\n\n'`
+    // 变 `'a\n'`），与 hunk 的 newNum 对不上，`buildDiffModel` 随即越界。
+    newText,
     unsupported: false,
   }
 }

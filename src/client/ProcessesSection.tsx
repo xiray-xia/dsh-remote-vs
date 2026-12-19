@@ -74,6 +74,9 @@ export function ProcessesSection(props: {
     setAlias(props.aliases[0] ?? '')
     setResult(undefined)
     setError(undefined)
+    // S-19: a manual refresh for the outgoing host may still be in flight;
+    // its finally must not (and does not) clear the spinner, so reset here.
+    setLoading(false)
   }, [props.aliases, alias])
 
   const load = useCallback(async (force = false, manual = false): Promise<void> => {
@@ -89,7 +92,9 @@ export function ProcessesSection(props: {
       setResult(next)
       setError(next.error)
     } catch (caught) {
-      if (!alive.current) return
+      // S-19: same stale-host guard as the success path — the outgoing
+      // host's failure must never paint under the newly selected one.
+      if (!alive.current || requested !== aliasRef.current) return
       setError(
         caught instanceof RemoteApiError && caught.status === 404
           ? t('proc.hostTooOld')
@@ -209,7 +214,7 @@ export function ProcessesSection(props: {
           <select
             className="rvs-select rvs-proc-host"
             value={alias}
-            onChange={(event) => { setAlias(event.target.value); setResult(undefined); setError(undefined) }}
+            onChange={(event) => { setAlias(event.target.value); setResult(undefined); setError(undefined); setLoading(false) }}
             aria-label={t('proc.host')}
           >
             {props.aliases.map(item => <option key={item} value={item}>{item}</option>)}

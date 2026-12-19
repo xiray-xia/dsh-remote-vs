@@ -275,7 +275,12 @@ export async function loadStatusDetail(alias: string, root: string, signal?: Abo
     background: true,
     ...(signal === undefined ? {} : { signal }),
   })
-  return parseStatusDetail(out.stdout)
+  const detail = parseStatusDetail(out.stdout)
+  // `head -c GIT_CAP` can cut on a clean record boundary, which the parser
+  // cannot see: stdout AT the byte cap means the listing was cut short.
+  return diffByteLength(out.stdout) >= GIT_CAP && !detail.truncated
+    ? { ...detail, truncated: true }
+    : detail
 }
 
 /**

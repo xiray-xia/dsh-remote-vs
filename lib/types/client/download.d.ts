@@ -47,10 +47,24 @@ export declare const FALLBACK_BUFFER_MAX_BYTES: number;
  * so the gate can pin the boundary without allocating 64 MiB.
  */
 export declare function fallbackPlan(declaredTotal: number | undefined): 'buffer' | 'handoff';
+/**
+ * Request shape beyond the URL.
+ *
+ * The multi-selection download POSTs its paths in the body (audit S-13), so
+ * the request line stays bounded however long they are. A non-GET init has
+ * no URL form and therefore cannot be handed off to the browser (see
+ * `saveViaFallback`).
+ */
+export interface DownloadFetchInit {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+}
 /** Hooks the runner uses for the progress panel and its cancel button. */
 export interface SaveOptions {
     onProgress?: (progress: DownloadProgress) => void;
     signal?: AbortSignal;
+    init?: DownloadFetchInit;
 }
 /** File name a remote POSIX path should be saved as. */
 export declare function downloadFileName(path: string): string;
@@ -66,8 +80,24 @@ export declare function downloadFileName(path: string): string;
 export declare function downloadUrl(alias: string, path: string): string;
 /** Same-origin URL of the streaming directory-archive route. */
 export declare function downloadDirUrl(alias: string, path: string): string;
-/** Same-origin URL of the multi-selection archive route (one `path` per entry). */
-export declare function downloadManyUrl(alias: string, paths: readonly string[]): string;
+/**
+ * Same-origin URL of the multi-selection archive route.
+ *
+ * Deliberately BARE — no alias, no paths. The selection POSTs in the body
+ * ({@link downloadManyRequest}): as a GET query, 100 long paths built a
+ * ~17 KB request line that Node refused with 431 before the route ran
+ * (audit S-13), whatever `MAX_SELECTION_DOWNLOAD` said.
+ */
+export declare function downloadManyUrl(): string;
+/**
+ * The multi-selection download as one POST: `{alias, paths}` in a JSON body,
+ * the same shape the `archive`/`transfer` routes already speak. The request
+ * line is the bare route whatever the paths are; the Host caps the body.
+ */
+export declare function downloadManyRequest(alias: string, paths: readonly string[]): {
+    url: string;
+    init: DownloadFetchInit;
+};
 /**
  * Hand one download to the browser (fallback when no save picker exists).
  *
@@ -95,5 +125,5 @@ export declare function saveRemoteUrl(href: string, fileName: string, options?: 
 export declare function saveRemoteFile(alias: string, path: string, options?: SaveOptions): Promise<DownloadOutcome>;
 /** Save one remote directory as a single `.tar.gz`. */
 export declare function saveRemoteDir(alias: string, path: string, options?: SaveOptions): Promise<DownloadOutcome>;
-/** Save several selected entries as one `.tar.gz` archive. */
+/** Save several selected entries as one `.tar.gz` archive (one POSTed request). */
 export declare function saveRemoteMany(alias: string, paths: readonly string[], options?: SaveOptions): Promise<DownloadOutcome>;

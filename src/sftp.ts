@@ -8,7 +8,7 @@ import { posix } from 'node:path'
 import type { OpenMode, SFTPWrapper, Stats } from 'ssh2'
 import type { RemotePool } from './pool.ts'
 import type { RemoteFileEntry, RemoteRead, RemoteWriteConflict, RemoteWriteResult } from './protocol.ts'
-import { DeadlineError } from './timeouts.ts'
+import { DEFAULT_WRITE_TIMEOUT_MS, DeadlineError } from './timeouts.ts'
 import {
   TransferCancelled,
   copyRemoteFile,
@@ -222,6 +222,8 @@ const PART_SWEEP_MAX_PER_DIR = 50
 /** Side-file name shape shared by `write` and `upload` (marker + 8 hex). */
 const PART_NAME_RE = /\.dsh-rvs\.part-[0-9a-f]{8}$/
 
+/** SFTP status code for EOF (a READ at/past the end of the file). */
+const SFTP_EOF = 1
 /** SFTP status code for "no such file or directory" (ssh2 sets `error.code`). */
 const SFTP_NO_SUCH_FILE = 2
 /** Generic SFTP failure — what OpenSSH returns for most non-ENOENT errors. */
@@ -303,6 +305,16 @@ export interface RemoteFilesOptions {
    * tests) keeps the pool's 60 s SFTP default instead of silently shortening it.
    */
   readTimeoutMs?: () => number
+  /**
+   * Effective absolute wall-clock backstop for one whole-file write.
+   *
+   * Absent keeps {@link DEFAULT_WRITE_TIMEOUT_MS} — the shared budget the
+   * client waits past (client/api.ts), so a slow-but-healthy save is no longer
+   * killed by the pool's generic 60 s SFTP default. A getter, like
+   * `readTimeoutMs`, so tests (and any future Host wiring) can inject a short
+   * budget without remounting.
+   */
+  writeTimeoutMs?: () => number
 }
 
 export class RemoteFiles {
@@ -418,7 +430,11 @@ export class RemoteFiles {
       }
       const window = Math.min(size, READ_CAP)
       const buffer = await readWindow(sftp, target.realPath, 0, window)
-      const truncated = size > READ_CAP
+      // Short of the window only when the file shrank between stat and read
+      // (readWindow loops over legal short READs and stops at a real EOF):
+      // the bytes are a prefix of some older version, so they must read as
+      // truncated — saving them back would silently drop the tail.
+      const truncated = size > READ_CAP || buffer.length < window
       // Strict UTF-8, not just NUL: GBK and friends carry no NUL, and the old
       // lossy decode to U+FFFD would be written back over the real bytes on
       // the first save. Invalid UTF-8 takes the same binary (read-only,
@@ -469,6 +485,11 @@ export class RemoteFiles {
   ): Promise<RemoteWriteResult> {
     const path = remotePath(file)
     const data = encoding === 'base64' ? Buffer.from(content, 'base64') : Buffer.from(content, 'utf8')
+    // The shared write budget (timeouts.ts): the pool's generic 60 s SFTP
+    // default used to kill slow-but-healthy saves while the client waited
+    // ~30 minutes for the same call. The client adds its allowances on top
+    // of this same constant, so the server's timeout error always wins.
+    const writeTimeoutMs = this.options.writeTimeoutMs?.() ?? DEFAULT_WRITE_TIMEOUT_MS
     return this.pool.withSftp(alias, async (sftp) => {
       /** Set once the target may be mid-swap: such failures are never reworded. */
       let replacing = false
@@ -551,7 +572,7 @@ export class RemoteFiles {
         if (partial !== undefined) this.activePartials.delete(dirKey(alias, partial))
       }
       return { size: writtenSize, mtime }
-    })
+    }, { timeoutMs: writeTimeoutMs })
   }
 
   /**
@@ -1109,11 +1130,24 @@ export class RemoteFiles {
       // instead — an existing level is the case this walk must tolerate, any
       // other failure rethrows the original status.
       if (code !== SFTP_FAILURE && code !== undefined) throw error
+      let attrs: Stats
       try {
-        await lstatAsync(sftp, path)
+        attrs = await lstatAsync(sftp, path)
       } catch {
         throw error
       }
+      // "Something is there" is not "the directory is there": lstat also
+      // succeeds for a same-name FILE, and tolerating that reported a mkdir
+      // success for a directory that was never created (the explorer even
+      // toasted "created"). Only a real directory counts — a symlink counts
+      // only when its target is one (`stat` follows it), so a symlinked path
+      // prefix keeps working.
+      if (isDir(attrs.mode)) return
+      if (isSymlink(attrs.mode)) {
+        const followed = await statAsync(sftp, path).catch(() => undefined)
+        if (followed !== undefined && isDir(followed.mode)) return
+      }
+      throw new Error(`not a directory: ${path}`)
     }
   }
 
@@ -1763,20 +1797,42 @@ function readWindow(sftp: SFTPWrapper, path: string, offset: number, length: num
         settle(null, Buffer.alloc(0))
         return
       }
-      try {
-        const buffer = Buffer.alloc(length)
-        sftp.read(handle, buffer, 0, length, offset, (readError, bytesRead, data) => {
-          if (readError !== undefined && readError !== null) {
-            settle(readError, undefined)
-            return
+      // Loop like readHandleFully: SFTP permits a READ to answer fewer bytes
+      // than asked without being at EOF, and trusting that one short reply
+      // silently truncated the editor's copy of the file (size still said
+      // the full length, truncated stayed false, and a save then wrote the
+      // prefix back over the whole file). A zero-byte answer (or an EOF
+      // status) is the real end: whatever is filled so far is the window,
+      // and the caller compares it against the requested length.
+      const buffer = Buffer.alloc(length)
+      void (async (): Promise<void> => {
+        let filled = 0
+        try {
+          while (filled < length) {
+            const count = await new Promise<number>((resolve, reject) => {
+              try {
+                sftp.read(handle, buffer.subarray(filled), 0, length - filled, offset + filled, (readError, bytesRead) => {
+                  if (readError !== undefined && readError !== null) {
+                    // An EOF status is the same real end as a zero-byte
+                    // answer (ssh2 normally folds it into bytesRead 0).
+                    if ((readError as { code?: number }).code === SFTP_EOF) resolve(0)
+                    else reject(readError)
+                    return
+                  }
+                  resolve(typeof bytesRead === 'number' ? bytesRead : 0)
+                })
+              } catch (error) {
+                reject(error)
+              }
+            })
+            if (count <= 0) break
+            filled += Math.min(count, length - filled)
           }
-          const count = typeof bytesRead === 'number' ? bytesRead : length
-          const end = Math.max(0, Math.min(count, data.length))
-          settle(null, data.subarray(0, end))
-        })
-      } catch (error) {
-        settle(error, undefined)
-      }
+          settle(null, buffer.subarray(0, filled))
+        } catch (error) {
+          settle(error, undefined)
+        }
+      })()
     })
   })
 }
@@ -2184,7 +2240,30 @@ function posixRename(sftp: SFTPWrapper, from: string, to: string): Promise<boole
  * collide with the next save's backup.
  */
 async function replaceFile(sftp: SFTPWrapper, partial: string, target: string): Promise<void> {
+  // A directory target is never replaceable by a file. Inspect it once,
+  // before either branch moves anything: a positively-identified directory
+  // is refused on BOTH branches, exactly like upload()'s own guard. (The
+  // posix-rename branch would fail safely on a real POSIX server, but the
+  // fallback below renames the TARGET aside first — and SFTP v3 happily
+  // renames a directory that way, so without this check the folder silently
+  // became `*.bak-<hex>`, never swept, while the transfer reported success.)
+  let targetAttrs: Stats | undefined
+  let inspectError: unknown
+  try {
+    targetAttrs = await lstatAsync(sftp, target)
+  } catch (error) {
+    if ((error as { code?: number }).code === SFTP_NO_SUCH_FILE) targetAttrs = undefined
+    else inspectError = error
+  }
+  if (targetAttrs !== undefined && isDir(targetAttrs.mode)) {
+    throw new Error(`not a file: ${target} is a directory`)
+  }
   if (await posixRename(sftp, partial, target)) return
+  // The fallback MOVES the target, so it may only run on a target we could
+  // inspect (a file, or proved absent above). Moving what we could not look
+  // at is how the directory got moved in the first place; the posix branch
+  // needs no such proof because rename(2) itself refuses file-over-directory.
+  if (inspectError !== undefined) throw inspectError
   const backup = `${target}.bak-${randomBytes(4).toString('hex')}`
   let hasBackup = false
   try {

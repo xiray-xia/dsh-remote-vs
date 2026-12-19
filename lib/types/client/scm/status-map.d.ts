@@ -29,6 +29,8 @@ export interface StatusBuckets {
     ignored: string[];
     /** Badge count: staged + unstaged + untracked (conflicts excluded). */
     total: number;
+    /** True when the listing was cut short (4000-entry or byte cap): counts are partial. */
+    truncated: boolean;
 }
 /** True for a merge-conflict pair (UU/AA/DD/AU/UA/DU/UD). */
 export declare function isConflictStatus(x: string, y: string): boolean;

@@ -15,6 +15,46 @@ function text(value: string): ContentBlock[] {
   return [{ type: 'text', text: value }]
 }
 
+/**
+ * Cancellation for tools whose callee has no cancel port (S-08). The DSH
+ * contract requires `execute` to observe `exec.signal`; `pool.exec` accepts
+ * that via `onCancel` (handled in `remoteExecTool`), but the SFTP surface
+ * (`RemoteFiles.list/read/write`) cannot interrupt an in-flight request.
+ * So these tools race the underlying promise against the signal: an abort
+ * settles the caller promptly and no later step in the tool runs, while the
+ * already-sent SFTP request continues in the background to its own deadline
+ * — we do not pretend it was interrupted. A pre-aborted signal throws before
+ * any underlying work starts.
+ */
+function abortError(toolName: string): Error {
+  const error = new Error(`${toolName} cancelled: exec.signal aborted`)
+  error.name = 'AbortError'
+  return error
+}
+
+function throwIfAborted(signal: AbortSignal | undefined, toolName: string): void {
+  if (signal?.aborted === true) throw abortError(toolName)
+}
+
+async function awaitWithAbort<T>(
+  work: Promise<T>,
+  signal: AbortSignal | undefined,
+  toolName: string,
+): Promise<T> {
+  if (signal === undefined) return work
+  throwIfAborted(signal, toolName)
+  let onAbort: (() => void) | undefined
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(abortError(toolName))
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+  try {
+    return await Promise.race([work, aborted])
+  } finally {
+    if (onAbort !== undefined) signal.removeEventListener('abort', onAbort)
+  }
+}
+
 /** Agent-facing host row (schema-strict projection of RemoteHostSummary). */
 export interface AgentHostRow {
   alias: string
@@ -194,7 +234,8 @@ export function remoteHostsTool(deps: RemoteToolsDeps): ReturnType<typeof define
       render: (args, value: { hosts?: AgentHostRow[] }) => text(renderHosts(value.hosts ?? [], args.query)),
     },
     isConcurrencySafe: () => true,
-    async execute(args) {
+    async execute(args, exec) {
+      throwIfAborted(exec?.signal, 'remote_hosts')
       const query = typeof args.query === 'string' && args.query !== '' ? args.query.toLowerCase() : undefined
       const hosts = deps.store.list()
         .map(h => deps.store.summarize(h))
@@ -213,8 +254,8 @@ export function remoteExecTool(deps: RemoteToolsDeps): ReturnType<typeof defineT
     name: 'remote_exec',
     description: 'Run a non-interactive shell command on a remote SSH host. stdout/stderr are returned verbatim (may carry secrets).',
     parameters: {
-      alias: { type: 'string', description: 'Host alias from remote_hosts.' },
-      command: { type: 'string', description: 'Shell command to run on the remote host.' },
+      alias: { type: 'string', required: true, description: 'Host alias from remote_hosts.' },
+      command: { type: 'string', required: true, description: 'Shell command to run on the remote host.' },
       timeoutMs: { type: 'number', description: `Timeout in ms (default 60000, max ${MAX_TIMEOUT_MS}).` },
     },
     output: {
@@ -233,25 +274,48 @@ export function remoteExecTool(deps: RemoteToolsDeps): ReturnType<typeof defineT
       },
       render: (_args, value: AgentExecOut) => text(renderExec({ ...value, exitCode: value.exitCode ?? null })),
     },
-    async execute(args) {
+    async execute(args, exec) {
       // One clamp for every exec surface: the HTTP routes use the same helper,
       // so the agent tool cannot drift below/above the Host's own limit.
       const timeoutMs = clampExecTimeout(args.timeoutMs)
-      const result = await deps.pool.exec(
-        args.alias as string,
-        args.command as string,
-        timeoutMs === undefined ? {} : { timeoutMs },
-      )
-      const out: AgentExecOut = {
-        success: result.success,
-        timedOut: result.timedOut,
-        stdout: result.stdout,
-        stderr: result.stderr,
-        durationMs: result.durationMs,
-        ...(result.exitCode !== null ? { exitCode: result.exitCode } : {}),
-        ...(result.error !== undefined ? { error: result.error } : {}),
+      /**
+       * Forward `exec.signal` to the pool's cancel handle (S-08). The pool
+       * registers `onCancel` repeatedly (early latch before any wait, then
+       * the channel-level handle in `runExec`); keep the latest handle and,
+       * if abort already fired (or fires later), call it. This latches late
+       * registrations too instead of dropping the channel-level kill.
+       */
+      const signal = exec?.signal
+      let cancelHandle: (() => void) | undefined
+      let abortRequested = signal?.aborted ?? false
+      const onAbort = (): void => {
+        abortRequested = true
+        cancelHandle?.()
       }
-      return out
+      if (signal !== undefined && !signal.aborted) {
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
+      try {
+        const result = await deps.pool.exec(args.alias, args.command, {
+          ...(timeoutMs === undefined ? {} : { timeoutMs }),
+          onCancel: (cancel) => {
+            cancelHandle = cancel
+            if (abortRequested) cancel()
+          },
+        })
+        const out: AgentExecOut = {
+          success: result.success,
+          timedOut: result.timedOut,
+          stdout: result.stdout,
+          stderr: result.stderr,
+          durationMs: result.durationMs,
+          ...(result.exitCode !== null ? { exitCode: result.exitCode } : {}),
+          ...(result.error !== undefined ? { error: result.error } : {}),
+        }
+        return out
+      } finally {
+        signal?.removeEventListener('abort', onAbort)
+      }
     },
   })
 }
@@ -261,8 +325,8 @@ export function remoteLsTool(deps: RemoteToolsDeps): ReturnType<typeof defineToo
     name: 'remote_ls',
     description: 'List one remote directory over SFTP (absolute POSIX path).',
     parameters: {
-      alias: { type: 'string', description: 'Host alias from remote_hosts.' },
-      path: { type: 'string', description: 'Absolute remote directory path.' },
+      alias: { type: 'string', required: true, description: 'Host alias from remote_hosts.' },
+      path: { type: 'string', required: true, description: 'Absolute remote directory path.' },
     },
     output: {
       schema: {
@@ -301,9 +365,10 @@ export function remoteLsTool(deps: RemoteToolsDeps): ReturnType<typeof defineToo
           .join('\n') || '(empty directory)',
       ),
     },
-    async execute(args) {
+    async execute(args, exec) {
+      throwIfAborted(exec?.signal, 'remote_ls')
       const files = new RemoteFiles(deps.pool)
-      return { entries: await files.list(args.alias as string, args.path as string) }
+      return { entries: await awaitWithAbort(files.list(args.alias, args.path), exec?.signal, 'remote_ls') }
     },
   })
 }
@@ -313,8 +378,8 @@ export function remoteReadTool(deps: RemoteToolsDeps): ReturnType<typeof defineT
     name: 'remote_read',
     description: 'Read a remote text file over SFTP (absolute POSIX path, first 8 MiB window). Refuses binary files.',
     parameters: {
-      alias: { type: 'string', description: 'Host alias from remote_hosts.' },
-      path: { type: 'string', description: 'Absolute remote file path.' },
+      alias: { type: 'string', required: true, description: 'Host alias from remote_hosts.' },
+      path: { type: 'string', required: true, description: 'Absolute remote file path.' },
     },
     output: {
       schema: {
@@ -330,9 +395,10 @@ export function remoteReadTool(deps: RemoteToolsDeps): ReturnType<typeof defineT
         (value.text ?? '') + (value.truncated === true ? '\n[... truncated: file exceeds 8 MiB ...]' : ''),
       ),
     },
-    async execute(args) {
+    async execute(args, exec) {
+      throwIfAborted(exec?.signal, 'remote_read')
       const files = new RemoteFiles(deps.pool)
-      const result = await files.read(args.alias as string, args.path as string)
+      const result = await awaitWithAbort(files.read(args.alias, args.path), exec?.signal, 'remote_read')
       if (result.binary) throw new Error('binary file: remote_read serves text only')
       return { size: result.size, truncated: result.truncated, text: result.text ?? '' }
     },
@@ -344,9 +410,9 @@ export function remoteWriteTool(deps: RemoteToolsDeps): ReturnType<typeof define
     name: 'remote_write',
     description: 'Write a remote text file over SFTP (absolute POSIX path, creates parent dirs). Overwrites without confirmation.',
     parameters: {
-      alias: { type: 'string', description: 'Host alias from remote_hosts.' },
-      path: { type: 'string', description: 'Absolute remote file path.' },
-      content: { type: 'string', description: 'UTF-8 text content to write.' },
+      alias: { type: 'string', required: true, description: 'Host alias from remote_hosts.' },
+      path: { type: 'string', required: true, description: 'Absolute remote file path.' },
+      content: { type: 'string', required: true, description: 'UTF-8 text content to write.' },
     },
     output: {
       schema: {
@@ -358,9 +424,10 @@ export function remoteWriteTool(deps: RemoteToolsDeps): ReturnType<typeof define
       },
       render: (_args, value: { size?: number }) => text(`wrote ${value.size ?? 0} bytes`),
     },
-    async execute(args) {
+    async execute(args, exec) {
+      throwIfAborted(exec?.signal, 'remote_write')
       const files = new RemoteFiles(deps.pool)
-      const written = await files.write(args.alias as string, args.path as string, args.content as string, 'utf8')
+      const written = await awaitWithAbort(files.write(args.alias, args.path, args.content, 'utf8'), exec?.signal, 'remote_write')
       /**
        * Exactly the declared shape. `write` also reports the version it left
        * behind (the editor's save guard reads it), but the model has no use for

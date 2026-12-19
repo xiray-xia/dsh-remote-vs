@@ -1,6 +1,15 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { SpillStore } from '@deepseek-ai/dsh-spill';
 import type { SaveTextSpill, SpillRef } from '@deepseek-ai/dsh-spill';
+import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox';
+/**
+ * The policy every remote spill write runs under: `workspace-write` fenced
+ * to the spill directory itself. The spill artifact is Host-side state, and
+ * sandbox policies are priced PER CALL — mirroring the deployment mode here
+ * meant a read-only default made the helper fence reject every spill write,
+ * after which the caller silently kept the oversized result inline.
+ */
+export declare function spillWritePolicy(dir: string): SandboxExecutionPolicy;
 export declare class TransparentSpillStore extends SpillStore {
     static inject: string[];
     /** Hosts already TTL-swept by THIS process (one `find` per host, not per spill). */
@@ -12,8 +21,6 @@ export declare class TransparentSpillStore extends SpillStore {
     private get remote();
     private effective;
     saveText(input: SaveTextSpill): Promise<SpillRef>;
-    /** Explicit remote policy: mirrored mode, spill dir as the fence root. */
-    private policyFor;
     /**
      * Sweep one host's spill root once per process.
      *

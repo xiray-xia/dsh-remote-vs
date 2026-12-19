@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { SpillStore, SpillLocator } from '@deepseek-ai/dsh-spill'
 import type { SaveTextSpill, SpillRef } from '@deepseek-ai/dsh-spill'
-import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
+import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
 import { serviceOf, type RemoteWorlds, type WorldRoute } from './worlds.ts'
 import { runBestEffort, sessionSpillDir, spillTtlDays } from './spill-retention.ts'
 import { registerRouterService } from './register-router.ts'
@@ -26,6 +26,17 @@ const TRACKED_SESSIONS_CAP = 200
 function safeName(suggested: string): string {
   const base = suggested.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 64)
   return `${base === '' ? 'spill' : base}-${randomUUID().slice(0, 8)}.txt`
+}
+
+/**
+ * The policy every remote spill write runs under: `workspace-write` fenced
+ * to the spill directory itself. The spill artifact is Host-side state, and
+ * sandbox policies are priced PER CALL — mirroring the deployment mode here
+ * meant a read-only default made the helper fence reject every spill write,
+ * after which the caller silently kept the oversized result inline.
+ */
+export function spillWritePolicy(dir: string): SandboxExecutionPolicy {
+  return { mode: 'workspace-write', workspaceRoot: dir }
 }
 
 /** One remote spill directory this process wrote, kept for the dispose prune. */
@@ -90,7 +101,7 @@ export class TransparentSpillStore extends SpillStore {
     const name = safeName(input.suggestedName ?? 'spill.txt')
     const fullPath = `${dir}/${name}`
     const target = await fs.resolve(fullPath, {})
-    await fs.writeText(target, input.content, { kind: 'createIfAbsent' }, undefined, this.policyFor(dir))
+    await fs.writeText(target, input.content, { kind: 'createIfAbsent' }, undefined, spillWritePolicy(dir))
     this.remember(String(input.owner.sessionId), route.alias, dir)
     const bytes = Buffer.byteLength(input.content, 'utf8')
     return {
@@ -98,22 +109,6 @@ export class TransparentSpillStore extends SpillStore {
       bytes,
       retrievalHint: `remote spill on ${route.alias} (${bytes} bytes); read ${fullPath} with the read tool in this session`,
     }
-  }
-
-  /** Explicit remote policy: mirrored mode, spill dir as the fence root. */
-  private policyFor(dir: string): SandboxExecutionPolicy {
-    let mode: SandboxMode = 'danger-full-access'
-    try {
-      // Soft read (router executes under caller shadow; never wait, never throw).
-      const svc = this.ctx.get('sandboxPolicy') as { resolve?: () => { mode?: unknown } } | undefined
-      const resolved = svc?.resolve?.()?.mode
-      if (resolved === 'read-only' || resolved === 'workspace-write' || resolved === 'danger-full-access') {
-        mode = resolved
-      }
-    } catch {
-      // Fall through to the permissive default.
-    }
-    return { mode, workspaceRoot: dir }
   }
 
   /**

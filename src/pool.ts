@@ -1119,6 +1119,12 @@ export class RemotePool {
    * explicitly trust the new key (S-01); a corrupt/unreadable pin is recorded
    * for guidance only and never becomes actionable. A matching key, a first-use
    * recording or `forget` clears the pending issue.
+   *
+   * Every verdict re-reads the store pin first (D2-08): `store.hostFingerprint`
+   * re-reads the shared file, so a sibling process's re-pin wins over this
+   * pool's memory copy — memory-first refused the sibling's just-trusted key
+   * forever, and the trust route then 409-staled against an issue whose `was`
+   * this pool could never move (a refresh-proof dead loop).
    */
   hostVerifierFor(alias: string): (key: Buffer) => boolean {
     const generation = this.dropGenerations.get(alias) ?? 0
@@ -1143,23 +1149,24 @@ export class RemotePool {
         return false
       }
       const fingerprint = createHash('sha256').update(key).digest('base64')
-      // A miss in memory may still be recorded in the store (written by this
-      // pool before a restart — seeded above — or by a sibling process
-      // sharing the store file), so consult it before calling this "first use".
-      let known = this.hostKeys.get(alias)
-      if (known === undefined) {
-        const stored = this.readStoredFingerprint(alias)
-        if (stored.state === 'unreadable') {
-          this.keyIssues.set(alias, { kind: 'unreadable', at: Date.now() })
-          console.warn(`[dsh-remote-vs] refusing ${alias}: its pinned host key cannot be read (${stored.error}); fix ${this.storePathForLog()} instead of trusting a changed key`)
-          return false
-        }
-        if (stored.state === 'pinned') {
-          known = stored.fingerprint
-          // Do not cache a corrupt marker: re-reading it each dial keeps the
-          // refusal while letting a repaired store file clear it without a restart.
-          if (known !== CORRUPT_HOST_FINGERPRINT) this.hostKeys.set(alias, known)
-        }
+      // The store is authoritative on EVERY verdict (D2-08) — see the doc
+      // above. The memory copy remains only as the fallback for a store with
+      // NO pin: a first-use write whose persist failed degrades to in-memory
+      // TOFU (still judging), as does a store stand-in without the pin API.
+      const stored = this.readStoredFingerprint(alias)
+      if (stored.state === 'unreadable') {
+        this.keyIssues.set(alias, { kind: 'unreadable', at: Date.now() })
+        console.warn(`[dsh-remote-vs] refusing ${alias}: its pinned host key cannot be read (${stored.error}); fix ${this.storePathForLog()} instead of trusting a changed key`)
+        return false
+      }
+      let known: string | undefined
+      if (stored.state === 'pinned') {
+        known = stored.fingerprint
+        // Do not cache a corrupt marker: re-reading it each dial keeps the
+        // refusal while letting a repaired store file clear it without a restart.
+        if (known !== CORRUPT_HOST_FINGERPRINT) this.hostKeys.set(alias, known)
+      } else {
+        known = this.hostKeys.get(alias)
       }
       if (known === undefined) {
         this.hostKeys.set(alias, fingerprint)
@@ -2498,7 +2505,15 @@ export class RemotePool {
      */
     let conn: Client
     let dedicated = opts.dedicated !== false
-    if (dedicated && this.forwardCoolingDown(alias)) dedicated = false
+    // A pooled dedicated connection is EXEMPT from the cooldown (D2-03,
+    // mirroring `acquireMonitor`/`acquireProc` and `acquireSftp` below): the
+    // cooldown only says "do not pay another dial now" — an abandoned dial
+    // may have succeeded after its deadline, and `acquireForward` then returns
+    // the pooled link at once (and clears the cooldown), instead of idling an
+    // open connection for the full window.
+    const pooledForward = this.forwardConns.get(alias)
+    const pooledForwardReady = pooledForward !== undefined && pooledForward.connecting === undefined
+    if (dedicated && !pooledForwardReady && this.forwardCoolingDown(alias)) dedicated = false
     if (dedicated && this.forwardConns.get(alias)?.connecting !== undefined) dedicated = false
     if (dedicated) {
       try {
@@ -3593,7 +3608,16 @@ export class RemotePool {
    * failure and `acquire` reports it as one).
    */
   private async acquireSftp(alias: string): Promise<{ conn: Client; lane: SftpLane }> {
-    if (!this.sftpCoolingDown(alias)) {
+    // A dedicated connection that is already POOLED is used even inside the
+    // cooldown (D2-03, mirroring `acquireMonitor`/`acquireProc`): the
+    // cooldown only says "do not pay another dial now" — an abandoned dial
+    // may have succeeded after its deadline, and idling it for the full
+    // window would leave `sftpFallback` set next to an open dedicated link.
+    // `acquireIn` returns the pooled connection at once below, and the
+    // success path clears blocked + fallback exactly as a fresh dial does.
+    const pooled = this.sftpConns.get(alias)
+    const pooledReady = pooled !== undefined && pooled.connecting === undefined
+    if (!this.sftpCoolingDown(alias) || pooledReady) {
       const dialing = this.acquireIn(this.sftpConns, alias, true)
       try {
         const conn = await withDeadline(

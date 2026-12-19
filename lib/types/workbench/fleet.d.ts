@@ -50,7 +50,7 @@ import type { TasksFleetResult, TasksMessageResult } from '../protocol.ts';
  * fold them into `TasksFleetResult` when the wire contract next changes.
  */
 export interface FleetSnapshot extends TasksFleetResult {
-    /** Messages across the family BEFORE the `MAX_MESSAGES` slice. */
+    /** Messages across the family BEFORE every cap (per-session fold and `MAX_MESSAGES`). */
     messageTotal?: number;
     /** Team tasks BEFORE the `MAX_TASKS` slice. */
     taskTotal?: number;

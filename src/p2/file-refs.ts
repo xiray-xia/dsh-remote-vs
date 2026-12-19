@@ -23,6 +23,7 @@
  * No ctx reads inside (explicit deps only) so the router owns all service
  * visibility concerns and this module stays unit-testable.
  */
+import { StringDecoder } from 'node:string_decoder'
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import type { FileReferenceCandidate } from '@deepseek-ai/dsh-file-reference'
 import type {
@@ -347,8 +348,13 @@ export class RemoteFileSearch {
         }
         signal.addEventListener('abort', onAbort, { once: true })
         try {
+          // Streamed UTF-8: ssh2 chunk boundaries need not fall on code-point
+          // boundaries, so each chunk is decoded through a StringDecoder that
+          // holds an incomplete trailing sequence over to the next chunk
+          // (per-chunk toString turned split characters into U+FFFD paths).
+          const decoder = new StringDecoder('utf8')
           for await (const chunk of stdout) {
-            const text = carry + (typeof chunk === 'string' ? chunk : Buffer.from(chunk as Uint8Array).toString('utf8'))
+            const text = carry + (typeof chunk === 'string' ? chunk : decoder.write(Buffer.from(chunk as Uint8Array)))
             const parts = text.split('\n')
             carry = parts.pop() ?? ''
             for (const line of parts) {
@@ -367,9 +373,15 @@ export class RemoteFileSearch {
             }
             if (cappedBy !== undefined) break
           }
-          if (cappedBy === undefined && carry !== '') {
-            if (lines.length < REMOTE_FILE_SEARCH_MAX_ENTRIES && bytes <= RG_OUTPUT_MAX_BYTES) {
-              lines.push(carry.endsWith('\r') ? carry.slice(0, -1) : carry)
+          if (cappedBy === undefined) {
+            // Flush the decoder: bytes held back as an incomplete sequence at
+            // EOF surface here (as U+FFFD) instead of being lost.
+            const tail = decoder.end()
+            if (tail !== '') carry += tail
+            if (carry !== '') {
+              if (lines.length < REMOTE_FILE_SEARCH_MAX_ENTRIES && bytes <= RG_OUTPUT_MAX_BYTES) {
+                lines.push(carry.endsWith('\r') ? carry.slice(0, -1) : carry)
+              }
             }
           }
         } finally {

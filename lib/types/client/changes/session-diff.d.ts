@@ -39,7 +39,7 @@ export declare function canShowChangeDiff(file: Pick<RemoteChangedFile, 'binary'
  *
  * @param newText - 改后全文（远端当前内容；读不到时传 ''）。
  * @param hunks - Host 给的 hunk（按行号升序）。
- * @returns 改前全文（行之间用 `\n`，末尾不带换行；`''` = 改前没有内容）。
+ * @returns 改前全文（行之间用 `\n`；最后一行是空行时多带一个 `\n`，否则它会被下游 `splitLines` 吃掉；`''` = 改前没有内容）。
  */
 export declare function beforeTextOf(newText: string, hunks: readonly UnifiedHunk[]): string;
 /**

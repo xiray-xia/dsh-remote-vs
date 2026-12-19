@@ -14,7 +14,7 @@
  * unreadable path shows the Host's real error instead of an empty saved file.
  */
 
-import { REMOTE_API, selectionDownloadName } from '../protocol.ts'
+import { REMOTE_API, selectionDownloadName, type RemoteDownloadManyRequest } from '../protocol.ts'
 
 /** What one download attempt ended as. */
 export type DownloadOutcome =
@@ -56,10 +56,25 @@ export function fallbackPlan(declaredTotal: number | undefined): 'buffer' | 'han
   return declaredTotal !== undefined && declaredTotal > FALLBACK_BUFFER_MAX_BYTES ? 'handoff' : 'buffer'
 }
 
+/**
+ * Request shape beyond the URL.
+ *
+ * The multi-selection download POSTs its paths in the body (audit S-13), so
+ * the request line stays bounded however long they are. A non-GET init has
+ * no URL form and therefore cannot be handed off to the browser (see
+ * `saveViaFallback`).
+ */
+export interface DownloadFetchInit {
+  method?: string
+  headers?: Record<string, string>
+  body?: string
+}
+
 /** Hooks the runner uses for the progress panel and its cancel button. */
 export interface SaveOptions {
   onProgress?: (progress: DownloadProgress) => void
   signal?: AbortSignal
+  init?: DownloadFetchInit
 }
 
 /** The writable file the save picker hands back (FileSystemWritableFileStream). */
@@ -104,11 +119,29 @@ export function downloadDirUrl(alias: string, path: string): string {
   return `${REMOTE_API.downloadDir}?${new URLSearchParams({ alias, path }).toString()}`
 }
 
-/** Same-origin URL of the multi-selection archive route (one `path` per entry). */
-export function downloadManyUrl(alias: string, paths: readonly string[]): string {
-  const query = new URLSearchParams({ alias })
-  for (const path of paths) query.append('path', path)
-  return `${REMOTE_API.downloadMany}?${query.toString()}`
+/**
+ * Same-origin URL of the multi-selection archive route.
+ *
+ * Deliberately BARE — no alias, no paths. The selection POSTs in the body
+ * ({@link downloadManyRequest}): as a GET query, 100 long paths built a
+ * ~17 KB request line that Node refused with 431 before the route ran
+ * (audit S-13), whatever `MAX_SELECTION_DOWNLOAD` said.
+ */
+export function downloadManyUrl(): string {
+  return REMOTE_API.downloadMany
+}
+
+/**
+ * The multi-selection download as one POST: `{alias, paths}` in a JSON body,
+ * the same shape the `archive`/`transfer` routes already speak. The request
+ * line is the bare route whatever the paths are; the Host caps the body.
+ */
+export function downloadManyRequest(alias: string, paths: readonly string[]): { url: string; init: DownloadFetchInit } {
+  const request: RemoteDownloadManyRequest = { alias, paths: [...paths] }
+  return {
+    url: downloadManyUrl(),
+    init: { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(request) },
+  }
 }
 
 /**
@@ -130,6 +163,11 @@ export function triggerDownload(href: string, fileName: string): void {
   } finally {
     anchor.remove()
   }
+}
+
+/** fetch init for one save: the caller's request shape plus the cancel signal. */
+function fetchInitOf(options: SaveOptions): DownloadFetchInit & { signal?: AbortSignal } {
+  return { ...(options.init ?? {}), ...(options.signal === undefined ? {} : { signal: options.signal }) }
 }
 
 /** An error shaped like the one `AbortSignal` consumers expect. */
@@ -179,16 +217,29 @@ async function saveViaFallback(href: string, fileName: string, options: SaveOpti
   // narrow the optional chain and make every later comparison look impossible.
   const cancelled = (): boolean => signal?.aborted === true
   if (cancelled()) throw abortError()
+  const method = (options.init?.method ?? 'GET').toUpperCase()
+  /**
+   * Hand the transfer to the browser by URL — possible only for a GET. A
+   * POST (the multi-selection download) has no URL form: clicking one would
+   * issue a GET the route refuses, so the fallback fails honestly instead
+   * of handing off a doomed request (S-13).
+   */
+  const handOff = (): DownloadOutcome => {
+    if (method !== 'GET') {
+      throw new Error('download exceeds this browser buffer and a POSTed selection cannot be handed off as a URL')
+    }
+    triggerDownload(href, fileName)
+    return 'handedOff'
+  }
   const canFetch = typeof fetch === 'function'
   const canSaveBytes = canFetch && typeof URL !== 'undefined'
     && typeof URL.createObjectURL === 'function' && typeof Blob !== 'undefined'
   if (!canSaveBytes) {
-    triggerDownload(href, fileName)
-    return 'handedOff'
+    return handOff()
   }
   let response: Response
   try {
-    response = await fetch(href, signal === undefined ? undefined : { signal })
+    response = await fetch(href, fetchInitOf(options))
   } catch (error) {
     if (cancelled()) throw abortError()
     throw error
@@ -207,8 +258,7 @@ async function saveViaFallback(href: string, fileName: string, options: SaveOpti
     } catch {
       // Already gone.
     }
-    triggerDownload(href, fileName)
-    return 'handedOff'
+    return handOff()
   }
   const chunks: Uint8Array[] = []
   let loaded = 0
@@ -228,8 +278,7 @@ async function saveViaFallback(href: string, fileName: string, options: SaveOpti
         } catch {
           // Already gone.
         }
-        triggerDownload(href, fileName)
-        return 'handedOff'
+        return handOff()
       }
       chunks.push(value)
       options.onProgress?.({ loaded, ...(declared === undefined ? {} : { total: declared }) })
@@ -287,7 +336,7 @@ export async function saveRemoteUrl(href: string, fileName: string, options: Sav
   const signal = options.signal
   let response: Response
   try {
-    response = await fetch(href, signal === undefined ? undefined : { signal })
+    response = await fetch(href, fetchInitOf(options))
   } catch (error) {
     await discard(handle)
     throw error
@@ -342,7 +391,8 @@ export function saveRemoteDir(alias: string, path: string, options: SaveOptions 
   return saveRemoteUrl(downloadDirUrl(alias, path), `${name}.tar.gz`, options)
 }
 
-/** Save several selected entries as one `.tar.gz` archive. */
+/** Save several selected entries as one `.tar.gz` archive (one POSTed request). */
 export function saveRemoteMany(alias: string, paths: readonly string[], options: SaveOptions = {}): Promise<DownloadOutcome> {
-  return saveRemoteUrl(downloadManyUrl(alias, paths), selectionDownloadName(paths.length), options)
+  const request = downloadManyRequest(alias, paths)
+  return saveRemoteUrl(request.url, selectionDownloadName(paths.length), { ...options, init: request.init })
 }

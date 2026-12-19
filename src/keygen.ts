@@ -4,15 +4,50 @@
  * to the remote ~/.ssh/authorized_keys over the password connection, and the
  * store entry flips to key auth with the managed keyPath.
  */
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
-import { chmodSync, existsSync, readFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { keysDir, ensurePrivateDir } from './paths.ts'
 import type { RemotePool } from './pool.ts'
 import type { RemoteStore } from './store.ts'
 
-const execFileAsync = promisify(execFile)
+/**
+ * Budget for one local ssh-keygen invocation. ssh-keygen is sub-second here;
+ * the timeout is a backstop so a prompt we did not foresee (a passphrased
+ * private half, a locked file) fails loudly instead of parking bootstrap
+ * forever. `stdio[0]: 'ignore'` additionally hands the child a null stdin,
+ * so an overwrite prompt can never wait on a pipe nobody writes to (D2-05).
+ *
+ * A `spawn` wrapper rather than `execFile` because the execFile option types
+ * admit neither `stdio` nor `input`, and null stdin is the load-bearing half
+ * of the fix: with an inherited pipe stdin ssh-keygen's overwrite prompt
+ * waits forever (the original D2-05 hang).
+ */
+const SSH_KEYGEN_TIMEOUT_MS = 10_000
+
+function runSshKeygen(args: string[]): Promise<{ stdout: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('ssh-keygen', args, {
+      timeout: SSH_KEYGEN_TIMEOUT_MS,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => { stdout += chunk })
+    child.stderr.setEncoding('utf8')
+    child.stderr.on('data', (chunk: string) => { stderr += chunk })
+    child.on('error', reject)
+    child.on('close', (code, signal) => {
+      if (code === 0) {
+        resolve({ stdout })
+        return
+      }
+      const detail = stderr.trim() !== '' ? `: ${stderr.trim()}` : ''
+      reject(new Error(signal !== null ? `ssh-keygen killed by ${signal}${detail}` : `ssh-keygen exited with code ${String(code)}${detail}`))
+    })
+  })
+}
 
 export interface BootstrapResult {
   alias: string
@@ -68,9 +103,31 @@ export async function ensureKeypair(alias: string, dir: string = keysDir()): Pro
   ensurePrivateDir(dir)
   const privatePath = join(dir, alias)
   const publicPath = `${privatePath}.pub`
-  if (!existsSync(privatePath) || !existsSync(publicPath)) {
+  const hasPrivate = existsSync(privatePath)
+  const hasPublic = existsSync(publicPath)
+  if (hasPrivate && !hasPublic) {
+    // Half a keypair (D2-05): EXPORT the public half from the surviving
+    // private key. Re-running key GENERATION here debts on ssh-keygen's
+    // "already exists. Overwrite (y/n)?" prompt over an inherited stdin pipe
+    // with no timeout — the bootstrap hung forever. `-y` never prompts for a
+    // passphrase-less managed key, preserves the exact key material (a key
+    // already installed remotely keeps working), and is bounded above.
+    let exported: string
     try {
-      await execFileAsync('ssh-keygen', ['-t', 'ed25519', '-f', privatePath, '-N', '', '-C', `dsh-remote-vs/${alias}`])
+      const { stdout } = await runSshKeygen(['-y', '-f', privatePath])
+      exported = formatPublicKey(stdout, alias)
+    } catch (error) {
+      throw new Error(
+        `ssh-keygen -y failed (cannot export the public key from ${privatePath}; delete the half keypair and retry): ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+    writeFileSync(publicPath, `${exported}\n`)
+  } else if (!hasPrivate) {
+    // No private half: a lone `.pub` is worthless (and generation would ask
+    // to overwrite it), so remove it and generate a fresh pair.
+    if (hasPublic) rmSync(publicPath, { force: true })
+    try {
+      await runSshKeygen(['-t', 'ed25519', '-f', privatePath, '-N', '', '-C', `dsh-remote-vs/${alias}`])
     } catch (error) {
       throw new Error(
         `ssh-keygen failed (required for key bootstrap): ${error instanceof Error ? error.message : String(error)}`,

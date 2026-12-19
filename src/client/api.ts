@@ -40,7 +40,7 @@ import {
   type RemoteWriteConflict,
   type RemoteWriteResult,
 } from '../protocol.ts'
-import { DEFAULT_TIMEOUTS, clientDeadlineFor, normalizeTimeouts, timeoutSeconds } from '../timeouts.ts'
+import { DEFAULT_TIMEOUTS, DEFAULT_WRITE_TIMEOUT_MS, clientDeadlineFor, normalizeTimeouts, timeoutSeconds } from '../timeouts.ts'
 import { activeConnectionAlias, connectionStateOf, isConnectionFailure, noteConnectionFailure } from './connection.ts'
 import { detectLang, makeT } from './i18n.ts'
 import { dispatchHostNotices } from './notices.ts'
@@ -307,14 +307,17 @@ const ARCHIVE_CLIENT_DEADLINE_MS = execClientDeadlineMs(600_000)
 const DEPLOY_PUSH_CLIENT_DEADLINE_MS = clientDeadlineForServerBudget(300_000, EXEC_PROBE_ALLOWANCE_MS)
 
 /**
- * Client wait for one file WRITE (editor save): server-side the write is
- * only idle-bounded — steady progress keeps it alive indefinitely — so the
- * 225 s `files` tier would cut a legitimate save on a thin link mid-flight.
- * Writes instead get the outer Host bound (+ pre-budget allowance); the
- * side-file + rename protocol means any failure still leaves the original
- * file intact. Metadata ops (mkdir/rm/rename) stay on the tier.
+ * Client wait for one file WRITE (editor save).
+ *
+ * The server budget is the shared {@link DEFAULT_WRITE_TIMEOUT_MS} (timeouts.ts
+ * is the single source; sftp.write passes exactly it to the pool), and this
+ * client wait adds the queue/open allowances on top, so the server's own
+ * timeout error always wins instead of this generic deadline. The 225 s
+ * `files` tier would cut a legitimate save on a thin link mid-flight, so
+ * writes do not ride it; metadata ops (mkdir/rm/rename) still do. The
+ * side-file + rename protocol means any failure leaves the original intact.
  */
-const FILE_WRITE_CLIENT_DEADLINE_MS = sftpClientDeadlineMs(1_800_000)
+const FILE_WRITE_CLIENT_DEADLINE_MS = sftpClientDeadlineMs(DEFAULT_WRITE_TIMEOUT_MS)
 
 /**
  * Combine a caller signal with a self-imposed deadline.

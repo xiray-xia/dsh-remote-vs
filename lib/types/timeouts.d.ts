@@ -68,6 +68,21 @@ export declare const DEFAULT_NETWORK_TIMEOUT_MS = 1200000;
 /** Default for one SFTP file read (editor, diff sides, document preview). */
 export declare const DEFAULT_READ_TIMEOUT_MS = 120000;
 /**
+ * Absolute wall-clock backstop for one whole-file write (editor save /
+ * `remote_write`), in milliseconds — the single source both halves read.
+ *
+ * The client waits this long PLUS its queue/open allowances
+ * (`sftpClientDeadlineMs(DEFAULT_WRITE_TIMEOUT_MS)` in client/api.ts), so the
+ * two halves cannot race: the server's own timeout error always wins. Before
+ * this constant existed the server silently used the pool's generic 60 s SFTP
+ * default while the client allowed ~30 minutes, so a slow-but-healthy save of
+ * a large file was killed at 60 s on every retry. The value is the
+ * {@link MAX_TIMEOUT_MS} ceiling: a save is one `writeFile` round trip with no
+ * progress channel to refresh an idle deadline from, and the side-file
+ * protocol means even this backstop leaves the previous content intact.
+ */
+export declare const DEFAULT_WRITE_TIMEOUT_MS = 1800000;
+/**
  * Budget for one short maintenance exec (a manifest read, a rename, a cleanup
  * sweep on the deploy path): a single remote command over an already-dialed
  * connection, so anything not done in 15 s is wedged — but a loaded host still

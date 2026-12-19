@@ -471,6 +471,18 @@ export class RemoteStore {
           throw new Error(`host "${dependent.alias}" jumps through this host; change it first`)
         }
       }
+      // The deploy record is a fact about the OLD destination+login: it names
+      // a helper installed under the old $HOME, so changing host/port/user
+      // invalidates it — drop it in this SAME write (with the fingerprint
+      // below on an endpoint change) and the next helper dial re-runs the
+      // auto-deploy pipeline against the new endpoint instead of exec'ing
+      // coordinates that do not exist there (S-04/D2-04). A cosmetic or
+      // credential-only edit (description/tags/auth, incl. the keygen
+      // bootstrap flip) keeps it: the installed helper does not care how
+      // this side authenticates.
+      const endpointChanged = current.host !== next.host || current.port !== next.port
+      const identityChanged = endpointChanged || current.user !== next.user
+      if (identityChanged) delete next.deploy
       this.doc.hosts[index] = next
       // Only a DESTINATION change (host/port) is a new identity claim: drop the
       // pinned fingerprint in the SAME write so the next dial re-seeds from
@@ -481,7 +493,6 @@ export class RemoteStore {
       // route (audit S-04), so re-seeding there would reopen the first-use
       // window for no reason. (pool.forget() clears only its in-memory copy;
       // the persisted pin's lifecycle lives here.)
-      const endpointChanged = current.host !== next.host || current.port !== next.port
       if (endpointChanged && this.doc.hostFingerprints !== undefined) delete this.doc.hostFingerprints[alias]
       return next
     })

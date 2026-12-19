@@ -192,6 +192,16 @@ async function readBodyOrError<T>(
 /** Body cap of the /files route (base64/UTF-8 file content). */
 const FILES_BODY_LIMIT = 10 * 1024 * 1024
 
+/**
+ * Body cap of the multi-selection download route (audit S-13).
+ *
+ * The paths ride in the POST body now, so the REQUEST LINE stays bare; this
+ * cap is what bounds the request instead. 100 entries at PATH_MAX (4096 B)
+ * each are ~0.4 MiB as JSON — even pessimistic escaping stays well under
+ * 4 MiB, and anything past it is a 413, not a read of an unbounded body.
+ */
+const DOWNLOAD_MANY_BODY_LIMIT = 4 * 1024 * 1024
+
 /** Body cap of the ssh_config import route (pasted config text). */
 const SSH_CONFIG_BODY_LIMIT = 1024 * 1024
 
@@ -601,9 +611,17 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
   const processSnapshots = new Map<string, { at: number; result: RemoteProcessesResult }>()
   /** One probe per alias at a time; a second reader joins the in-flight one. */
   const processInflight = new Map<string, Promise<RemoteProcessesResult>>()
+  /**
+   * Bumped by `forgetProcesses`. A probe that started before a host edit/delete
+   * must not write its answer into the snapshot afterwards — the table belongs
+   * to the old host, and for the next seconds a GET would serve it as current
+   * (audit S-21; the same guard `HostMonitor` carries for its samples).
+   */
+  const processGenerations = new Map<string, number>()
   const forgetProcesses = (alias: string): void => {
     processSnapshots.delete(alias)
     processInflight.delete(alias)
+    processGenerations.set(alias, (processGenerations.get(alias) ?? 0) + 1)
   }
   const readProcesses = async (alias: string, maxAgeMs: number): Promise<RemoteProcessesResult> => {
     const cached = processSnapshots.get(alias)
@@ -611,6 +629,7 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
     const joined = processInflight.get(alias)
     if (joined !== undefined) return joined
     const task = (async (): Promise<RemoteProcessesResult> => {
+      const generation = processGenerations.get(alias) ?? 0
       const result = await pool.exec(alias, processesCommand(), { timeoutMs: PROCESSES_TIMEOUT_MS })
       let parsed: RemoteProcessesResult
       if (result.error !== undefined) {
@@ -622,10 +641,15 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
       } else {
         parsed = parseProcesses(result.stdout, result.exitCode)
       }
-      if (parsed.tool === 'gnu' || parsed.tool === 'bsd') {
-        processSnapshots.set(alias, { at: Date.now(), result: parsed })
-      } else {
-        processSnapshots.delete(alias)
+      // A host mutation during the probe invalidates its cache slot (and an
+      // `unknown` answer must not delete a NEWER snapshot either). The caller
+      // still receives the answer it asked for; the next request re-probes.
+      if ((processGenerations.get(alias) ?? 0) === generation) {
+        if (parsed.tool === 'gnu' || parsed.tool === 'bsd') {
+          processSnapshots.set(alias, { at: Date.now(), result: parsed })
+        } else {
+          processSnapshots.delete(alias)
+        }
       }
       return parsed
     })()
@@ -1625,10 +1649,13 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
       },
     },
     // ---------------------------------------- download (multi selection)
-    // A selection is archived on the remote host as ONE tar stream (repeated
-    // `path` params): every entry is validated before the response starts, so
-    // the client shows one save dialog instead of N downloads and a missing
-    // entry is a JSON error rather than a truncated archive.
+    // A selection is archived on the remote host as ONE tar stream. The paths
+    // ride in the POST body (`{alias, paths}`, bounded by
+    // DOWNLOAD_MANY_BODY_LIMIT): in the GET query they built a request line
+    // Node refused with 431 long before this route ran (audit S-13). Every
+    // entry is validated before the response starts, so the client shows one
+    // save dialog instead of N downloads and a missing entry is a JSON error
+    // rather than a truncated archive.
     {
       kind: 'exact',
       path: REMOTE_API.downloadMany,
@@ -1637,17 +1664,23 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           writeJson(res, 403, { error: 'forbidden: loopback-only' })
           return
         }
-        if (req.method !== 'GET') {
+        if (req.method !== 'POST') {
           writeJson(res, 405, { error: `method not allowed: ${req.method}` })
           return
         }
-        const url = new URL(req.url ?? '/', 'http://localhost')
-        const alias = url.searchParams.get('alias') ?? ''
-        const paths = url.searchParams.getAll('path')
-        if (alias === '' || paths.length === 0) {
-          writeJson(res, 400, { error: 'alias and at least one path query parameter are required' })
+        const read = await readBodyOrError<{ alias?: unknown; paths?: unknown }>(req, res, { objectOnly: true, maxBytes: DOWNLOAD_MANY_BODY_LIMIT })
+        if (!read.ok) return
+        const body = read.body
+        if (body === null || typeof body.alias !== 'string' || body.alias === '' || !Array.isArray(body.paths) || body.paths.length === 0) {
+          writeJson(res, 400, { error: 'alias and at least one path are required' })
           return
         }
+        const alias = body.alias
+        if (!body.paths.every(path => typeof path === 'string' && path !== '')) {
+          writeJson(res, 400, { error: 'each path must be a non-empty string' })
+          return
+        }
+        const paths = body.paths as string[]
         if (paths.length > MAX_SELECTION_DOWNLOAD) {
           writeJson(res, 400, { error: `too many entries: ${paths.length} (max ${MAX_SELECTION_DOWNLOAD})` })
           return
@@ -2622,8 +2655,10 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
             writeJson(res, 502, { error: message === '' ? `kill failed [exit code: ${result.exitCode ?? '?'}]` : message })
             return
           }
-          // The next GET must not serve the pre-kill snapshot.
-          processSnapshots.delete(alias)
+          // The next GET must not serve the pre-kill snapshot. `forgetProcesses`
+          // (not a bare delete) also bumps the generation, so a probe that
+          // started just before the kill cannot write its pre-kill table back.
+          forgetProcesses(alias)
           writeJson(res, 200, { ok: true, pid, signal: body.signal })
         } catch (error) {
           if (isStoreError(error)) writeStoreError(res, error)

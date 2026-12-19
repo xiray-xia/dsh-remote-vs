@@ -62,7 +62,7 @@ import { FLEET_MESSAGE_TEXT_MAX } from '../protocol.ts'
  * fold them into `TasksFleetResult` when the wire contract next changes.
  */
 export interface FleetSnapshot extends TasksFleetResult {
-  /** Messages across the family BEFORE the `MAX_MESSAGES` slice. */
+  /** Messages across the family BEFORE every cap (per-session fold and `MAX_MESSAGES`). */
   messageTotal?: number
   /** Team tasks BEFORE the `MAX_TASKS` slice. */
   taskTotal?: number
@@ -229,6 +229,8 @@ interface SessionFold {
   /** Last folded seq (-1 for an empty log). */
   cursor: number
   messages: FleetMessageRow[]
+  /** Messages dropped by the per-session cap (`shift()`ed out of `messages`). */
+  droppedMessages: number
   delegations: FleetDelegationRow[]
   firstTime?: number
   lastTime?: number
@@ -251,6 +253,8 @@ interface SessionFold {
 interface MemberRead {
   agent: FleetAgentInfo
   messages: FleetMessageRow[]
+  /** Messages this member dropped at the per-session cap (see `SessionFold`). */
+  droppedMessages: number
   delegations: FleetDelegationRow[]
   memberNames: Map<string, string>
   memberDescriptions: Map<string, string>
@@ -564,6 +568,7 @@ function emptyFold(): SessionFold {
     count: 0,
     cursor: -1,
     messages: [],
+    droppedMessages: 0,
     delegations: [],
     memberNames: new Map(),
     memberDescriptions: new Map(),
@@ -610,7 +615,10 @@ function foldEvent(fold: SessionFold, entry: unknown, sessionId: string): void {
           if (clipped.cut) row.clipped = true
         }
         fold.messages.push(row)
-        if (fold.messages.length > MAX_MESSAGES_PER_SESSION) fold.messages.shift()
+        if (fold.messages.length > MAX_MESSAGES_PER_SESSION) {
+          fold.messages.shift()
+          fold.droppedMessages += 1
+        }
       }
       return
     }
@@ -1154,6 +1162,7 @@ export class FleetService {
     const members = await this.familyOf(sessionId, warnings)
     const agents: FleetAgentInfo[] = []
     const messages: FleetMessageRow[] = []
+    let droppedMessages = 0
     const delegations: FleetDelegationRow[] = []
     /** Session id → display name proven by team members or catalog. */
     const names = new Map<string, string>()
@@ -1168,6 +1177,7 @@ export class FleetService {
       if (read === null) continue
       agents.push(read.agent)
       for (const message of read.messages) messages.push(message)
+      droppedMessages += read.droppedMessages
       for (const delegation of read.delegations) {
         if (!delegations.some(existing => existing.key === delegation.key)) delegations.push(delegation)
       }
@@ -1183,16 +1193,24 @@ export class FleetService {
       if (member.label !== undefined && !descriptions.has(member.id)) descriptions.set(member.id, member.label)
     }
 
-    const messageTotal = messages.length
+    // The real total counts what the per-session fold already dropped, not
+    // just what survived into `messages`: otherwise a >60-message session
+    // looks complete (total == loaded, truncated false, oldest rows gone).
+    const loadedMessages = messages.length
+    const messageTotal = loadedMessages + droppedMessages
     const taskTotal = tasks.length
-    const truncatedMessages = messageTotal > MAX_MESSAGES
+    const truncatedGlobalMessages = loadedMessages > MAX_MESSAGES
+    const truncatedMessages = truncatedGlobalMessages || droppedMessages > 0
     const truncatedTasks = taskTotal > MAX_TASKS
     const truncatedAgents = members.length > MAX_AGENTS
     if (truncatedAgents) warnings.push(`family truncated to ${MAX_AGENTS} agents`)
     // Messages and tasks used to be dropped silently: the client could not tell
     // a capped list from a complete one. Name the cap (and the real total) in the
     // warnings; `messageTotal`/`taskTotal` below let the UI say how many are missing.
-    if (truncatedMessages) warnings.push(`messages truncated to ${MAX_MESSAGES} of ${messageTotal}`)
+    if (droppedMessages > 0) {
+      warnings.push(`messages truncated by per-session cap: ${droppedMessages} dropped (${loadedMessages} loaded of ${messageTotal})`)
+    }
+    if (truncatedGlobalMessages) warnings.push(`messages truncated to ${MAX_MESSAGES} of ${messageTotal}`)
     if (truncatedTasks) warnings.push(`tasks truncated to ${MAX_TASKS} of ${taskTotal}`)
     if (teamFailure !== undefined) warnings.push(`team board: ${teamFailure}`)
     // Background cold reads from EARLIER polls report here (exactly once): their
@@ -1442,6 +1460,7 @@ export class FleetService {
     return {
       agent,
       messages: fold.messages.slice(),
+      droppedMessages: fold.droppedMessages,
       delegations: fold.delegations.slice(),
       memberNames: fold.memberNames,
       memberDescriptions: fold.memberDescriptions,
@@ -1561,6 +1580,7 @@ export class FleetService {
     return {
       agent,
       messages: fold.messages.slice(),
+      droppedMessages: fold.droppedMessages,
       delegations: fold.delegations.slice(),
       memberNames: fold.memberNames,
       memberDescriptions: fold.memberDescriptions,

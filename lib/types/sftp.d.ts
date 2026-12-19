@@ -162,6 +162,16 @@ export interface RemoteFilesOptions {
      * tests) keeps the pool's 60 s SFTP default instead of silently shortening it.
      */
     readTimeoutMs?: () => number;
+    /**
+     * Effective absolute wall-clock backstop for one whole-file write.
+     *
+     * Absent keeps {@link DEFAULT_WRITE_TIMEOUT_MS} — the shared budget the
+     * client waits past (client/api.ts), so a slow-but-healthy save is no longer
+     * killed by the pool's generic 60 s SFTP default. A getter, like
+     * `readTimeoutMs`, so tests (and any future Host wiring) can inject a short
+     * budget without remounting.
+     */
+    writeTimeoutMs?: () => number;
 }
 export declare class RemoteFiles {
     private readonly pool;

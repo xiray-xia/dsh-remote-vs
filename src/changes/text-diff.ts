@@ -53,7 +53,7 @@ export interface TextDiff {
   deleted: number
 }
 
-/** How far Myers may wander before the comparison degrades to "all replaced". */
+/** How far Myers may wander before the middle is split at anchor lines instead (see `anchoredScript`). */
 const MAX_EDIT_DISTANCE = 2_000
 
 /** One edit-script step. */
@@ -147,6 +147,89 @@ function myers(before: string[], after: string[]): Op[] | undefined {
   return backtrack(trace, before, after, distance)
 }
 
+/**
+ * Split an over-cap region at anchor lines instead of replacing it wholesale.
+ *
+ * An anchor is a line that occurs exactly once on each side; anchors taken in
+ * both-sided order (a longest increasing subsequence over the after-side
+ * positions) are unchanged lines by construction, so each one is emitted as
+ * context and the spans between anchors are re-diffed on their own — usually
+ * one rewritten line, well inside the Myers cap. Scattered large edits (the
+ * D7-03 case: over a thousand rewritten lines in a few thousand) therefore
+ * keep exact counts and never report an unchanged line as deleted+added.
+ * Returns `undefined` when the region shares no unique line in order; only
+ * then does the caller fall back to replacing that region alone, whose
+ * counts are its true size.
+ */
+function anchoredScript(before: string[], after: string[]): Op[] | undefined {
+  const uniqueIndexOf = (input: string[]): Map<string, number> => {
+    const index = new Map<string, number>()
+    const seen = new Set<string>()
+    input.forEach((line, at) => {
+      if (seen.has(line)) index.delete(line)
+      else { seen.add(line); index.set(line, at) }
+    })
+    return index
+  }
+  const beforeIndex = uniqueIndexOf(before)
+  const afterIndex = uniqueIndexOf(after)
+  const candidates: Array<[number, number]> = []
+  before.forEach((line, at) => {
+    const other = afterIndex.get(line)
+    if (beforeIndex.has(line) && other !== undefined) candidates.push([at, other])
+  })
+  if (candidates.length === 0) return undefined
+  // Longest strictly-increasing subsequence over after-side positions.
+  const tails: number[] = []
+  const prev = candidates.map(() => -1)
+  for (let at = 0; at < candidates.length; at += 1) {
+    const value = candidates[at]?.[1] ?? -1
+    let lo = 0
+    let hi = tails.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if ((candidates[tails[mid] ?? 0]?.[1] ?? -1) < value) lo = mid + 1
+      else hi = mid
+    }
+    if (lo > 0) prev[at] = tails[lo - 1] ?? -1
+    if (lo === tails.length) tails.push(at)
+    else tails[lo] = at
+  }
+  const anchors: Array<[number, number]> = []
+  for (let at = tails[tails.length - 1] ?? -1; at >= 0; at = prev[at] ?? -1) {
+    const anchor = candidates[at]
+    if (anchor !== undefined) anchors.push(anchor)
+  }
+  anchors.reverse()
+  if (anchors.length === 0) return undefined
+  const ops: Op[] = []
+  let beforeAt = 0
+  let afterAt = 0
+  for (const [anchorBefore, anchorAfter] of anchors) {
+    ops.push(...editScriptOrFallback(before.slice(beforeAt, anchorBefore), after.slice(afterAt, anchorAfter)))
+    ops.push({ kind: '=', text: before[anchorBefore] ?? '' })
+    beforeAt = anchorBefore + 1
+    afterAt = anchorAfter + 1
+  }
+  ops.push(...editScriptOrFallback(before.slice(beforeAt), after.slice(afterAt)))
+  return ops
+}
+
+/**
+ * {@link editScript}, or — when Myers hit the cap — the anchored split, or
+ * (only when the region shares no unique line in order) a wholesale replace
+ * of that region. Every `=` op is a line equal on both sides at that
+ * position, so the counts derived from these ops stay exact.
+ */
+function editScriptOrFallback(before: string[], after: string[]): Op[] {
+  const script = editScript(before, after)
+  if (script !== undefined) return script
+  return anchoredScript(before, after) ?? [
+    ...before.map(text => ({ kind: '-' as OpKind, text })),
+    ...after.map(text => ({ kind: '+' as OpKind, text })),
+  ]
+}
+
 /** Walk a completed Myers trace back into an edit script, in file order. */
 function backtrack(trace: Int32Array[], before: string[], after: string[], distance: number): Op[] {
   const ops: Op[] = []
@@ -199,13 +282,11 @@ export function diffText(before: string, after: string, context = 3): TextDiff {
   const newLines = splitLines(after)
   const beforeNoEol = before !== '' && !before.endsWith('\n')
   const afterNoEol = after !== '' && !after.endsWith('\n')
-  const script = editScript(oldLines, newLines)
-  // Over the cap: report the region as replaced wholesale. The patch still
-  // applies, the counts are still exact, only the hunks are coarse.
-  const ops = script ?? [
-    ...oldLines.map(text => ({ kind: '-' as OpKind, text })),
-    ...newLines.map(text => ({ kind: '+' as OpKind, text })),
-  ]
+  // Over the cap Myers gives up; `editScriptOrFallback` then splits the region
+  // at unique anchor lines (see `anchoredScript`), so unchanged lines stay
+  // context and added/deleted — counted from the hunk ops — remain exact.
+  // A wholesale replace survives only for a span sharing no unique line.
+  const ops = editScriptOrFallback(oldLines, newLines)
   markTrailingNewline(ops, beforeNoEol, afterNoEol)
   return buildHunks(ops, span, beforeNoEol, afterNoEol)
 }

@@ -1,28 +1,3 @@
-/**
- * Remote `@file` discovery: the far side of TransparentFileReferences.
- * Mirrors the stock local semantics (dsh-file-reference-local) point for
- * point, with two documented adaptations for RPC transport:
- *
- * - Bare fuzzy queries run ONE remote `rg --files` (head-capped, sorted
- *   locally for determinism) instead of a recursive listDir walk (hundreds
- *   of RPCs). Excluded basenames are pushed down as rg --glob filters.
- * - Symlinked files may appear in bare results (stock prunes them via
- *   non-following Dirent; per-entry remote lstat is prohibitive). Symlinked
- *   dirs stay absent (rg does not descend without -L), matching stock.
- * - Candidates are spelled with the REMOTE ABSOLUTE path (`/srv/app/src/a.ts`),
- *   not stock's workspace-relative one. The stock `@` picker absolutizes a
- *   relative candidate against the Session's directory, and in a remote world
- *   that directory IS the local alias (`…/remote-ssh/aliases/<id>`), so a
- *   relative candidate puts that meaningless spelling into the message, its
- *   chip tooltip and the model's prompt. An already-absolute candidate is kept
- *   verbatim (`resolveWorkspacePath` returns absolute paths unchanged), which
- *   also hands the model a path valid ON THE REMOTE HOST.
- *
- * Everything else is exact: path shapes, dotfile rules, exclusion lists,
- * scoring/ranking math, caps (20 results / 50k entries), jail semantics.
- * No ctx reads inside (explicit deps only) so the router owns all service
- * visibility concerns and this module stays unit-testable.
- */
 import type { FileSystem } from '@deepseek-ai/dsh-fs';
 import type { FileReferenceCandidate } from '@deepseek-ai/dsh-file-reference';
 import type { SubprocessHandle, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess';

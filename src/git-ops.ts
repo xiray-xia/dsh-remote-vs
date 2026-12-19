@@ -220,7 +220,11 @@ export function repoDiscoveryCommand(root: string): string {
  * ignored paths one level deep for the tree's greying, under the same bound.
  */
 export function statusDetailCommand(workdir: string): string {
-  return capped(`${GIT_READ_ENV} ${git(workdir)} status --porcelain=v1 -z --untracked-files=normal --ignored=matching`)
+  // statusOk, NOT capped: this is the panel's source of truth, and a git
+  // failure here (corrupt .git/index, permissions) must reach the caller as
+  // a non-zero exit. Through `| head -c` the pipeline reported head's 0, so
+  // a broken repository read as a clean worktree with no changes (D6-S5).
+  return statusOk(`${GIT_READ_ENV} ${git(workdir)} status --porcelain=v1 -z --untracked-files=normal --ignored=matching`)
 }
 
 /**
@@ -241,7 +245,9 @@ export function statusDetailCommand(workdir: string): string {
  * — so absence means "not in the index", which is all the caller needs.
  */
 export function statusPathsCommand(workdir: string, paths: readonly string[]): string {
-  return capped(`${git(workdir)} status --porcelain=v1 -z --untracked-files=no -- ${relPaths(paths)}`)
+  // statusOk for the same reason as statusDetailCommand: a failed probe
+  // must not read as "not staged" (absence of a record means unstaged).
+  return statusOk(`${git(workdir)} status --porcelain=v1 -z --untracked-files=no -- ${relPaths(paths)}`)
 }
 
 /**
