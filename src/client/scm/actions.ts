@@ -384,8 +384,19 @@ export interface DiffPayload {
   size?: number
 }
 
-/** Load a file's diff with both full revisions. */
-export async function loadDiff(alias: string, root: string, path: string, staged: boolean, untracked = false): Promise<DiffPayload> {
+/**
+ * Load a file's diff with both full revisions.
+ *
+ * `origPath` is the rename/copy source of a STAGED row (S-22). It only ever
+ * applies to the staged side: git pairs the rename only when BOTH paths are
+ * named (`diffCommand` with two paths adds the detection flags), and the old
+ * side is `HEAD:<origPath>` -- the new path does not exist in HEAD, so the
+ * old single-path read failed and the pane painted a whole-file addition.
+ * The new side stays `:0:<path>` (the index blob at the new name). For a
+ * WORKTREE diff an RM row's index side already IS the new path, so origPath
+ * is ignored there on purpose; untracked files have no source either.
+ */
+export async function loadDiff(alias: string, root: string, path: string, staged: boolean, untracked = false, origPath?: string): Promise<DiffPayload> {
   if (untracked) {
     const read = await api.fileOp.read(alias, joinRemote(root, path))
     if (read.binary) return { diff: '', oldText: '', newText: '', unsupported: true }
@@ -395,7 +406,8 @@ export async function loadDiff(alias: string, root: string, path: string, staged
     const text = read.text ?? ''
     return { diff: '', oldText: '', newText: text, editText: text, unsupported: false, truncated: read.truncated, mtime: read.mtime, size: read.size }
   }
-  const diffOut = await run(alias, diffCommand(root, { staged, path }))
+  const renameFrom = staged && origPath !== undefined && origPath !== '' && origPath !== path ? origPath : undefined
+  const diffOut = await run(alias, renameFrom !== undefined ? diffCommand(root, { staged, paths: [renameFrom, path] }) : diffCommand(root, { staged, path }))
   const diff = diffOut.stdout
   /**
    * `diffCommand` caps its stdout with `head -c GIT_CAP` (BYTES) and `run`
@@ -408,7 +420,7 @@ export async function loadDiff(alias: string, root: string, path: string, staged
     return { diff, oldText: '', newText: '', unsupported: true }
   }
   const oldRev = staged ? 'HEAD' : ':0'
-  const oldText = await tryRun(alias, fileAtRevCommand(root, oldRev, path))
+  const oldText = await tryRun(alias, fileAtRevCommand(root, oldRev, renameFrom ?? path))
   let newText = ''
   let truncated = false
   let mtime: number | undefined

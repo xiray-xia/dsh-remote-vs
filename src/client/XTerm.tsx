@@ -13,6 +13,7 @@ import type { TerminalClientFrame } from '../protocol.ts'
 import { isDarkScheme, subscribeColorScheme } from './theme.ts'
 import { ContextMenu, IconButton, IconClose, useContextMenu, type MenuEntry } from './vsc/kit.tsx'
 import {
+  chunkTerminalInput,
   createPasteFallback,
   stripBracketedPasteMarkers,
   terminalKeyCommand,
@@ -21,6 +22,7 @@ import {
 import { terminalTheme } from './vsc/terminal-theme.ts'
 import { logicalTerminalRows, terminalPathLinks } from './vsc/terminal-links.ts'
 import { registerTerminalPaste } from './terminal-input.ts'
+import { snippetCommandHasLineBreak } from './terminal-snippets.ts'
 import { subscribeTerminalSettings, terminalSettingsSnapshot } from './terminal-settings.ts'
 import { createTerminalWriter } from './vsc/terminal-writer.ts'
 import { applyTerminalInput } from './vsc/terminal-line.ts'
@@ -382,6 +384,17 @@ export function XTerm(props: {
      */
     const unregisterPaste = registerTerminalPaste(propsRef.current.tabId, (text: string) => {
       try {
+        // S-17: a line break in a snippet would reach the shell as Enter per
+        // line (xterm normalises `\n` to `\r` on paste), executing the whole
+        // block on a click that promises "paste, do not send". Storage now
+        // rejects such commands, but a row saved before that (or any other
+        // caller of this registry) is refused HERE too — and told so in the
+        // terminal, instead of being silently rewritten or silently run.
+        if (snippetCommandHasLineBreak(text)) {
+          term.write('\r\n[dsh-remote] multi-line snippet not inserted; snippets are single-line and nothing was sent\r\n')
+          term.focus()
+          return
+        }
         term.paste(text)
         term.focus()
       } catch {
@@ -523,22 +536,24 @@ export function XTerm(props: {
      */
     let inputLine = ''
     const sendInput = (rawData: string): void => {
+      // S-18: `stripBracketedPasteMarkers` no longer strips a MULTILINE
+      // bracketed paste — its `\x1b[200~`/`\x1b[201~` wrapper is what stops
+      // the remote shell from executing the pasted block line by line, so it
+      // is forwarded to the PTY intact (a single-line wrapper still strips,
+      // healing the stale-mode literal-marker display). The typed-line
+      // reconstruction below is fed the same chunk: the markers are CSI
+      // sequences, which `applyTerminalInput` already ignores, so they never
+      // become visible text, and a pasted block leaves only its last line as
+      // the "current" line.
       const data = stripBracketedPasteMarkers(rawData)
       if (data === '') return
       inputLine = applyTerminalInput(inputLine, data)
-      if (data.length <= INPUT_CHUNK_CHARS) {
-        send(ws, { t: 'in', d: data })
-        return
+      // `chunkTerminalInput` splits only the body of a preserved wrapper (on
+      // code points, markers whole at the two ends), so a large paste still
+      // arrives as one ordered bracketed block under the frame cap.
+      for (const chunk of chunkTerminalInput(data, INPUT_CHUNK_CHARS)) {
+        send(ws, { t: 'in', d: chunk })
       }
-      let chunk = ''
-      for (const character of data) {
-        if (chunk.length + character.length > INPUT_CHUNK_CHARS) {
-          send(ws, { t: 'in', d: chunk })
-          chunk = ''
-        }
-        chunk += character
-      }
-      if (chunk !== '') send(ws, { t: 'in', d: chunk })
     }
     term.onData(sendInput)
 

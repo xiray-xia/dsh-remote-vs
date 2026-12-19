@@ -132,8 +132,9 @@ export declare class RpcConnection {
      * a failure path AND from the teardown is safe.
      */
     private releaseRoute;
-    /** Per-connection in-flight cap; see MAX_IN_FLIGHT. */
+    /** Per-connection in-flight caps by request lifetime; see MAX_SHORT_IN_FLIGHT. */
     private readonly gate;
+    private readonly longWaitGate;
     constructor(opts: RpcDialOpts);
     /** True while the channel is open and no fatal error occurred. */
     get alive(): boolean;
@@ -146,8 +147,9 @@ export declare class RpcConnection {
      *
      * Read-only diagnostics for the monitor: the helper caps itself at its own
      * gate, so a saturated helper shows up as a number here instead of looking
-     * like an idle connection. It is NOT a queue — a call waits inside the gate
-     * before it counts, so this number never exceeds the gate's ceiling.
+     * like an idle connection. It is NOT a queue — a call waits inside its
+     * (short or long) gate before it counts, so this number never exceeds the
+     * summed ceilings. Control requests bypass both gates and are not counted.
      */
     get inFlight(): number;
     get ready(): Promise<RpcHello>;
@@ -156,7 +158,11 @@ export declare class RpcConnection {
      *
      * `wait` is the official long-observation mode: the ordinary 30 s stall
      * deadline is skipped and only the caller's signal bounds the call. PTC's
-     * `process.done`/`process.wait` may legitimately last minutes.
+     * `process.done`/`process.wait` may legitimately last minutes. Long waits
+     * queue on the dedicated long gate (S-32) instead of the short-request
+     * gate, and control methods (`process.terminate`) bypass both gates — the
+     * peer bounds them in their own bucket, so they stay deliverable while the
+     * ordinary budgets are full.
      */
     request<T>(method: string, params: unknown, schema: z.ZodType<T>, signal?: AbortSignal, wait?: boolean): Promise<T>;
     /**

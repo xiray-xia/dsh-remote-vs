@@ -757,10 +757,15 @@ export function DiffView(props: { tab: EditorTab; visible: boolean; offline?: bo
       return
     }
     const hunk = model?.hunks.find(item => item.index === index)
-    if (hunk === undefined || store.repoRoot === undefined) return
+    // S-24: apply to the repository THIS TAB was opened from. The picker's
+    // current root may since have switched to another repository, and
+    // shipping this tab's patch there would stage/revert the wrong repo.
+    // Tabs minted before the binding existed fall back to the current root.
+    const tabRoot = tab.repoRoot ?? store.repoRoot
+    if (hunk === undefined || tabRoot === undefined) return
     setHunkBusy(index)
     try {
-      await applyHunk(store.alias, store.repoRoot, hunk.patch, kind)
+      await applyHunk(store.alias, tabRoot, hunk.patch, kind)
       await store.afterWrite()
       await store.reloadTab(tab.id)
       toast(t(HUNK_TOAST_KEY[kind]))
@@ -853,7 +858,8 @@ export function DiffView(props: { tab: EditorTab; visible: boolean; offline?: bo
     const mode = pickReviewMode({ bytes, hasDiff: diff !== '', capped })
     const prompt = buildReviewPrompt({
       alias: store.alias,
-      root: store.repoRoot ?? store.root,
+      // The prompt describes THIS tab's diff, so it names the tab's repo.
+      root: tab.repoRoot ?? store.repoRoot ?? store.root,
       rel: tab.rel,
       fullPath: tab.fullPath,
       scope: reviewScopeOf(tab.staged, tab.ref),

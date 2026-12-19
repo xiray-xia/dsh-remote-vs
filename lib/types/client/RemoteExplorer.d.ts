@@ -46,6 +46,22 @@ export declare function writeAllowed(transferActive: boolean): boolean;
  * surfaces, one state, opposite answers.
  */
 export declare function writeEntriesDisabled(transferActive: boolean): boolean;
+/**
+ * Whether ANY stage that owns the single write slot is running.
+ *
+ * `transferRef` is true during every one of these stages, but it is a ref —
+ * it cannot drive a render. The progress states can, and each stage sets one
+ * for its whole run (compressPhase covers both compress and extract), so the
+ * UI derives busy from them. Deriving from `upload` alone read a running
+ * delete/transfer/compress as idle: the write entries stayed clickable, and
+ * a file picked in that window was then silently dropped by the picker.
+ */
+export declare function anyWriteBusy(state: {
+    upload: unknown;
+    deleteProgress: unknown;
+    transferProgress: unknown;
+    compressPhase: unknown;
+}): boolean;
 /** True when `path` is `prefix` itself or a descendant of it. */
 export declare function pathUnder(path: string, prefix: string): boolean;
 /**

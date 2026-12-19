@@ -158,8 +158,14 @@ export function writeJson(
  * on prose stops working the moment the sentence changes.
  */
 export function writeRouteError(res: ServerResponse, error: unknown): void {
+  // A deadline keeps its machine marker even when it arrives as a plain
+  // `{ code: 'deadline' }` object rather than the class instance (the same
+  // finite-enum rationale as `DeadlineError.code` in timeouts.ts); every
+  // other error shape — including SFTP's NUMERIC codes — is untouched.
+  const deadline = error instanceof DeadlineError
+    || (typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'deadline')
   writeJson(res, 502, {
     error: error instanceof Error ? error.message : String(error),
-    ...(error instanceof DeadlineError ? { code: 'deadline' } : {}),
+    ...(deadline ? { code: 'deadline' } : {}),
   })
 }

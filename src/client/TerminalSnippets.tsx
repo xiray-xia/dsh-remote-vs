@@ -24,6 +24,7 @@ import { createPortal } from 'react-dom'
 import {
   addSnippet,
   moveSnippet,
+  snippetCommandHasLineBreak,
   removeSnippet,
   snippetsSnapshot,
   subscribeSnippets,
@@ -381,6 +382,9 @@ function SnippetForm(props: {
   const submit = (): void => {
     if (name.trim() === '') { setError(t('term.snippetNameRequired')); return }
     if (command.trim() === '') { setError(t('term.snippetCommandRequired')); return }
+    // S-17 follow-up: a multi-line command is refused here with a visible
+    // reason instead of silently closing the form and saving nothing.
+    if (snippetCommandHasLineBreak(command.trim())) { setError(t('term.snippetSingleLine')); return }
     props.onSubmit({ name, command })
   }
 

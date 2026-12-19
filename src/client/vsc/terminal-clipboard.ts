@@ -164,26 +164,87 @@ export function terminalMenuState(input: { hasSelection: boolean }): {
   return { copyDisabled: !input.hasSelection }
 }
 
-// ------------------------------------------------- bracketed-paste sanitising
+// ------------------------------------------------- bracketed-paste handling
 
 /** Start/end markers a terminal wraps around a bracketed paste. */
 const PASTE_START = '\u001b[200~'
 const PASTE_END = '\u001b[201~'
 
+/** The body of ONE fully wrapped paste, or `undefined` when not fully wrapped. */
+function bracketedPasteBody(data: string): string | undefined {
+  if (data.length < PASTE_START.length + PASTE_END.length) return undefined
+  if (!data.startsWith(PASTE_START) || !data.endsWith(PASTE_END)) return undefined
+  return data.slice(PASTE_START.length, data.length - PASTE_END.length)
+}
+
 /**
- * Remove ONE bracketed-paste wrapper from an input chunk.
+ * Decide what one `onData` chunk may look like on its way to the PTY (S-18).
  *
  * xterm wraps `Terminal.paste()`/native pastes while the remote application has
- * bracketed paste enabled. When that mode is stale (an app that enabled it was
- * killed, or the shell never enabled it) the wrapper is displayed literally as
- * `^[[200~...^[[201~` and the text is not executed — a field screenshot showed
- * exactly that. The host-side input path strips one wrapper before forwarding,
- * so the PTY only ever receives the user's text. Apps that expect the wrapper
- * still accept raw text, like a classic terminal.
+ * bracketed paste enabled (DECSET 2004 — on by default in bash 5.1+/readline).
+ * The wrapper is the shell's protection for a multi-line paste: with it, the
+ * text is INSERTED and nothing runs until the user presses Enter; without it,
+ * every line break reaches the PTY as Enter and each pasted line executes at
+ * once. Stripping the wrapper unconditionally (the old behaviour) therefore
+ * destroyed exactly the protection the mode exists to give, so a wrapped
+ * payload containing a line break is now forwarded WITH its markers intact.
+ *
+ * A wrapped SINGLE-LINE payload keeps the older strip: with no line break
+ * there is no execution risk, and stripping still heals the stale-mode case
+ * (an app enabled the mode, then died without resetting it, leaving the
+ * wrapper to be displayed literally as `^[[200~...^[[201~` — a field
+ * screenshot showed exactly that). Anything not fully wrapped is untouched.
  */
 export function stripBracketedPasteMarkers(data: string): string {
-  if (data.length < PASTE_START.length) return data
-  if (!data.startsWith(PASTE_START)) return data
-  if (!data.endsWith(PASTE_END)) return data
-  return data.slice(PASTE_START.length, data.length - PASTE_END.length)
+  const body = bracketedPasteBody(data)
+  if (body === undefined) return data
+  // A line break inside the wrapper is precisely what the wrapper guards.
+  if (/[\r\n]/.test(body)) return data
+  return body
+}
+
+/** Split `text` into pieces of at most `cap` UTF-16 units, on code points. */
+function chunkByCodePoint(text: string, cap: number): string[] {
+  const pieces: string[] = []
+  let piece = ''
+  for (const character of text) {
+    if (piece !== '' && piece.length + character.length > cap) {
+      pieces.push(piece)
+      piece = ''
+    }
+    piece += character
+  }
+  if (piece !== '') pieces.push(piece)
+  return pieces
+}
+
+/**
+ * Split one input chunk for the wire, keeping a bracketed-paste wrapper whole.
+ *
+ * The host refuses oversized frames, so a large paste is framed in pieces —
+ * but a piece boundary must never fall INSIDE a paste marker or reorder the
+ * sequence: the remote application parses the markers out of the byte stream,
+ * so the start marker rides whole at the front of the first piece, the end
+ * marker whole at the tail of the last piece, and only the BODY is split
+ * (surrogate pairs kept intact, pieces joined in order). Joining the result
+ * always reproduces the forwarded input exactly. Unwrapped input is chunked
+ * as plain text, untouched — closing bracketed paste upstream changes
+ * nothing here except that no markers are present to preserve.
+ */
+export function chunkTerminalInput(data: string, maxChars: number): string[] {
+  if (data === '') return []
+  const cap = Math.max(1, Math.floor(maxChars) || 1)
+  const body = bracketedPasteBody(data)
+  const preserved = body !== undefined && /[\r\n]/.test(body)
+  const text = preserved ? (body as string) : stripBracketedPasteMarkers(data)
+  if (text === '') return []
+  if (!preserved) return chunkByCodePoint(text, cap)
+  // Reserve room for both markers so every piece stays within the cap
+  // whenever the cap can hold them at all (the production cap is 64 Ki).
+  const reserve = PASTE_START.length + PASTE_END.length
+  const pieces = chunkByCodePoint(text, cap > reserve ? cap - reserve : cap)
+  if (pieces.length === 0) return [PASTE_START + PASTE_END]
+  pieces[0] = PASTE_START + pieces[0]
+  pieces[pieces.length - 1] = pieces[pieces.length - 1] + PASTE_END
+  return pieces
 }

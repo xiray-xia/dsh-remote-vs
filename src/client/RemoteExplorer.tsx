@@ -163,6 +163,28 @@ export function writeEntriesDisabled(transferActive: boolean): boolean {
   return !writeAllowed(transferActive)
 }
 
+/**
+ * Whether ANY stage that owns the single write slot is running.
+ *
+ * `transferRef` is true during every one of these stages, but it is a ref —
+ * it cannot drive a render. The progress states can, and each stage sets one
+ * for its whole run (compressPhase covers both compress and extract), so the
+ * UI derives busy from them. Deriving from `upload` alone read a running
+ * delete/transfer/compress as idle: the write entries stayed clickable, and
+ * a file picked in that window was then silently dropped by the picker.
+ */
+export function anyWriteBusy(state: {
+  upload: unknown
+  deleteProgress: unknown
+  transferProgress: unknown
+  compressPhase: unknown
+}): boolean {
+  return state.upload !== undefined
+    || state.deleteProgress !== undefined
+    || state.transferProgress !== undefined
+    || state.compressPhase !== undefined
+}
+
 /** True when `path` is `prefix` itself or a descendant of it. */
 export function pathUnder(path: string, prefix: string): boolean {
   return path === prefix || path.startsWith(`${prefix}/`)
@@ -1280,6 +1302,8 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
   */
   const [compressPhase, setCompressPhase] = useState<'compress' | 'extract' | undefined>(undefined)
   const compressBusy = compressPhase !== undefined
+  /** Unified write-busy (see `anyWriteBusy`): every write entry keys off this one state. */
+  const writeBusy = anyWriteBusy({ upload, deleteProgress, transferProgress, compressPhase })
   const dragPaths = useRef<string[]>([])
   /** Directory the pending hidden-input pick uploads into. */
   const uploadInto = useRef<string>('')
@@ -2006,6 +2030,8 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       return
     }
     setBusy(true)
+    // Hold the single write slot for the whole write: no second batch may start beside it.
+    transferRef.current = true
     try {
       if (state.kind === 'file') await api.fileOp.write(alias, target, '')
       else await api.fileOp.mkdir(alias, target)
@@ -2016,6 +2042,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), true)
     } finally {
+      transferRef.current = false
       setBusy(false)
     }
   }
@@ -2037,6 +2064,8 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       return
     }
     setBusy(true)
+    // Hold the single write slot for the whole write: no second batch may start beside it.
+    transferRef.current = true
     try {
       await api.fileOp.rename(alias, entry.path, target)
       // Re-key the path-indexed state. `expanded`, `selected`, `anchor` and
@@ -2051,6 +2080,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     } catch (error) {
       toast(error instanceof Error ? error.message : String(error), true)
     } finally {
+      transferRef.current = false
       setBusy(false)
     }
   }
@@ -2072,6 +2102,12 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       okText: t('files.delete'),
     })
     if (!ok) return
+    // The confirm modal is async: another write may have taken the slot while it
+    // was open, so re-check before this batch owns it below.
+    if (!writeAllowed(transferRef.current)) {
+      toast(t('files.transferBusy'), true)
+      return
+    }
     // Validate what the batch command can quote BEFORE any remote write starts,
     // and keep the rest for the old per-entry route. A name git can store but the
     // sh script grammar cannot represent (a control character) used to be
@@ -2347,28 +2383,34 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       return
     }
     setBusy(true)
+    // Hold the single write slot for the whole batch (see doCreate).
+    transferRef.current = true
     const failed: string[] = []
     /** Cut sources that really moved: their path-indexed state follows them. */
     const moved: Array<{ from: string; to: string }> = []
-    for (const source of clip.paths) {
-      if (source === intoDir || intoDir.startsWith(`${source}/`)) {
-        failed.push(`${source}: ${t('files.pasteIntoSelf')}`)
-        continue
+    try {
+      for (const source of clip.paths) {
+        if (source === intoDir || intoDir.startsWith(`${source}/`)) {
+          failed.push(`${source}: ${t('files.pasteIntoSelf')}`)
+          continue
+        }
+        if (source.split('/').slice(0, -1).join('/') === intoDir && clip.mode === 'cut') {
+          failed.push(`${source}: ${t('files.pasteSameDir')}`)
+          continue
+        }
+        const command = clip.mode === 'copy' ? copyIntoCommand(source, intoDir) : moveToCommand(source, intoDir)
+        try {
+          const result = await api.exec(alias, command, 60_000)
+          if (!result.success) failed.push(`${baseName(source)}: ${result.stderr.trim() || t('files.pasteFailed')}`)
+          else if (clip.mode === 'cut') moved.push({ from: source, to: destinationOfMove(intoDir, source) })
+        } catch (error) {
+          failed.push(`${baseName(source)}: ${error instanceof Error ? error.message : String(error)}`)
+        }
       }
-      if (source.split('/').slice(0, -1).join('/') === intoDir && clip.mode === 'cut') {
-        failed.push(`${source}: ${t('files.pasteSameDir')}`)
-        continue
-      }
-      const command = clip.mode === 'copy' ? copyIntoCommand(source, intoDir) : moveToCommand(source, intoDir)
-      try {
-        const result = await api.exec(alias, command, 60_000)
-        if (!result.success) failed.push(`${baseName(source)}: ${result.stderr.trim() || t('files.pasteFailed')}`)
-        else if (clip.mode === 'cut') moved.push({ from: source, to: destinationOfMove(intoDir, source) })
-      } catch (error) {
-        failed.push(`${baseName(source)}: ${error instanceof Error ? error.message : String(error)}`)
-      }
+    } finally {
+      transferRef.current = false
+      setBusy(false)
     }
-    setBusy(false)
     // A moved source no longer exists at its old path: re-key (rather than drop)
     // its expanded/selected/listing state, exactly like a rename.
     for (const source of moved) movePathIndex(source.from, source.to)
@@ -2392,23 +2434,29 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     dragPaths.current = []
     if (sources.length === 0) return
     setBusy(true)
+    // Hold the single write slot for the whole batch (see doCreate).
+    transferRef.current = true
     const failed: string[] = []
     const moved: Array<{ from: string; to: string }> = []
-    for (const source of sources) {
-      if (source === intoDir || intoDir.startsWith(`${source}/`)) {
-        failed.push(`${baseName(source)}: ${t('files.moveIntoSelf')}`)
-        continue
+    try {
+      for (const source of sources) {
+        if (source === intoDir || intoDir.startsWith(`${source}/`)) {
+          failed.push(`${baseName(source)}: ${t('files.moveIntoSelf')}`)
+          continue
+        }
+        if (source.split('/').slice(0, -1).join('/') === intoDir) continue
+        try {
+          const result = await api.exec(alias, moveToCommand(source, intoDir), 60_000)
+          if (!result.success) failed.push(`${baseName(source)}: ${result.stderr.trim() || t('files.pasteFailed')}`)
+          else moved.push({ from: source, to: destinationOfMove(intoDir, source) })
+        } catch (error) {
+          failed.push(`${baseName(source)}: ${error instanceof Error ? error.message : String(error)}`)
+        }
       }
-      if (source.split('/').slice(0, -1).join('/') === intoDir) continue
-      try {
-        const result = await api.exec(alias, moveToCommand(source, intoDir), 60_000)
-        if (!result.success) failed.push(`${baseName(source)}: ${result.stderr.trim() || t('files.pasteFailed')}`)
-        else moved.push({ from: source, to: destinationOfMove(intoDir, source) })
-      } catch (error) {
-        failed.push(`${baseName(source)}: ${error instanceof Error ? error.message : String(error)}`)
-      }
+    } finally {
+      transferRef.current = false
+      setBusy(false)
     }
-    setBusy(false)
     for (const source of moved) movePathIndex(source.from, source.to)
     await refreshDirs([intoDir, baseDirFor()])
     await store.afterWrite()
@@ -3287,8 +3335,8 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
   const openMenu = (event: React.MouseEvent, entry: RemoteFileEntry | undefined): void => {
     event.preventDefault()
     event.stopPropagation()
-    /** One write batch at a time (see `writeEntriesDisabled`). */
-    const transferBusy = writeEntriesDisabled(upload !== undefined)
+    /** One write batch at a time (see `anyWriteBusy`). */
+    const transferBusy = writeBusy
     if (entry !== undefined && !selected.has(entry.path)) {
       setSelected(new Set([entry.path]))
       setAnchor(entry.path)
@@ -3374,7 +3422,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
         entries.push({ label: t('files.searchNameHere'), onSelect: () => store.requestSearch({ mode: 'name', scope: dir }) })
       }
       if (targets.length === 1) {
-        entries.push({ label: t('files.rename'), onSelect: () => setRenaming(entry.path) })
+        entries.push({ label: t('files.rename'), onSelect: () => setRenaming(entry.path), disabled: transferBusy })
       }
       entries.push({ label: t('files.copy'), onSelect: () => { setClipboard({ paths: targets.map(item => item.path), mode: 'copy' }); toast(t('files.copiedClipboard')) } })
       entries.push({ label: t('files.cut'), onSelect: () => { setClipboard({ paths: targets.map(item => item.path), mode: 'cut' }); toast(t('files.cutClipboard')) } })
@@ -3973,10 +4021,10 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     <div className="rvs-pane grow">
       <div className="rvs-header">
         <span className="rvs-title">{t('tab.files')}</span>
-        <IconButton title={t('files.newFile')} onClick={() => startCreate(root, 'file')} disabled={upload !== undefined}>
+        <IconButton title={t('files.newFile')} onClick={() => startCreate(root, 'file')} disabled={writeBusy}>
           <IconPlus size={14} />
         </IconButton>
-        <IconButton title={t('files.newFolder')} onClick={() => startCreate(root, 'folder')} disabled={upload !== undefined}>
+        <IconButton title={t('files.newFolder')} onClick={() => startCreate(root, 'folder')} disabled={writeBusy}>
           <IconNewFolder size={14} />
         </IconButton>
         <IconButton title={t('files.collapseAll')} onClick={() => setExpanded(new Set([root]))}>
@@ -3988,7 +4036,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
             uploadInto.current = root
             filePicker.current?.click()
           }}
-          disabled={alias === '' || root === '' || upload !== undefined}
+          disabled={alias === '' || root === '' || writeBusy}
         >
           <IconUpload size={14} />
         </IconButton>
@@ -4096,9 +4144,15 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
         onChange={(e) => {
           const picked = [...(e.target.files ?? [])]
           e.target.value = ''
-          if (!writeAllowed(transferRef.current)) return
+          if (!writeAllowed(transferRef.current)) {
+            toast(t('files.transferBusy'), true)
+            return
+          }
           const batch = beginBatch()
-          if (batch === undefined) return
+          if (batch === undefined) {
+            toast(t('files.transferBusy'), true)
+            return
+          }
           const dir = uploadInto.current || root
           const blobs = new Map<string, Blob>(picked.map(file => [file.name, file]))
           // A rejection here would be an unhandled one (this is not the drop
@@ -4123,9 +4177,15 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
         onChange={(e) => {
           const picked = [...(e.target.files ?? [])]
           e.target.value = ''
-          if (!writeAllowed(transferRef.current)) return
+          if (!writeAllowed(transferRef.current)) {
+            toast(t('files.transferBusy'), true)
+            return
+          }
           const batch = beginBatch()
-          if (batch === undefined) return
+          if (batch === undefined) {
+            toast(t('files.transferBusy'), true)
+            return
+          }
           const dir = uploadInto.current || root
           const entries: DroppedFile[] = []
           const blobs = new Map<string, Blob>()

@@ -21,6 +21,16 @@ export const PTC_WORKER_PLACEHOLDER = 'dsh-remote-vs-ptc-worker'
 
 const startSchema = z.object({ pid: z.number().int().optional() }).strict()
 
+/**
+ * Backstop for `waitForExit` (S-32): the runtime calls it with NO signal
+ * (`terminateProcess` = terminate + waitForExit), so an unbounded
+ * `process.wait` used to hang cleanup forever when the wait never reached
+ * the helper. Aligned with the 15 s terminate RPC timeouts below — after a
+ * terminate the helper/grace path settles in well under this; on expiry
+ * `waitForExit` resolves false ("range could not be observed"), never hangs.
+ */
+const WAIT_FOR_EXIT_TIMEOUT_MS = 15_000
+
 function isAborted(signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true
 }
@@ -143,6 +153,9 @@ export class PtcRemoteProcess implements SubprocessHandle {
    * than propagating the startup error into the runtime's cleanup path.
    */
   private readonly startState = withResolvers<boolean>()
+  /** Cancels waits in flight when `terminate()` fires (S-32); see waitForExit. */
+  private readonly exitWaitCancels = new Set<() => void>()
+  private readonly waitForExitTimeoutMs: number
   private conn: Awaited<ReturnType<RemoteWorlds['ptcFor']>>['conn'] | undefined
   private processId: string | undefined
   private hasStarted = false
@@ -154,7 +167,9 @@ export class PtcRemoteProcess implements SubprocessHandle {
     private readonly alias: string,
     private readonly route: Extract<WorldRoute, { kind: 'remote' }>,
     private readonly spec: SubprocessSpawnSpec,
+    opts?: { waitForExitTimeoutMs?: number },
   ) {
+    this.waitForExitTimeoutMs = opts?.waitForExitTimeoutMs ?? WAIT_FOR_EXIT_TIMEOUT_MS
     this.done = this.outcome.promise
     // The runtime attaches handlers synchronously right after spawn(); keep an
     // early startup failure from becoming an unhandled rejection before then.
@@ -165,6 +180,12 @@ export class PtcRemoteProcess implements SubprocessHandle {
   terminate(): void {
     if (this.terminated) return
     this.terminated = true
+    // S-32: cancel a waitForExit already in flight so teardown settles even
+    // if its process.wait never reached the helper. A wait STARTING after
+    // this call (the runtime's terminate-then-wait order) does not register
+    // and still observes the exit via process.wait, bounded by its deadline.
+    for (const cancel of [...this.exitWaitCancels]) cancel()
+    this.exitWaitCancels.clear()
     if (!this.hasStarted) this.setupAbort.abort(new Error('PTC worker terminated before start'))
     const id = this.processId
     if (id !== undefined && this.conn !== undefined) {
@@ -187,13 +208,29 @@ export class PtcRemoteProcess implements SubprocessHandle {
     const id = this.processId
     const conn = this.conn
     if (id === undefined || conn === undefined || !conn.alive) return false
+    // S-32: the runtime calls waitForExit() with no signal, so compose one:
+    // caller abort + a bounded deadline + terminate() cancelling a wait
+    // already in flight. The derived signal also bounds the gate queue
+    // inside RpcConnection.request, where an unbounded acquire used to be
+    // the hang. Aborts surface as false below, never a rejection.
+    const waitAbort = new AbortController()
+    const onCallerAbort = (): void => { waitAbort.abort(signal?.reason) }
+    signal?.addEventListener('abort', onCallerAbort, { once: true })
+    const timer = setTimeout(() => { waitAbort.abort(new Error('PTC waitForExit timed out')) }, this.waitForExitTimeoutMs)
+    if (typeof timer === 'object' && 'unref' in timer) timer.unref()
+    const cancelWait = (): void => { waitAbort.abort(new Error('PTC worker terminated')) }
+    if (!this.terminated) this.exitWaitCancels.add(cancelWait)
     try {
-      return await conn.request('process.wait', { id }, z.boolean(), signal, true)
+      return await conn.request('process.wait', { id }, z.boolean(), waitAbort.signal, true)
     } catch {
       // NodePtcRuntime's terminateProcess awaits this without a catch. A
       // transport/provider failure here must not leave cleanupPending set
       // forever; false means the managed range could not be observed.
       return false
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onCallerAbort)
+      this.exitWaitCancels.delete(cancelWait)
     }
   }
 
@@ -364,6 +401,7 @@ export function spawnPtcProcess(
   alias: string,
   route: Extract<WorldRoute, { kind: 'remote' }>,
   spec: SubprocessSpawnSpec,
+  opts?: { waitForExitTimeoutMs?: number },
 ): PtcRemoteProcess {
-  return new PtcRemoteProcess(worlds, alias, route, spec)
+  return new PtcRemoteProcess(worlds, alias, route, spec, opts)
 }

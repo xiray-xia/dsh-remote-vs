@@ -22,6 +22,13 @@ import { api } from './api.ts'
 
 let cached: RemoteViewSettings | undefined
 let inflight: Promise<RemoteViewSettings | undefined> | undefined
+/**
+ * Monotonic generation: every load start and every completed save advances it.
+ * A load may publish only while it still owns the current generation, so a
+ * slow first-load GET that lands after the user saved (or after a newer forced
+ * reload) can never flip the cache back to the pre-save answer.
+ */
+let generation = 0
 /** Where one published value came from: a load answers the page, a save is a user action. */
 export type ViewSettingsSource = 'load' | 'save'
 const listeners = new Set<(settings: RemoteViewSettings, source: ViewSettingsSource) => void>()
@@ -80,8 +87,16 @@ function publish(next: RemoteViewSettings, source: ViewSettingsSource): RemoteVi
 export function loadViewSettings(force = false): Promise<RemoteViewSettings | undefined> {
   if (!force && cached !== undefined) return Promise.resolve(cached)
   if (!force && inflight !== undefined) return inflight
+  // Starting this load supersedes every earlier one still in flight: a forced
+  // reload must win even when the older GET happens to answer last.
+  const gen = ++generation
   const request = api.getViewSettings()
-    .then(raw => publish(normalize(raw), 'load'), () => undefined)
+    .then((raw) => {
+      // Superseded (a completed save or a newer load owns the generation):
+      // never publish the stale raw answer; the caller sees the current cache.
+      if (gen !== generation) return cached
+      return publish(normalize(raw), 'load')
+    }, () => undefined)
     .finally(() => {
       if (inflight === request) inflight = undefined
     })
@@ -95,5 +110,8 @@ export function loadViewSettings(force = false): Promise<RemoteViewSettings | un
  * @throws RemoteApiError when the host refuses (the settings page shows it).
  */
 export async function saveViewSettings(patch: Partial<RemoteViewSettings>): Promise<RemoteViewSettings> {
-  return publish(normalize(await api.setViewSettings(patch)), 'save')
+  const next = normalize(await api.setViewSettings(patch))
+  // The save is the newest word: any load started before it is superseded.
+  generation += 1
+  return publish(next, 'save')
 }

@@ -154,6 +154,18 @@ const matchField = StateField.define<FindMarks>({
       return { query, marks: marksFor(scan.matches, caret), matches: scan.matches, index: indexAt(scan.matches, caret) }
     }
     /**
+     * Edits change which matches exist, so a docChanged transaction must
+     * rescan BEFORE the selection fast path below: a typing transaction
+     * carries both `docChanged` and a selection, and answering it from the
+     * pre-edit match list left stale coordinates (and a stale total) on
+     * screen until the query was re-applied by hand. S-37.
+     */
+    if (tr.docChanged) {
+      const scan = scanMatches(value.query, tr.state)
+      const caret = tr.state.selection.main.from
+      return { query: value.query, marks: marksFor(scan.matches, caret), matches: scan.matches, index: indexAt(scan.matches, caret) }
+    }
+    /**
      * A moved caret changes only WHICH match is current, and the list is
      * already in hand — so this re-labels at most one decoration instead of
      * walking the document. Two guards make it cheap: the list is only useful
@@ -167,12 +179,6 @@ const matchField = StateField.define<FindMarks>({
       const index = indexAt(value.matches, caret)
       if (index === value.index) return value
       return { query: value.query, marks: marksFor(value.matches, caret), matches: value.matches, index }
-    }
-    // Edits do change which matches exist, so those need the walk.
-    if (tr.docChanged) {
-      const scan = scanMatches(value.query, tr.state)
-      const caret = tr.state.selection.main.from
-      return { query: value.query, marks: marksFor(scan.matches, caret), matches: scan.matches, index: indexAt(scan.matches, caret) }
     }
     return value
   },

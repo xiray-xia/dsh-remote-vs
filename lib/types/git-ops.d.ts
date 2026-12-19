@@ -106,6 +106,17 @@ export interface DiffRequest {
     ref?: string;
     /** Restrict to one repo-relative path. */
     path?: string;
+    /**
+     * Restrict to several repo-relative paths (wins over `path` when set).
+     * Two DISTINCT paths are the rename/copy case (S-22): git only pairs the
+     * sides when both ride along, so a multi-path request also asks for
+     * rename AND copy detection (`-M -C --find-copies-harder` -- the harder
+     * flag is what makes an UNMODIFIED copy source a candidate at all; with
+     * plain `-M -C` a staged copy still renders as a whole-file addition,
+     * measured with real git). One path (or the same path twice) keeps the
+     * old single-path shape with no detection flags.
+     */
+    paths?: readonly string[];
     /** Context lines (default git's 3). */
     context?: number;
     /** `--stat` instead of a patch. */

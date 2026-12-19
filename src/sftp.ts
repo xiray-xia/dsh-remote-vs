@@ -418,14 +418,19 @@ export class RemoteFiles {
       }
       const window = Math.min(size, READ_CAP)
       const buffer = await readWindow(sftp, target.realPath, 0, window)
-      const binary = buffer.includes(0)
+      const truncated = size > READ_CAP
+      // Strict UTF-8, not just NUL: GBK and friends carry no NUL, and the old
+      // lossy decode to U+FFFD would be written back over the real bytes on
+      // the first save. Invalid UTF-8 takes the same binary (read-only,
+      // base64) branch as a NUL-bearing file, so no caller can edit it.
+      const binary = !isStrictUtf8Text(buffer, truncated)
       return {
         size,
         // From the SAME stat as `size`, so the two describe one version.
         mtime: target.mtime,
         binary,
         ...(binary ? { base64: buffer.toString('base64') } : { text: buffer.toString('utf8') }),
-        truncated: size > READ_CAP,
+        truncated,
       }
     }, readTimeoutMs === undefined ? undefined : { timeoutMs: readTimeoutMs })
   }
@@ -1284,6 +1289,32 @@ function isDir(mode: number): boolean {
   return (mode & S_IFMT) === S_IFDIR
 }
 
+/**
+ * Whether these bytes may be handed to the editor as editable text: strict
+ * UTF-8 and no NUL (a NUL is valid UTF-8, but it has never meant "text"
+ * here). The fatal decoder rejects GBK, stray continuation bytes and
+ * overlong forms that `Buffer.toString('utf8')` would silently replace
+ * with U+FFFD — the replacement char a later save then burned into the
+ * file. `ignoreBOM: true` keeps the decoder from consuming a leading BOM;
+ * the text itself still comes from `Buffer.toString`, BOM preserved.
+ *
+ * `truncatedWindow` is the one allowance: a read cut at READ_CAP can end
+ * inside a multi-byte character, so the decode runs in streaming mode,
+ * which holds an incomplete TAIL instead of throwing on it. Invalid bytes
+ * before that tail still throw, and a whole (untruncated) file ending in
+ * an incomplete sequence is invalid and stays binary.
+ */
+function isStrictUtf8Text(buffer: Buffer, truncatedWindow: boolean): boolean {
+  if (buffer.includes(0)) return false
+  try {
+    new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+      .decode(buffer, truncatedWindow ? { stream: true } : undefined)
+    return true
+  } catch {
+    return false
+  }
+}
+
 function toEntry(dir: string, name: string, attrs: Stats): RemoteFileEntry {
   return {
     name,
@@ -2019,7 +2050,19 @@ async function removeTree(
       throw new Error(`refusing to remove a tree with more than ${REMOVE_TREE_MAX_ENTRIES} entries (stopped at ${dir})`)
     }
     const child = posix.join(dir, row.filename)
-    if (isSymlink(row.attrs.mode) || !isDir(row.attrs.mode)) {
+    /**
+     * The child's OWN `lstat` decides what it is, never the parent listing:
+     * some servers answer a symlink's `readdir` row with the TARGET's mode,
+     * and trusting that recursed through the link and deleted the target's
+     * contents (the transfer walk already refuses to trust the listing for
+     * exactly this reason). A symlink is unlinked as itself and never
+     * recursed; only a verified real directory is descended into. An
+     * `lstat` failure propagates — fail closed, with the same abort the
+     * old code reached via the failing readdir/unlink — instead of acting
+     * on an unverified type.
+     */
+    const attrs = await lstatAsync(sftp, child)
+    if (isSymlink(attrs.mode) || !isDir(attrs.mode)) {
       await unlinkAsync(sftp, child)
     } else {
       await removeTree(sftp, child, budget)

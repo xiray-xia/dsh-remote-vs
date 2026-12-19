@@ -483,6 +483,13 @@ export declare class SessionChanges {
      *
      * mtime decides: strictly older than the ledger's own start means the session
      * cannot have created it, and its present content is therefore its baseline.
+     *
+     * Only a COMPLETE landing may latch `absorbed` (S-28): a truncated one
+     * (failed/bounded expansion) judged only the paths it listed, so latching
+     * there would permanently shield the unlisted pre-existing files from the
+     * recovery scan — they would surface as creations, delete-revertible once
+     * staged. Visible files still fold per-file on a truncated landing (the
+     * mtime evidence is per-file); the latch waits for a complete list.
      */
     private absorbPreExisting;
     /**

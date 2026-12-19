@@ -107,7 +107,33 @@ const MAX_PENDING = 128
  * and keeps the peer's own ceiling out of reach, with headroom left for the
  * hello/heartbeat class that does not pass through here.
  */
-const MAX_IN_FLIGHT = 64
+/**
+ * S-32 budgets, split by request lifetime.
+ *
+ * Short requests (everything except a `wait=true` long observation) keep a
+ * queueing cap, and long observations (`process.done`/`process.wait`, one per
+ * retained worker for its whole lifetime) get their OWN budget: 64 retained
+ * workers no longer starve `process.prepare`/fs work behind their `done`
+ * waits, which is how the shared 64-slot gate deadlocked cleanup (terminate
+ * queued behind the very dones it needed to release).
+ *
+ * The sum stays below the peer ceiling on BOTH ends: `SshRpcPeer` counts
+ * ordinary pending (client) and ordinary active (helper) against the same
+ * 128, `process.done`/`process.wait` included, and a helper-side overflow is
+ * worse than a rejection — its receive path throws and closes the peer.
+ * 48 short + 64 long = 112 leaves 16 of headroom under MAX_PENDING for any
+ * ungated ordinary call (hello rides the same ordinary class).
+ *
+ * `process.terminate` bypasses both gates: the peer classifies it in its own
+ * management bucket (limit 128 on client and helper alike, unlike the
+ * ordinary class), so a control request always has a reserved path in when
+ * both ordinary budgets are full and still cannot pierce the 128 ordinary
+ * ceiling. Its concurrency is bounded by that peer bucket and the caller's
+ * signal.
+ */
+const MAX_SHORT_IN_FLIGHT = 48
+const MAX_LONG_IN_FLIGHT = 64
+const CONTROL_METHODS = new Set(['process.terminate'])
 
 /** How much of the helper's stderr to keep for error messages. */
 const STDERR_TAIL_MAX = 2000
@@ -341,8 +367,9 @@ export class RpcConnection {
    * a failure path AND from the teardown is safe.
    */
   private releaseRoute: (() => void) | undefined
-  /** Per-connection in-flight cap; see MAX_IN_FLIGHT. */
-  private readonly gate = new InFlightGate(MAX_IN_FLIGHT)
+  /** Per-connection in-flight caps by request lifetime; see MAX_SHORT_IN_FLIGHT. */
+  private readonly gate = new InFlightGate(MAX_SHORT_IN_FLIGHT)
+  private readonly longWaitGate = new InFlightGate(MAX_LONG_IN_FLIGHT)
 
   constructor(private readonly opts: RpcDialOpts) {}
 
@@ -366,11 +393,12 @@ export class RpcConnection {
    *
    * Read-only diagnostics for the monitor: the helper caps itself at its own
    * gate, so a saturated helper shows up as a number here instead of looking
-   * like an idle connection. It is NOT a queue — a call waits inside the gate
-   * before it counts, so this number never exceeds the gate's ceiling.
+   * like an idle connection. It is NOT a queue — a call waits inside its
+   * (short or long) gate before it counts, so this number never exceeds the
+   * summed ceilings. Control requests bypass both gates and are not counted.
    */
   get inFlight(): number {
-    return this.gate.inFlight
+    return this.gate.inFlight + this.longWaitGate.inFlight
   }
 
   get ready(): Promise<RpcHello> {
@@ -383,7 +411,11 @@ export class RpcConnection {
    *
    * `wait` is the official long-observation mode: the ordinary 30 s stall
    * deadline is skipped and only the caller's signal bounds the call. PTC's
-   * `process.done`/`process.wait` may legitimately last minutes.
+   * `process.done`/`process.wait` may legitimately last minutes. Long waits
+   * queue on the dedicated long gate (S-32) instead of the short-request
+   * gate, and control methods (`process.terminate`) bypass both gates — the
+   * peer bounds them in their own bucket, so they stay deliverable while the
+   * ordinary budgets are full.
    */
   async request<T>(
     method: string,
@@ -398,7 +430,12 @@ export class RpcConnection {
       // Queue rather than let the shared connection reject the call: every agent
       // on this host funnels through here, and "pending request limit reached"
       // used to fail a turn for work that only needed to wait its turn.
-      await this.gate.acquire(signal)
+      const gate = CONTROL_METHODS.has(method)
+        ? undefined
+        : wait
+          ? this.longWaitGate
+          : this.gate
+      if (gate !== undefined) await gate.acquire(signal)
       try {
         // Bind to the link AFTER the wait, not before it: a reconnect triggered
         // while this call was queued replaces `peer`/`generation`, and capturing
@@ -427,7 +464,7 @@ export class RpcConnection {
           await this.reconnect()
         }
       } finally {
-        this.gate.release()
+        gate?.release()
       }
     }
   }

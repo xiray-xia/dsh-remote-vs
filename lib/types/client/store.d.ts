@@ -72,7 +72,7 @@ export interface EditorTab {
     /** Set for a commit drill-down: the diff compares `ref^` with `ref`. */
     ref?: string;
     /**
-     * 重命名差异的旧路径（commit diff 专用）。
+     * 重命名/复制差异的旧路径（commit diff 与暂存 diff，S-22）。
      *
      * `openCommitFile` 的首次加载把它一起交给 `loadCommitFileDiff`（两个路径一起
      * `git show -M` 才能把 rename 配对），但 `reloadTab` 是另一个调用点：不存进 tab，
@@ -80,6 +80,15 @@ export interface EditorTab {
      * 退化成「整篇新增」。
      */
     origPath?: string;
+    /**
+     * 仓库根（S-24）：diff 标签创建时所属 git 仓库的根，之后不再随
+     * `state.repoRoot`（RepoPicker 的当前选择）漂移。`reloadTab` 的 git diff
+     * 分支与 DiffView 的 hunk 写操作都按它读/写；没有它，A 仓打开的 diff 在
+     * 切到 B 仓后会被 B 根重新读取、A 的补丁可能打进 B 仓。仅 git diff 标签
+     * （`openDiff` / `openCommitFile`）设置；会话账本 diff 用 `sessionDiff.root`
+     * 的独立路径，本字段留空；文件标签也没有（其 `fullPath` 本就是绝对的）。
+     */
+    repoRoot?: string;
     /** 1-based line to reveal after load (a content-search hit). */
     line?: number;
     /**
@@ -349,7 +358,7 @@ export interface ExplorerValue {
     openEditorInCenter: () => void;
     /** Dock the editor back into the sidebar (the reverse of `openEditorInCenter`). */
     dockEditorSidebar: () => void;
-    openDiff: (rel: string, staged: boolean, untracked?: boolean) => void;
+    openDiff: (rel: string, staged: boolean, untracked?: boolean, origPath?: string) => void;
     openCommitFile: (hash: string, rel: string, origPath?: string) => void;
     activateTab: (id: string) => void;
     closeTab: (id: string) => void;
@@ -844,7 +853,7 @@ export declare function openRemoteFileInBinding(bindingId: string, remotePath: s
  */
 export declare function isEditorTakeoverActive(): boolean;
 /** Open (or focus) a working-tree diff of one repository path. */
-export declare function openDiff(rel: string, staged: boolean, untracked?: boolean): void;
+export declare function openDiff(rel: string, staged: boolean, untracked?: boolean, origPath?: string): void;
 /**
  * Open (or focus) one file of one commit (`ref^` against `ref`).
  *

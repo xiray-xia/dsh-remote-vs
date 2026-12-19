@@ -2086,6 +2086,7 @@ export class RemotePool {
      */
     let conn: Client
     let dedicated = true
+    let grant: SlotGrant | undefined
     try {
       conn = await this.acquireShell(alias)
       this.holdIn(this.shellConns, alias)
@@ -2099,6 +2100,32 @@ export class RemotePool {
       if (!(error instanceof Error) || !isConnectionFailure(error)) {
         console.warn('[dsh-remote-vs] dedicated PTY connection failed; using the shared one:', error)
       }
+      // A PTY riding the SHARED connection is a channel on it, so it spends a
+      // shared exec slot like every other fallback (`execChannel`,
+      // `execMonitor`, the shared lane of `withSftp`): without one, a full
+      // four-slot table still opened a fifth channel here and the 9+1 ledger
+      // stopped bounding `MaxSessions`. The hold above is taken BEFORE this
+      // wait (which can queue for CHANNEL_WAIT_MS) so a `drop()` mid-wait
+      // cannot let a successor entry adopt it; `releaseOnce` below gives the
+      // grant back by identity, exactly once. A busy table therefore queues
+      // then rejects with the usual busy message instead of hanging the UI.
+      try {
+        grant = await this.acquireSlot(alias, this.slots)
+      } catch (slotError) {
+        this.release(alias)
+        throw slotError
+      }
+    }
+    let released = false
+    /** Give the hold (and, on the fallback, the shared slot) back exactly once: close, error and an open failure can all race, and a second release would hand a successor's grant out twice. */
+    const releaseOnce = (): void => {
+      if (released) return
+      released = true
+      if (dedicated) this.releaseIn(this.shellConns, alias)
+      else {
+        this.release(alias)
+        if (grant !== undefined) this.releaseSlot(grant)
+      }
     }
     try {
       const channel = await new Promise<ClientChannel>((resolve, reject) => {
@@ -2107,16 +2134,13 @@ export class RemotePool {
           else resolve(stream)
         })
       })
-      channel.once('close', () => {
-        if (dedicated) this.releaseIn(this.shellConns, alias)
-        else this.release(alias)
-      })
+      channel.once('close', releaseOnce)
+      if (!dedicated) channel.once('error', releaseOnce)
       this.countChannel(dedicated ? this.shellConns : this.conns, alias, channel)
       this.markOk(alias)
       return channel
     } catch (error) {
-      if (dedicated) this.releaseIn(this.shellConns, alias)
-      else this.release(alias)
+      releaseOnce()
       if (isConnectionFailure(error)) this.markError(alias, error)
       throw error
     }

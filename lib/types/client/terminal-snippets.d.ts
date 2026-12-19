@@ -16,12 +16,26 @@ export declare const SNIPPET_COMMAND_MAX = 4000;
 /** A fresh identity for one snippet. */
 export declare function createSnippetId(): string;
 /**
+ * True when `command` carries a CR or LF anywhere (S-17).
+ *
+ * A line break pasted into a terminal is an Enter to the shell: xterm turns
+ * a pasted `\n` into `\r`, so even the FIRST break of a multi-line snippet
+ * would run everything above it. Shared by the save-side sanitize and the
+ * terminal's insert-side guard, so the two paths can never drift apart.
+ */
+export declare function snippetCommandHasLineBreak(command: string): boolean;
+/**
  * Normalize one user-entered snippet; `undefined` when it is unusable.
  *
  * Both fields are required (an unnamed command is unfindable, an empty command
  * does nothing) and both are trimmed — a leading/trailing newline in a pasted
  * command would otherwise send an empty line and RUN the command, which is
- * exactly what this feature promises not to do.
+ * exactly what this feature promises not to do. An INTERNAL line break is
+ * rejected outright rather than folded into a space (S-17): silently
+ * rewriting `cd /tmp` + Enter + `rm -rf build` into one line would change
+ * the command the user saved, and pasting it as-is would execute line by
+ * line — both break the "click only pastes, never sends" promise. Snippets
+ * are single-line commands by definition; a rejected save keeps the old row.
  */
 export declare function sanitizeSnippetInput(input: {
     name?: string;

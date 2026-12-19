@@ -285,6 +285,17 @@ export interface DiffRequest {
   ref?: string
   /** Restrict to one repo-relative path. */
   path?: string
+  /**
+   * Restrict to several repo-relative paths (wins over `path` when set).
+   * Two DISTINCT paths are the rename/copy case (S-22): git only pairs the
+   * sides when both ride along, so a multi-path request also asks for
+   * rename AND copy detection (`-M -C --find-copies-harder` -- the harder
+   * flag is what makes an UNMODIFIED copy source a candidate at all; with
+   * plain `-M -C` a staged copy still renders as a whole-file addition,
+   * measured with real git). One path (or the same path twice) keeps the
+   * old single-path shape with no detection flags.
+   */
+  paths?: readonly string[]
   /** Context lines (default git's 3). */
   context?: number
   /** `--stat` instead of a patch. */
@@ -298,7 +309,9 @@ export function diffCommand(workdir: string, request: DiffRequest = {}): string 
   if (request.context !== undefined) parts.push(`-U${Math.max(0, Math.min(200, Math.floor(request.context)))}`)
   if (request.staged === true) parts.push('--cached')
   if (request.ref !== undefined) parts.push(assertRef(request.ref))
-  if (request.path !== undefined) parts.push('--', shQuote(assertRepoPath(request.path)))
+  const paths = request.paths !== undefined && request.paths.length > 0 ? request.paths : request.path !== undefined ? [request.path] : []
+  if (paths.length > 1 && new Set(paths).size > 1) parts.push('-M', '-C', '--find-copies-harder')
+  if (paths.length > 0) parts.push('--', paths.map(path => shQuote(assertRepoPath(path))).join(' '))
   return capped(parts.join(' '))
 }
 

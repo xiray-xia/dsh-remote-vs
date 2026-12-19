@@ -12,7 +12,7 @@
  * the two surfaces list the same hosts/bindings, and a workspace created here
  * used to stay invisible in the Remote tab until the whole page reloaded.
  */
-import { useCallback, useEffect, useId, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import type { SettingsSectionOwnerProps } from '@deepseek-ai/dsh-client-ui-settings/client'
 import {
   REMOTE_VIEW_SETTINGS_DEFAULTS,
@@ -62,30 +62,53 @@ export function SettingsHostsSection(_props: SettingsSectionOwnerProps): ReactNo
   const [proxyOpen, setProxyOpen] = useState(false)
   const [proxySaving, setProxySaving] = useState(false)
   const [proxyError, setProxyError] = useState<string | undefined>(undefined)
+  /**
+   * First refresh settled (answer or failure). Until then the controls below
+   * would edit placeholder defaults while the real first-load answer is still
+   * in flight — and that answer used to land afterwards and flip the user's
+   * just-saved checkbox/width/mode/egress draft back (S-35).
+   */
+  const [loaded, setLoaded] = useState(false)
+  /** Only the newest refresh may apply; an older overlapping one is dropped whole. */
+  const refreshSeqRef = useRef(0)
+  /** Bumped when the user saves through a control, so a refresh started earlier cannot re-apply the pre-save answer over it. */
+  const viewEditRef = useRef(0)
+  const modeEditRef = useRef(0)
+  const proxyEditRef = useRef(0)
   const proxyPanelId = useId()
   const proxyGroupName = useId()
 
   const refresh = useCallback(() => {
     setError(undefined)
+    const seq = ++refreshSeqRef.current
+    const viewEditsAtStart = viewEditRef.current
+    const modeEditsAtStart = modeEditRef.current
+    const proxyEditsAtStart = proxyEditRef.current
     // The proxy route is asked SEPARATELY and may fail on its own: an older Host
     // answers 404 there, and that must not blank out the host list or the view
     // preferences of an otherwise working page.
     const loadProxy = api.getProxySettings().then(settings => settings, () => undefined)
     Promise.all([api.getHosts(), api.getWorkspaces(), loadViewSettings(), loadProxy]).then(
       ([rows, w, settings, proxy]) => {
+        if (seq !== refreshSeqRef.current) return
+        setLoaded(true)
         setHosts(rows)
-        setMode(w.mode)
+        if (modeEditRef.current === modeEditsAtStart) setMode(w.mode)
         setVersion(w.version)
-        if (settings !== undefined) {
+        if (viewEditRef.current === viewEditsAtStart && settings !== undefined) {
           setView(settings)
           setRatio(settings.remoteWorkspaceWidthRatio)
         }
-        if (proxy !== undefined) {
+        if (proxyEditRef.current === proxyEditsAtStart && proxy !== undefined) {
           setProxySettings(proxy)
           setProxyDraft(defaultProxyStateOf(proxy))
         }
       },
-      (e: unknown) => setError(e instanceof RemoteApiError ? e.message : String(e)),
+      (e: unknown) => {
+        if (seq !== refreshSeqRef.current) return
+        setLoaded(true)
+        setError(e instanceof RemoteApiError ? e.message : String(e))
+      },
     )
   }, [])
 
@@ -110,6 +133,7 @@ export function SettingsHostsSection(_props: SettingsSectionOwnerProps): ReactNo
 
   const changeMode = (next: 'off' | 'shadow' | 'enforce'): void => {
     if (next === mode || saving) return
+    modeEditRef.current += 1
     setSaving(true)
     setError(undefined)
     api.setRoutingMode(next).then(
@@ -124,6 +148,7 @@ export function SettingsHostsSection(_props: SettingsSectionOwnerProps): ReactNo
    * value in this same page (a width save then applies to an open panel).
    */
   const saveView = useCallback((patch: Partial<RemoteViewSettings>): void => {
+    viewEditRef.current += 1
     setViewSaving(true)
     setError(undefined)
     saveViewSettings(patch).then(
@@ -154,6 +179,7 @@ export function SettingsHostsSection(_props: SettingsSectionOwnerProps): ReactNo
       setProxyError(problem === 'target' ? t('proxy.invalidTarget') : t('proxy.invalidJump'))
       return
     }
+    proxyEditRef.current += 1
     setProxySaving(true)
     setProxyError(undefined)
     const patch: RemoteProxySettingsPatch = proxyDraft.mode === 'proxy'
@@ -190,7 +216,7 @@ export function SettingsHostsSection(_props: SettingsSectionOwnerProps): ReactNo
           <select
             className="rvs-dropdown"
             value={mode}
-            disabled={saving}
+            disabled={saving || !loaded}
             onChange={(e) => changeMode(e.target.value as 'off' | 'shadow' | 'enforce')}
             style={{ ...selectStyle, opacity: saving ? 0.5 : 1 }}
           >
@@ -236,7 +262,7 @@ export function SettingsHostsSection(_props: SettingsSectionOwnerProps): ReactNo
                 type="radio"
                 name={proxyGroupName}
                 checked={proxyDraft.mode === 'direct'}
-                disabled={proxySaving}
+                disabled={proxySaving || !loaded}
                 onChange={() => { setProxyDraft({ ...proxyDraft, mode: 'direct' }); setProxyError(undefined) }}
               />{' '}{t('proxy.mode.direct')}
             </label>
@@ -245,7 +271,7 @@ export function SettingsHostsSection(_props: SettingsSectionOwnerProps): ReactNo
                 type="radio"
                 name={proxyGroupName}
                 checked={proxyDraft.mode === 'proxy'}
-                disabled={proxySaving}
+                disabled={proxySaving || !loaded}
                 onChange={() => { setProxyDraft({ ...proxyDraft, mode: 'proxy' }); setProxyError(undefined) }}
               />{' '}{t('proxy.mode.proxy')}
             </label>
@@ -264,12 +290,12 @@ export function SettingsHostsSection(_props: SettingsSectionOwnerProps): ReactNo
                 && proxyDraft.host.trim() === proxySettings.target.host
                 && proxyDraft.port.trim() === String(proxySettings.target.port)
                 && proxyDraft.username.trim() === (proxySettings.target.username ?? '')}
-              disabled={proxySaving}
+              disabled={proxySaving || !loaded}
             />
           )}
           <div style={{ fontSize: 11, opacity: 0.6, marginBottom: 8 }}>{t('proxy.default.hint')}</div>
           <Row>
-            <Btn kind="primary" onClick={saveProxyDefault} disabled={proxySaving}>
+            <Btn kind="primary" onClick={saveProxyDefault} disabled={proxySaving || !loaded}>
               {proxySaving ? t('proxy.saving') : t('proxy.save')}
             </Btn>
           </Row>
@@ -283,7 +309,7 @@ export function SettingsHostsSection(_props: SettingsSectionOwnerProps): ReactNo
             <input
               type="checkbox"
               checked={view.autoOpenRemoteWorkspace}
-              disabled={viewSaving}
+              disabled={viewSaving || !loaded}
               onChange={(e) => saveView({ autoOpenRemoteWorkspace: e.target.checked })}
             />
             {t('viewSettings.autoOpen')}
@@ -299,7 +325,7 @@ export function SettingsHostsSection(_props: SettingsSectionOwnerProps): ReactNo
             max={REMOTE_VIEW_WIDTH_MAX}
             step={0.05}
             value={ratio}
-            disabled={viewSaving}
+            disabled={viewSaving || !loaded}
             onChange={(e) => setRatio(Number(e.target.value))}
             onPointerUp={commitRatio}
             onKeyUp={commitRatio}

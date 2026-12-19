@@ -142,7 +142,7 @@ export interface EditorTab {
   /** Set for a commit drill-down: the diff compares `ref^` with `ref`. */
   ref?: string
   /**
-   * 重命名差异的旧路径（commit diff 专用）。
+   * 重命名/复制差异的旧路径（commit diff 与暂存 diff，S-22）。
    *
    * `openCommitFile` 的首次加载把它一起交给 `loadCommitFileDiff`（两个路径一起
    * `git show -M` 才能把 rename 配对），但 `reloadTab` 是另一个调用点：不存进 tab，
@@ -150,6 +150,15 @@ export interface EditorTab {
    * 退化成「整篇新增」。
    */
   origPath?: string
+  /**
+   * 仓库根（S-24）：diff 标签创建时所属 git 仓库的根，之后不再随
+   * `state.repoRoot`（RepoPicker 的当前选择）漂移。`reloadTab` 的 git diff
+   * 分支与 DiffView 的 hunk 写操作都按它读/写；没有它，A 仓打开的 diff 在
+   * 切到 B 仓后会被 B 根重新读取、A 的补丁可能打进 B 仓。仅 git diff 标签
+   * （`openDiff` / `openCommitFile`）设置；会话账本 diff 用 `sessionDiff.root`
+   * 的独立路径，本字段留空；文件标签也没有（其 `fullPath` 本就是绝对的）。
+   */
+  repoRoot?: string
   /** 1-based line to reveal after load (a content-search hit). */
   line?: number
   /**
@@ -753,7 +762,7 @@ export interface ExplorerValue {
   openEditorInCenter: () => void
   /** Dock the editor back into the sidebar (the reverse of `openEditorInCenter`). */
   dockEditorSidebar: () => void
-  openDiff: (rel: string, staged: boolean, untracked?: boolean) => void
+  openDiff: (rel: string, staged: boolean, untracked?: boolean, origPath?: string) => void
   openCommitFile: (hash: string, rel: string, origPath?: string) => void
   activateTab: (id: string) => void
   closeTab: (id: string) => void
@@ -2967,7 +2976,7 @@ export function isEditorTakeoverActive(): boolean {
 }
 
 /** Open (or focus) a working-tree diff of one repository path. */
-export function openDiff(rel: string, staged: boolean, untracked = false): void {
+export function openDiff(rel: string, staged: boolean, untracked = false, origPath?: string): void {
   captureLiveBuffer()
   const workspace = currentWorkspace()
   if (workspace === undefined || state.repoRoot === undefined || rel === '') {
@@ -2975,7 +2984,16 @@ export function openDiff(rel: string, staged: boolean, untracked = false): void 
     return
   }
   const root = state.repoRoot
-  const id = `diff:${workspace.alias}:${root}:${rel}:${staged ? 'staged' : 'worktree'}`
+  // S-22: a staged rename/copy diffs HEAD:<old> against :0:<new> -- naming
+  // only the new path makes git paint a whole-file addition. The panel
+  // passes the source explicitly; the staged-bucket lookup is the fallback
+  // for the callers that still open with three arguments (the explorer and
+  // `openDiffInFloatEditor`), whose rename rows carry the same source.
+  // A worktree diff never pairs: its index side already is the new path.
+  const bucketOrigPath = staged && !untracked ? deriveViews(state.status ?? EMPTY_STATUS).buckets.staged.find(entry => entry.path === rel)?.oldPath : undefined
+  const renameFrom = origPath !== undefined && origPath !== '' && origPath !== rel ? origPath : bucketOrigPath !== undefined && bucketOrigPath !== '' && bucketOrigPath !== rel ? bucketOrigPath : undefined
+  const effectiveOrigPath = staged && !untracked ? renameFrom : undefined
+  const id = `diff:${workspace.alias}:${root}:${rel}:${staged ? 'staged' : 'worktree'}${effectiveOrigPath === undefined ? '' : `:<-${effectiveOrigPath}`}`
   const diffPath = `${root.replace(/\/+$/, '')}/${rel}`
   upsertTab({
     id,
@@ -2995,13 +3013,15 @@ export function openDiff(rel: string, staged: boolean, untracked = false): void 
     preview: false,
     staged,
     untracked,
+    ...(effectiveOrigPath === undefined ? {} : { origPath: effectiveOrigPath }),
+    repoRoot: root,
     diff: undefined,
     model: undefined,
     view: 'split',
   })
   void (async () => {
     try {
-      const payload = await withDeadline(loadDiff(workspace.alias, root, rel, staged, untracked), gitDeadlineMs(), t('editor.readTimeout'))
+      const payload = await withDeadline(loadDiff(workspace.alias, root, rel, staged, untracked, effectiveOrigPath), gitDeadlineMs(), t('editor.readTimeout'))
       patchTab(id, {
         loading: false,
         diff: payload,
@@ -3045,7 +3065,10 @@ export function openCommitFile(hash: string, rel: string, origPath?: string): vo
   const workspace = currentWorkspace()
   const root = state.repoRoot
   if (workspace === undefined || root === undefined || rel === '') return
-  const id = `commit:${workspace.alias}:${hash}:${rel}${origPath === undefined ? '' : `:<-${origPath}`}`
+  // The root belongs in the id for the same reason `openDiff` carries it: a
+  // commit file opened from repo B must not upsert-focus repo A's still-open
+  // drill-down tab (and then paint B's payload into A's tab).
+  const id = `commit:${workspace.alias}:${root}:${hash}:${rel}${origPath === undefined ? '' : `:<-${origPath}`}`
   upsertTab({
     id,
     kind: 'diff',
@@ -3065,6 +3088,7 @@ export function openCommitFile(hash: string, rel: string, origPath?: string): vo
     staged: true,
     untracked: false,
     ref: hash,
+    repoRoot: root,
     ...(origPath === undefined ? {} : { origPath }),
     diff: undefined,
     model: undefined,
@@ -3218,6 +3242,10 @@ function saveTargetOf(id: string): { alias: string; fullPath: string; rel: strin
   if (tab.sessionDiff !== undefined) return undefined
   const writable = tab.kind === 'file' || (tab.kind === 'diff' && tab.ref === undefined && !tab.staged)
   if (!writable || tab.binary || tab.truncated) return undefined
+  // S-24: a working-tree diff's write target is its `fullPath`, minted under
+  // `tab.repoRoot` at open time — never re-derived from the CURRENT
+  // `state.repoRoot`, which the repo picker may have since pointed at another
+  // repository. (Commit diffs never reach here: `ref` makes them unwritable.)
   return { alias: workspace.alias, fullPath: tab.fullPath, rel: tab.rel }
 }
 
@@ -3624,12 +3652,16 @@ export async function reloadTab(id: string, options: ReloadOptions = {}): Promis
       return 'failed'
     }
   }
-  const root = state.repoRoot
+  // S-24: the tab's OWN repository, recorded when it was opened. Reading
+  // `state.repoRoot` here re-read an A-repo diff through repo B after a
+  // repo-picker switch. The fallback keeps legacy/manually built tabs (no
+  // recorded root) on the previous behaviour.
+  const root = tab.repoRoot ?? state.repoRoot
   if (root === undefined) return 'missing'
   try {
     const payload = tab.ref !== undefined
       ? await withDeadline(loadCommitFileDiff(workspace.alias, root, tab.ref, tab.rel, tab.origPath), gitDeadlineMs(), t('editor.readTimeout'))
-      : await withDeadline(loadDiff(workspace.alias, root, tab.rel, tab.staged, tab.untracked), gitDeadlineMs(), t('editor.readTimeout'))
+      : await withDeadline(loadDiff(workspace.alias, root, tab.rel, tab.staged, tab.untracked, tab.origPath), gitDeadlineMs(), t('editor.readTimeout'))
     const stopped = guard()
     if (stopped !== undefined) return stopped
     patchTab(id, {

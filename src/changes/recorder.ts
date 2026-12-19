@@ -474,7 +474,11 @@ interface Ledger {
    * before we started looking at this tree is pre-existing by definition.
    */
   startedAt: number
-  /** True once the first untracked result has been folded into the baseline. */
+  /**
+   * True once a COMPLETE untracked result has been folded into the baseline.
+   * A truncated landing never latches this (S-28): its "all unknowns judged"
+   * verdict covers only the paths it happened to list.
+   */
   absorbed: boolean
   /** True once a repository below the session root has been looked for. */
   adoptedSubdir: boolean
@@ -2506,17 +2510,27 @@ export class SessionChanges {
    *
    * mtime decides: strictly older than the ledger's own start means the session
    * cannot have created it, and its present content is therefore its baseline.
+   *
+   * Only a COMPLETE landing may latch `absorbed` (S-28): a truncated one
+   * (failed/bounded expansion) judged only the paths it listed, so latching
+   * there would permanently shield the unlisted pre-existing files from the
+   * recovery scan — they would surface as creations, delete-revertible once
+   * staged. Visible files still fold per-file on a truncated landing (the
+   * mtime evidence is per-file); the latch waits for a complete list.
    */
   private async absorbPreExisting(ledger: Ledger): Promise<void> {
     if (ledger.untracked === undefined || ledger.absorbed) return
     const root = ledger.root
+    const complete = !ledger.untrackedTruncated
     const baseline = ledger.baseline ?? new Map<string, ReadResult>()
     ledger.baseline = baseline
     const unknown = ledger.untracked
       .map(entry => entry.path)
       .filter(path => !baseline.has(path))
     if (unknown.length === 0) {
-      ledger.absorbed = true
+      // An empty unknown set on a truncated list proves nothing about the
+      // paths that list never showed (S-28) — only a complete one settles it.
+      if (complete) ledger.absorbed = true
       return
     }
     const reads = await this.readPaths(ledger, unknown, 'worktree')
@@ -2536,8 +2550,10 @@ export class SessionChanges {
     // would announce pre-existing untracked files as this session's creations
     // — revertible by deletion, although git holds no copy. The incomplete
     // batch above already returned without folding anything; the next
-    // untracked landing retries, paced by its cadence.
-    if (unknown.every(path => reads.reads.has(path))) ledger.absorbed = true
+    // untracked landing retries, paced by its cadence. And only on a
+    // COMPLETE list (S-28): every read answering says the visible unknowns
+    // were judged, not that a truncated list showed all of them.
+    if (complete && unknown.every(path => reads.reads.has(path))) ledger.absorbed = true
   }
 
   /**

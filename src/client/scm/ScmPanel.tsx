@@ -755,7 +755,11 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
       store.openFile(`${repoRoot?.replace(/\/+$/, '') ?? store.root}/${entry.path}`)
       return
     }
-    store.openDiff(entry.path, entry.staged, entry.status === '?')
+    // S-22: a staged rename/copy row carries its source; the diff must pair
+    // HEAD:<oldPath> with the new path or it paints a whole-file addition.
+    // (The float entry below keeps the 3-argument call: the store recovers
+    // the same source from the staged bucket for those callers.)
+    store.openDiff(entry.path, entry.staged, entry.status === '?', entry.oldPath)
   }
 
   /**

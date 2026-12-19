@@ -38,7 +38,7 @@ import { LISTEN_PORTS_TIMEOUT_MS, listenPortsCommand, parseListenPorts } from '.
 import { HostMonitor } from './monitor.ts'
 import { PROCESSES_TIMEOUT_MS, assertProcessPid, isKillSignal, killCommand, parseProcesses, processesCommand } from './processes.ts'
 import type { SessionChanges } from './changes/recorder.ts'
-import { DEFAULT_TIMEOUTS, clampExecTimeout } from './timeouts.ts'
+import { DEFAULT_TIMEOUTS, DeadlineError, clampExecTimeout } from './timeouts.ts'
 import { RemoteViewSettingsStore } from './view-settings.ts'
 import { RateMeter, TransferCancelled } from './transfer.ts'
 import {
@@ -226,7 +226,11 @@ export function archiveCommandWithDeadline(command: string): string {
  * `tar failed (124): no stderr`.
  */
 export function archiveFailureMessage(exitCode: number | null | undefined, stderr: string): Error {
-  if (exitCode === 124 || exitCode === 137) return new Error(`archive timed out after ${ARCHIVE_TIMEOUT_SECONDS}s`)
+  // DeadlineError, not a plain Error: 124/137 mean the REMOTE budget ran out
+  // (GNU `timeout` TERM/KILL), so the wire must keep `code: 'deadline'` for
+  // the client to tell a slow tar from a dead link (S-06). The message text
+  // is unchanged — only its type now carries the classification.
+  if (exitCode === 124 || exitCode === 137) return new DeadlineError(`archive timed out after ${ARCHIVE_TIMEOUT_SECONDS}s`)
   const detail = stderr.trim() === '' ? 'no stderr' : stderr.trim().slice(0, 400)
   const code = exitCode === null || exitCode === undefined ? 'signal' : exitCode
   return new Error(`tar failed (${code}): ${detail}`)
@@ -253,6 +257,30 @@ export function archiveRunFailure(result: {
   if (result.timedOut) return `archive timed out after ${ARCHIVE_TIMEOUT_SECONDS}s`
   if (result.error !== undefined) return result.error
   return archiveFailureMessage(result.exitCode, result.stderr).message
+}
+
+/**
+ * The typed form of {@link archiveRunFailure}, for the wire.
+ *
+ * The string mapper cannot carry the one distinction the client is built
+ * on: a budget that ran out (`timedOut`, or GNU `timeout`'s 124/137) must
+ * answer `code: 'deadline'` so the browser keeps the chip green and the
+ * editor editable, while every other tar failure stays a plain failure
+ * (S-06). Routing through the string mapper first keeps the two forms'
+ * wording in ONE place; the timeout shapes are exactly the ones that
+ * mapper already renders as `archive timed out ...`.
+ */
+export function archiveRunError(result: {
+  success: boolean
+  exitCode: number | null
+  timedOut: boolean
+  stderr: string
+  error?: string
+}): Error | undefined {
+  const failure = archiveRunFailure(result)
+  if (failure === undefined) return undefined
+  if (result.timedOut || result.exitCode === 124 || result.exitCode === 137) return new DeadlineError(failure)
+  return new Error(failure)
 }
 
 /** SFTP status code for "no such file or directory" (ssh2 sets `error.code`). */
@@ -1448,8 +1476,16 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
             return
           }
           // Caller mistakes are 400; only the remote side deserves 502.
-          const status = error instanceof BadRequestError ? 400 : 502
-          writeJson(res, status, { error: error instanceof Error ? error.message : String(error) })
+          // Everything else goes through writeRouteError so a DeadlineError
+          // keeps `code: 'deadline'` (S-06): hand-writing `{error}` here
+          // dropped the marker, and the client then classified the timeout
+          // by its message text as a transport failure — one slow read
+          // painted the chip red and downgraded the editor to read-only.
+          if (error instanceof BadRequestError) {
+            writeJson(res, 400, { error: error.message })
+            return
+          }
+          writeRouteError(res, error)
         }
       },
     },
@@ -1855,9 +1891,13 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
               ? compressCommand(first, target)
               : compressSelectionCommand(sources, target)
             const result = await pool.exec(archiveAlias, command, { timeoutMs: ARCHIVE_TIMEOUT_SECONDS * 1_000 })
-            const failure = archiveRunFailure(result)
+            const failure = archiveRunError(result)
             if (failure !== undefined) {
-              writeJson(res, 500, { error: failure })
+              // A timeout answers 502 + `code: 'deadline'` via writeRouteError
+              // (S-06, like every remote deadline); any other tar failure
+              // keeps the historical 500 with no deadline marker.
+              if (failure instanceof DeadlineError) writeRouteError(res, failure)
+              else writeJson(res, 500, { error: failure.message })
               return
             }
             writeJson(res, 200, { ok: true, archive: target })
@@ -1917,9 +1957,13 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
             }
             const command = extractCommand(archivePath, into)
             const result = await pool.exec(archiveAlias, command, { timeoutMs: ARCHIVE_TIMEOUT_SECONDS * 1_000 })
-            const failure = archiveRunFailure(result)
+            const failure = archiveRunError(result)
             if (failure !== undefined) {
-              writeJson(res, 500, { error: failure })
+              // A timeout answers 502 + `code: 'deadline'` via writeRouteError
+              // (S-06, like every remote deadline); any other tar failure
+              // keeps the historical 500 with no deadline marker.
+              if (failure instanceof DeadlineError) writeRouteError(res, failure)
+              else writeJson(res, 500, { error: failure.message })
               return
             }
             writeJson(res, 200, { ok: true, into })

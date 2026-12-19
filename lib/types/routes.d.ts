@@ -43,6 +43,24 @@ export declare function archiveRunFailure(result: {
     stderr: string;
     error?: string;
 }): string | undefined;
+/**
+ * The typed form of {@link archiveRunFailure}, for the wire.
+ *
+ * The string mapper cannot carry the one distinction the client is built
+ * on: a budget that ran out (`timedOut`, or GNU `timeout`'s 124/137) must
+ * answer `code: 'deadline'` so the browser keeps the chip green and the
+ * editor editable, while every other tar failure stays a plain failure
+ * (S-06). Routing through the string mapper first keeps the two forms'
+ * wording in ONE place; the timeout shapes are exactly the ones that
+ * mapper already renders as `archive timed out ...`.
+ */
+export declare function archiveRunError(result: {
+    success: boolean;
+    exitCode: number | null;
+    timedOut: boolean;
+    stderr: string;
+    error?: string;
+}): Error | undefined;
 export interface RemoteRoutesDeps {
     store: RemoteStore;
     pool: RemotePool;

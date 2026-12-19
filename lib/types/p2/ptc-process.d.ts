@@ -46,6 +46,9 @@ export declare class PtcRemoteProcess implements SubprocessHandle {
      * than propagating the startup error into the runtime's cleanup path.
      */
     private readonly startState;
+    /** Cancels waits in flight when `terminate()` fires (S-32); see waitForExit. */
+    private readonly exitWaitCancels;
+    private readonly waitForExitTimeoutMs;
     private conn;
     private processId;
     private hasStarted;
@@ -53,7 +56,9 @@ export declare class PtcRemoteProcess implements SubprocessHandle {
     private settled;
     constructor(worlds: RemoteWorlds, alias: string, route: Extract<WorldRoute, {
         kind: 'remote';
-    }>, spec: SubprocessSpawnSpec);
+    }>, spec: SubprocessSpawnSpec, opts?: {
+        waitForExitTimeoutMs?: number;
+    });
     terminate(): void;
     waitForExit(signal?: AbortSignal): Promise<boolean>;
     /**
@@ -69,4 +74,6 @@ export declare class PtcRemoteProcess implements SubprocessHandle {
 /** Start one PTC worker handle for a remote route; the helper link is dialed lazily. */
 export declare function spawnPtcProcess(worlds: RemoteWorlds, alias: string, route: Extract<WorldRoute, {
     kind: 'remote';
-}>, spec: SubprocessSpawnSpec): PtcRemoteProcess;
+}>, spec: SubprocessSpawnSpec, opts?: {
+    waitForExitTimeoutMs?: number;
+}): PtcRemoteProcess;

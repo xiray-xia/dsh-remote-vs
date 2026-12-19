@@ -41,7 +41,7 @@ import {
   type RemoteWriteResult,
 } from '../protocol.ts'
 import { DEFAULT_TIMEOUTS, clientDeadlineFor, normalizeTimeouts, timeoutSeconds } from '../timeouts.ts'
-import { activeConnectionAlias, currentConnection, isConnectionFailure, noteConnectionFailure } from './connection.ts'
+import { activeConnectionAlias, connectionStateOf, isConnectionFailure, noteConnectionFailure } from './connection.ts'
 import { detectLang, makeT } from './i18n.ts'
 import { dispatchHostNotices } from './notices.ts'
 import { parseSseFrame, takeSseFrames } from './exec-output.ts'
@@ -368,6 +368,43 @@ function withDeadlineSignal(
   }
 }
 
+/**
+ * The host alias THIS request is about (audit S-07).
+ *
+ * A failure used to be noted against the VISIBLE workspace's alias, so a
+ * dead host B painted host A's chip red (and downgraded A's editor to
+ * read-only) while B itself looked healthy. The request's own alias wins:
+ * the `?alias=` query where the wrapper puts it there (metrics, ports,
+ * deploy status), else the JSON body's top-level `alias` field (files,
+ * exec, archive, git — every wrapper that carries one sends it there).
+ * A request that names no alias (host/workspace listings, session-scoped
+ * changes reads) keeps the old behaviour and falls back to the active
+ * alias, so purely local polls still paint the chip they belong to.
+ *
+ * Resolved only on the failure path, so the JSON parse costs nothing on
+ * the happy path. `connection.ts` already keys its views by alias: noting
+ * B while A is visible records B's error without touching A's snapshot,
+ * and switching to B surfaces it.
+ */
+function requestAliasOf(path: string, init?: RequestInit): string {
+  try {
+    const alias = new URL(path, 'http://localhost').searchParams.get('alias')
+    if (alias !== null && alias !== '') return alias
+  } catch {
+    // An unparseable path names no alias in its query; the body may still.
+  }
+  const body = init?.body
+  if (typeof body === 'string' && body.trim() !== '') {
+    try {
+      const parsed = JSON.parse(body) as { alias?: unknown } | null
+      if (typeof parsed?.alias === 'string' && parsed.alias !== '') return parsed.alias
+    } catch {
+      // A non-JSON body names no alias.
+    }
+  }
+  return activeConnectionAlias()
+}
+
 async function call<T>(path: string, init?: RequestInit, opts?: RequestOptions): Promise<T> {
   // The signal both takes a queued background request out and cancels the fetch
   // itself; an `init.signal` from the caller counts the same way when no
@@ -449,8 +486,12 @@ async function call<T>(path: string, init?: RequestInit, opts?: RequestOptions):
       // repeat — the chip already explains it, so surfaces get one short
       // sentence instead of another ssh2 string. The raw text stays on the
       // console for anyone debugging the host.
-      const repeat = currentConnection()?.state === 'error'
-      noteConnectionFailure(activeConnectionAlias(), failure)
+      // Judge the repeat against the REQUEST's alias, not the visible
+      // one: B's first failure keeps its raw diagnostic even when A is
+      // already known-down, and only B's own repeats are shortened.
+      const requestAlias = requestAliasOf(path, init)
+      const repeat = connectionStateOf(requestAlias) === 'error'
+      noteConnectionFailure(requestAlias, failure)
       if (repeat) {
         console.debug('[dsh-remote-vs] transport error:', message)
         // Translated at throw time (not module load): the message follows the
