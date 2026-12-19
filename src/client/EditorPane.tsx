@@ -717,7 +717,8 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
    * with no prompt at all (the toolbar button sits right next to Save).
    */
   const reloadWithGuard = async (tab: EditorTab): Promise<void> => {
-    if (tab.dirty) {
+    const wasDirty = tab.dirty === true
+    if (wasDirty) {
       const ok = await confirmDialog({
         title: t('editor.reloadDirty'),
         text: tab.rel,
@@ -726,7 +727,10 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
       })
       if (!ok) return
     }
-    await store.reloadTab(tab.id)
+    // F1 follow-up: this confirmation is the only permission `reloadTab`
+    // accepts to replace an already-dirty buffer. A clean tab stays false so
+    // an edit typed before the read starts is refused rather than overwritten.
+    await store.reloadTab(tab.id, { allowDirty: wasDirty })
   }
 
   /**

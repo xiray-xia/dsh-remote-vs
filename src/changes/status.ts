@@ -315,6 +315,13 @@ export function isUntrackedDirectoryPath(path: string): boolean {
  * directory either way, and a bare path keeps this builder from ever emitting
  * `-- ''` (which would mean "the whole repository").
  *
+ * M-01 follow-up (audit N-1 / NB-1): a collapsed directory name is repository
+ * content and may literally be a pathspec magic signature (`:(glob)*`,
+ * `:(exclude)x`). Each target therefore carries the per-pathspec `:(literal)`
+ * magic so git matches the name literally. A global `--literal-pathspecs`
+ * would also turn the `:(exclude)` entries below into literal names, so the
+ * per-pathspec prefix is the form that keeps those exclusions working.
+ *
  * @param root - remote absolute POSIX directory (the session cwd).
  * @param dirs - collapsed directories from {@link untrackedCommand}, with or
  *   without their trailing slashes.
@@ -325,7 +332,7 @@ export function untrackedExpandCommand(root: string, dirs: readonly string[], ex
   const targets = dirs.map(dir => dir.replace(/\/+$/, '')).filter(dir => dir !== '')
   if (targets.length === 0) throw new Error('untracked expand needs at least one directory path')
   const excludes = excludeDirNames(excludeDirs).map(name => shq(`:(exclude)${name}`))
-  const pathspec = [...targets.map(dir => shq(dir)), ...excludes].join(' ')
+  const pathspec = [...targets.map(dir => shq(`:(literal)${dir}`)), ...excludes].join(' ')
   return [cdLine(root), `git ls-files --others --exclude-standard -z -- ${pathspec}`].join('\n')
 }
 

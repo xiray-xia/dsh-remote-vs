@@ -215,6 +215,13 @@ export declare function isUntrackedDirectoryPath(path: string): boolean;
  * directory either way, and a bare path keeps this builder from ever emitting
  * `-- ''` (which would mean "the whole repository").
  *
+ * M-01 follow-up (audit N-1 / NB-1): a collapsed directory name is repository
+ * content and may literally be a pathspec magic signature (`:(glob)*`,
+ * `:(exclude)x`). Each target therefore carries the per-pathspec `:(literal)`
+ * magic so git matches the name literally. A global `--literal-pathspecs`
+ * would also turn the `:(exclude)` entries below into literal names, so the
+ * per-pathspec prefix is the form that keeps those exclusions working.
+ *
  * @param root - remote absolute POSIX directory (the session cwd).
  * @param dirs - collapsed directories from {@link untrackedCommand}, with or
  *   without their trailing slashes.

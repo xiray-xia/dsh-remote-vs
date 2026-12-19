@@ -793,7 +793,7 @@ export interface ExplorerValue {
    * offer, it never decides anything on the user's behalf.
    */
   dismissConflict: (id: string) => void
-  reloadTab: (id: string) => Promise<ReloadOutcome>
+  reloadTab: (id: string, options?: ReloadOptions) => Promise<ReloadOutcome>
   info: (text: string) => void
   fail: (text: string) => void
 }
@@ -3420,6 +3420,20 @@ export function dismissConflict(id: string): void {
 export type ReloadOutcome = 'reloaded' | 'blocked' | 'stale' | 'missing' | 'failed'
 
 /**
+ * Options for `reloadTab`.
+ *
+ * `allowDirty` is the caller's claim that the user has explicitly confirmed
+ * DISCARDING the tab's unsaved buffer (EditorPane's and DiffView's ⟳ confirms).
+ * Without it, a tab that is already dirty at entry is refused with `blocked`
+ * before any read is issued: the snapshot guard cannot tell a confirmed discard
+ * from an edit typed while an earlier awaited write (undo/redo/revert) was in
+ * flight (follow-up F1).
+ */
+export interface ReloadOptions {
+  allowDirty?: boolean
+}
+
+/**
  * Per-tab reload tickets: a newer reload supersedes an older one.
  *
  * Two reloads of one tab can overlap (the ⟳ button, the recovery loop, a
@@ -3510,17 +3524,29 @@ function reloadTargetUnchanged(tab: EditorTab | undefined, snapshot: ReloadSnaps
  * it. A tab that was ALREADY dirty when the reload was requested (the
  * confirmed "discard and reload" path) still reloads: the comparison is
  * snapshot-based, not a bare `dirty` check.
+ *
+ * ALLOWDIRTY (F1 follow-up): that snapshot cannot tell a confirmed discard
+ * from an edit that appeared while an earlier awaited write was in flight
+ * (undo/redo/revert call reloadTab only after their write returns). So a tab
+ * that is dirty at ENTRY is refused unless the caller passes `allowDirty` —
+ * the caller has just obtained the user's confirmation to discard. Only the
+ * confirmed ⟳ paths in EditorPane/DiffView may pass it.
  */
-export async function reloadTab(id: string): Promise<ReloadOutcome> {
+export async function reloadTab(id: string, options: ReloadOptions = {}): Promise<ReloadOutcome> {
   const tab = state.tabs.find(item => item.id === id)
   if (tab === undefined) return 'missing'
+  if (tab.dirty === true && options.allowDirty !== true) return 'blocked'
   // M-03: snapshot the edit-facing state BEFORE the read is issued. The answer
   // is only allowed to replace the buffer if nothing moved while it was in
   // flight — see `reloadTargetUnchanged` and the ticket check in `guard`.
   const snapshot = snapshotReloadTarget(tab)
   const ticket = nextReloadTicket(id)
   const guard = (): ReloadOutcome | undefined => {
-    if (reloadTickets.get(id) !== ticket) return 'stale'
+    // A missing ticket is not stale: the 500-entry cap may have evicted this
+    // id's record while the read was in flight. Only a live, DIFFERENT ticket
+    // proves a newer reload superseded this one.
+    const currentTicket = reloadTickets.get(id)
+    if (currentTicket !== undefined && currentTicket !== ticket) return 'stale'
     if (!reloadTargetUnchanged(state.tabs.find(item => item.id === id), snapshot)) return 'blocked'
     return undefined
   }
@@ -3618,6 +3644,10 @@ export async function reloadTab(id: string): Promise<ReloadOutcome> {
     // The diff now shows the CURRENT working tree, so the save baseline has to
     // follow it — a stale one would make the next save conflict with itself.
     applyDiffBaseline(id, payload)
+    // F2 follow-up: the after-side CodeEditor only reads `initial` on mount.
+    // Bump the reload nonce (and have DiffView key/remount on it) so a reload
+    // really shows the new right side instead of leaving the old buffer behind.
+    patchTab(id, { reloadNonce: (tab.reloadNonce ?? 0) + 1 })
     return 'reloaded'
   } catch (error) {
     patchTab(id, { error: error instanceof Error ? error.message : String(error) })

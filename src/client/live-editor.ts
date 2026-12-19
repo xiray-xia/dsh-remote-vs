@@ -84,8 +84,9 @@ export function isLiveEditorDirty(): boolean {
  *
  * Called from the store BEFORE the tab switch / surface flip: at that moment
  * the editor is still mounted and its CodeMirror view still owns the edits.
- * @returns undefined when no file editor is live (a diff tab, or a view that
- *   was never the selected one) — there is nothing to carry over then.
+ * @returns undefined when no editable editor is live (a read-only or
+ *   before-mode diff, or a view that was never the selected one) — there is
+ *   nothing to carry over then. An editable diff after-side registers too.
  */
 export function captureLiveEditorText(): { tabId: string; text: string } | undefined {
   const entry = registration
@@ -102,7 +103,8 @@ export function captureLiveEditorText(): { tabId: string; text: string } | undef
 }
 
 /**
- * Whether one tab's file editor is the one registered right now.
+ * Whether one tab's live editor (a file editor or a diff after-side) is the
+ * one registered right now.
  *
  * The save path asks this before it clears a tab's dirty flag: if an editor IS
  * mounted for that tab, the flag belongs to the live buffer and only the

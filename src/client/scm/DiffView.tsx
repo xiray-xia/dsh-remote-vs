@@ -27,11 +27,13 @@ import type { DiffRow } from '../../protocol.ts'
 import { GIT_CAP } from '../../git-ops.ts'
 import { api } from '../api.ts'
 import { CodeEditor, type CodeEditorHandle } from '../CodeEditor.tsx'
+import { registerLiveEditor } from '../live-editor.ts'
 import { buildReviewPrompt, diffByteLength, pickReviewMode, reviewScopeOf } from '../ai-review.ts'
 import { appendToDraft, canInsertDraft, sameLocalDir } from '../composer.ts'
 import { useRemoteChatTarget } from '../use-remote-chat-target.ts'
 import { langFromPath, lexState, tokenizeLine, type LangId, type Token } from '../vsc/tokenize.ts'
 import {
+  confirmDialog,
   IconButton,
   IconChevronDown,
   IconChevronUp,
@@ -501,6 +503,19 @@ export function DiffView(props: { tab: EditorTab; visible: boolean; offline?: bo
   const [hunkBusy, setHunkBusy] = useState<number | undefined>(undefined)
   const [mode, setMode] = useState<ViewMode>(tab.view === 'before' || tab.view === 'after' ? tab.view : 'split')
   const [editBuffer, setEditBuffer] = useState<string | undefined>(undefined)
+  /**
+   * F2 follow-up: a diff reload bumps `tab.reloadNonce`, but `editBuffer` is
+   * this component's own handoff and would otherwise keep feeding the OLD
+   * after text to the freshly keyed CodeEditor. Drop it when the nonce moves
+   * (same prop-change adjustment as `getDerivedStateFromProps`); the mount
+   * then reads the new `afterEditText` instead of stale local state.
+   */
+  const reloadNonce = tab.reloadNonce ?? 0
+  const [bufferNonce, setBufferNonce] = useState(reloadNonce)
+  if (bufferNonce !== reloadNonce) {
+    setBufferNonce(reloadNonce)
+    setEditBuffer(undefined)
+  }
   const [, forceRender] = useState(0)
   const editorRef = useRef<CodeEditorHandle>(null)
   const leftRef = useRef<HTMLDivElement>(null)
@@ -757,9 +772,24 @@ export function DiffView(props: { tab: EditorTab; visible: boolean; offline?: bo
   }
 
   const reload = async (): Promise<void> => {
+    // F2 follow-up: reloading a dirty after-side buffer discards the edit, so
+    // ask the same question the file editor's ⟳ asks before replacing it.
+    const wasDirty = tab.dirty === true
+    if (wasDirty) {
+      const ok = await confirmDialog({
+        title: t('editor.reloadDirty'),
+        text: tab.rel,
+        danger: true,
+        okText: t('editor.discardReload'),
+      })
+      if (!ok) return
+    }
     setBusy(true)
-    await store.reloadTab(tab.id)
-    setBusy(false)
+    try {
+      await store.reloadTab(tab.id, { allowDirty: wasDirty })
+    } finally {
+      setBusy(false)
+    }
   }
 
   const saveAfter = async (): Promise<void> => {
@@ -844,6 +874,31 @@ export function DiffView(props: { tab: EditorTab; visible: boolean; offline?: bo
     else if (mode === 'summary') toast(t('scm.aiReviewAddedSummary'))
     else toast(t('scm.aiReviewAddedRead'))
   }
+
+  /**
+   * F2 follow-up: the editable "after" CodeEditor owns the live buffer of this
+   * diff tab. Register it (visible surface only) so `reloadTab` can snapshot
+   * what the user has actually typed: after a confirmed discard, further typing
+   * while the re-read is in flight must abort the landing (M-03's snapshot
+   * guard). Same contract as EditorPane's file-editor registration: the getter
+   * is a thunk because the handle exists only after CodeEditor mounts, and the
+   * disposer only clears the registration it created (live-editor.ts).
+   *
+   * The mount condition mirrors exactly where the CodeEditor JSX renders below:
+   * after mode, not staged / session-readonly, and past the early returns.
+   */
+  const afterEditorMounted = mode === 'after'
+    && !tab.staged
+    && tab.sessionDiff === undefined
+    && tab.error === undefined
+    && !tab.loading
+    && !tab.binary
+    && model !== undefined
+    && !model.empty
+  useEffect(() => {
+    if (!afterEditorMounted || props.visible === false) return
+    return registerLiveEditor(tab.id, () => editorRef.current)
+  }, [afterEditorMounted, tab.id, props.visible])
 
   if (tab.error !== undefined) {
     return (
@@ -1082,7 +1137,7 @@ export function DiffView(props: { tab: EditorTab; visible: boolean; offline?: bo
           : (
             <div className="rvs-editor-host">
               <CodeEditor
-                key={`${tab.id}:edit`}
+                key={`${tab.id}:edit:${reloadNonce}`}
                 ref={editorRef}
                 initial={diffAfterInitialText(editBuffer, tab, afterEditText)}
                 // The disk side of the dirty comparison, exactly like the file

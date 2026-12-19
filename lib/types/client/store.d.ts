@@ -391,7 +391,7 @@ export interface ExplorerValue {
      * offer, it never decides anything on the user's behalf.
      */
     dismissConflict: (id: string) => void;
-    reloadTab: (id: string) => Promise<ReloadOutcome>;
+    reloadTab: (id: string, options?: ReloadOptions) => Promise<ReloadOutcome>;
     info: (text: string) => void;
     fail: (text: string) => void;
 }
@@ -883,6 +883,19 @@ export declare function dismissConflict(id: string): void;
 /** Result of one reload attempt (see the snapshot guard in `reloadTab`). */
 export type ReloadOutcome = 'reloaded' | 'blocked' | 'stale' | 'missing' | 'failed';
 /**
+ * Options for `reloadTab`.
+ *
+ * `allowDirty` is the caller's claim that the user has explicitly confirmed
+ * DISCARDING the tab's unsaved buffer (EditorPane's and DiffView's ⟳ confirms).
+ * Without it, a tab that is already dirty at entry is refused with `blocked`
+ * before any read is issued: the snapshot guard cannot tell a confirmed discard
+ * from an edit typed while an earlier awaited write (undo/redo/revert) was in
+ * flight (follow-up F1).
+ */
+export interface ReloadOptions {
+    allowDirty?: boolean;
+}
+/**
  * Re-read one tab (file content or diff payload).
  *
  * A FILE tab's content has to reach the mounted editor through a REMOUNT, which
@@ -908,8 +921,15 @@ export type ReloadOutcome = 'reloaded' | 'blocked' | 'stale' | 'missing' | 'fail
  * it. A tab that was ALREADY dirty when the reload was requested (the
  * confirmed "discard and reload" path) still reloads: the comparison is
  * snapshot-based, not a bare `dirty` check.
+ *
+ * ALLOWDIRTY (F1 follow-up): that snapshot cannot tell a confirmed discard
+ * from an edit that appeared while an earlier awaited write was in flight
+ * (undo/redo/revert call reloadTab only after their write returns). So a tab
+ * that is dirty at ENTRY is refused unless the caller passes `allowDirty` —
+ * the caller has just obtained the user's confirmation to discard. Only the
+ * confirmed ⟳ paths in EditorPane/DiffView may pass it.
  */
-export declare function reloadTab(id: string): Promise<ReloadOutcome>;
+export declare function reloadTab(id: string, options?: ReloadOptions): Promise<ReloadOutcome>;
 /** Note where the editor pane is mounted (set by the client entry). */
 export declare function setEditorSurface(surface: 'center' | 'sidebar'): void;
 /**
