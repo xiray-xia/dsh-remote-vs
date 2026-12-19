@@ -360,8 +360,20 @@ function compareHelperVersionsDesc(a: HelperCacheEntry, b: HelperCacheEntry): nu
  */
 export function pickCached(platform: string, version?: string, expectedProtocol: number = EXPECTED_HELPER_PROTOCOL): HelperCacheEntry | undefined {
   const matches = listCachedHelpers().filter(h => h.platform === platform && h.protocol === expectedProtocol)
-  if (version !== undefined && version !== '') return matches.find(h => h.version === version)
-  return matches[0]
+  // Prefer a trusted build (vendored pin, or self-built under the explicit
+  // opt-in) when the cache holds two sidecars of the same version: pushing
+  // the unpinned twin would fail the upload pin check with no fallback,
+  // even though a usable trusted build sits beside it (review N1). The
+  // preference is scoped to the requested version, and when no trusted
+  // twin exists the old first match still surfaces, so pushHelper's
+  // fail-closed error names the real cause (a pinned tampered build must
+  // still reach that check instead of vanishing as "no cached helper").
+  const preferTrusted = (pool: HelperCacheEntry[]): HelperCacheEntry[] => {
+    const trusted = pool.filter(h => helperTrustedForPush(h))
+    return trusted.length > 0 ? trusted : pool
+  }
+  if (version !== undefined && version !== '') return preferTrusted(matches.filter(h => h.version === version))[0]
+  return preferTrusted(matches)[0]
 }
 
 /**

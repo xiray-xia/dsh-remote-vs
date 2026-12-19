@@ -2497,6 +2497,7 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           const text = body !== null && typeof body.text === 'string' ? body.text : readDefaultSshConfig()
           writeJson(res, 200, applyImport(parseSshConfig(text)))
         } catch (error) {
+          if (isStoreError(error)) { writeStoreError(res, error); return }
           writeJson(res, 400, { error: error instanceof Error ? error.message : String(error) })
         }
       },
@@ -2517,6 +2518,7 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
         try {
           writeJson(res, 200, applyImport(migrateDshSsh()))
         } catch (error) {
+          if (isStoreError(error)) { writeStoreError(res, error); return }
           writeJson(res, 400, { error: error instanceof Error ? error.message : String(error) })
         }
       },

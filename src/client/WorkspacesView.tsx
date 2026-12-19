@@ -48,7 +48,9 @@ export function WorkspacesView(props: {
     const tick = (): void => {
       if (inFlightRef.current) return
       inFlightRef.current = true
-      void Promise.resolve(changedRef.current()).then(
+      // Deferred call: a synchronously throwing onChanged becomes a rejected
+      // promise (handled below) instead of escaping with the latch stuck on.
+      void Promise.resolve().then(() => changedRef.current()).then(
         () => { inFlightRef.current = false },
         () => { inFlightRef.current = false },
       )
