@@ -24,8 +24,8 @@ tools inside remote workspaces transparently run remotely (see below).
 ```text
 ┌─ Local DSH Host ─────────────────────────┐
 │  Plugin host half   │  Client half       │
-│  hosts/keys/push/   │  settings + native │
-│  routing            │  entry takeover    │
+│  hosts/keys/push/   │  remote hosts page │
+│  routing            │  + native takeover │
 │  /api/dsh-remote/*  │  explorer page     │
 └─────────────────────┴────────────────────┘
        │ ssh2 (files/proc/terminal) + helper RPC (remote fs)

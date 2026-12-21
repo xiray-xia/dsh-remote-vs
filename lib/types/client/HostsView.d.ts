@@ -130,6 +130,8 @@ export declare function HostFormView(props: {
     t: TFn;
     initial?: RemoteHostSummary;
     busy: boolean;
+    /** Server-side save refusal, shown beside the save button instead of at the list top. */
+    error?: string;
     /** Every stored host: the jump-host list (minus the one being edited). */
     hosts: RemoteHostSummary[];
     /** The profile-wide default, so `跟随默认` can be spelled out while collapsed. */

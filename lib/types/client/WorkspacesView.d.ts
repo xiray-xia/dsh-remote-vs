@@ -11,6 +11,6 @@ export declare function WorkspacesView(props: {
     onChanged: () => void | Promise<void>;
     /** False while the panel is off screen: the live poll below only runs on screen. */
     visible?: boolean;
-    /** Open the files view for a binding; omitted where no files view exists (settings section hides the button). */
+    /** Open the files view for a binding; RemoteRoot supplies it for the sidebar page. */
     onOpenFiles?: (workspaceId: string) => void;
 }): ReactNode;

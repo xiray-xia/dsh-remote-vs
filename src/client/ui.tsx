@@ -28,29 +28,18 @@ export const inputStyle: CSSProperties = {
 }
 
 /**
- * Native dropdown that follows the DSH theme in BOTH states: the closed box
- * uses the translucent surface, while the open option popup is painted by the
- * browser from each option's own colors. Themed through the `.rvs-dropdown`
- * class (vsc.css) — `Canvas`/`CanvasText` used to resolve against the page
- * scheme, which DSH never switches, so the dark theme kept a white list.
+ * Host-form dropdown that follows the DSH theme in BOTH states. The pill
+ * surface, radius, hover/open ring and popup live in the `.rvs-dropdown`
+ * class (vsc.css) so they are not shadowed by inline values; option rows use
+ * the theme tokens there too. Keep only typography here for layouts built on
+ * this shared token.
  * `color-scheme` is deliberately NOT set here: an inline `light dark` would
- * override the class's per-theme value.
- * No `outline: 'none'` either — see `inputStyle` above.
+ * override the class's per-theme value. No `outline: 'none'` either — see
+ * `inputStyle` above.
  */
 export const selectStyle: CSSProperties = {
-  background: 'rgba(127,127,127,.12)',
-  color: 'inherit',
-  border: '1px solid rgba(127,127,127,.35)',
-  borderRadius: 6,
-  padding: '3px 8px',
   fontSize: 12,
   fontFamily: 'inherit',
-}
-
-/** Option rows of the open popup: opaque, theme-following, measured ≥7:1. */
-export const optionStyle: CSSProperties = {
-  backgroundColor: 'var(--rvs-option-bg, Canvas)',
-  color: 'var(--rvs-option-fg, CanvasText)',
 }
 
 export const btnStyle: CSSProperties = {

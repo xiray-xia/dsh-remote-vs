@@ -13,39 +13,61 @@
  */
 
 /**
- * Native `<select>` popups are painted by the browser from each `<option>`'s
- * own computed colors. `Canvas`/`CanvasText` resolve against the PAGE's
- * `color-scheme`, and DSH never switches that — it marks the theme on <body>
- * (`body[data-ds-dark-theme]`) — so the open list stayed white in dark mode
- * while the closed control was dark.
+ * Dropdowns: one rounded pill for the closed control, and a CSS-rendered
+ * popup wherever the browser supports customizable `<select>`
+ * (`appearance: base-select`, Chromium 135+ / Safari 27+). Browsers without
+ * it keep the native popup, which still reads the opaque option colors below.
  *
  * The tokens live on <body>, NOT on `.rvs-root`, because the plugin also
- * renders selects on the host Settings page (Remote hosts), outside the
- * Workbench root. Values are OPAQUE on purpose — a popup cannot composite a
- * translucent surface over the page — and measured with the WCAG formula:
- *   light  #1f1f1f on #ffffff   ≈ 15.7:1
- *   dark   #cccccc on #3c3c3c   ≈  7.1:1
+ * renders selects on the host Settings page (Remote hosts) outside the
+ * Workbench root. Surfaces and ink follow the host alias tokens so every DSH
+ * theme (including skins that override those tokens) restyles the list with its
+ * own menus. Literal fallbacks are OPAQUE — the native fallback popup cannot
+ * composite a translucent surface over the page — and stay ≥4.5:1; the gate
+ * (`scripts/check-dropdown-theme.mjs`) measures the fallbacks, the hover
+ * composite and the accent-tinted selected row.
  */
 body {
-  --rvs-option-bg: #ffffff;
-  --rvs-option-fg: #1f1f1f;
+  --rvs-option-bg: var(--dsw-alias-bg-layer-2, #ffffff);
+  --rvs-option-fg: var(--dsw-alias-label-primary, #0f1115);
+  --rvs-option-hover: var(--dsw-alias-interactive-bg-hover, rgba(38, 49, 72, .06));
+  --rvs-option-border: var(--dsw-alias-border-l3, rgba(15, 23, 42, .14));
+  --rvs-option-check: var(--dsw-alias-button-info-fill, #4176e6);
+  --rvs-option-shadow: 0 14px 36px rgba(15, 23, 42, .16), 0 2px 8px rgba(15, 23, 42, .08);
 }
 
 body[data-ds-dark-theme] {
-  --rvs-option-bg: #3c3c3c;
-  --rvs-option-fg: #cccccc;
+  --rvs-option-bg: var(--dsw-alias-bg-layer-2, #2c2c2e);
+  --rvs-option-fg: var(--dsw-alias-label-primary, #f0f1f3);
+  --rvs-option-hover: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, .08));
+  --rvs-option-border: var(--dsw-alias-border-l3, rgba(255, 255, 255, .16));
+  --rvs-option-check: var(--dsw-alias-button-info-fill, #7aaaff);
+  --rvs-option-shadow: 0 18px 44px rgba(0, 0, 0, .5), 0 2px 10px rgba(0, 0, 0, .32);
 }
 
 /**
- * Selects whose popup needs theming: `.rvs-select` is the workbench's own
- * dropdown, `.rvs-dropdown` marks the inline-styled native selects (Settings,
- * host forms, workspace wizard). `color-scheme` is stated per theme so the
- * popup's own chrome (scrollbar, focus ring) follows it too — `light dark`
- * kept the UA on the page scheme, which never turns dark.
+ * `.rvs-select` is the workbench's own dropdown, `.rvs-dropdown` marks the
+ * host-form selects (Settings, host forms, workspace wizard). `color-scheme`
+ * is stated per theme so the native fallback popup's chrome (scrollbar, focus
+ * ring) follows it too — `light dark` kept the UA on the page scheme, which
+ * never turns dark. Surfaces live here, not inline, so hover/open/focus
+ * feedback works for every select and every caller can share the same pill.
  */
 .rvs-select,
 .rvs-dropdown {
   color-scheme: light;
+  box-sizing: border-box;
+  border: 1px solid var(--rvs-border2, var(--dsw-alias-border-l2, rgba(127, 127, 127, .38)));
+  border-radius: 8px;
+  padding: 3px 8px;
+  background: var(--rvs-input, var(--dsw-alias-bg-input, rgba(127, 127, 127, .12)));
+  color: var(--rvs-fg, var(--dsw-alias-label-primary, #e6e6e6));
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  outline: none;
+  cursor: pointer;
+  transition: background-color .14s ease, border-color .14s ease, box-shadow .14s ease;
 }
 
 body[data-ds-dark-theme] .rvs-select,
@@ -53,10 +75,143 @@ body[data-ds-dark-theme] .rvs-dropdown {
   color-scheme: dark;
 }
 
+.rvs-select:hover,
+.rvs-dropdown:hover {
+  background-color: var(--rvs-hover, var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, .16)));
+  border-color: var(--rvs-border2, var(--dsw-alias-border-l2, rgba(127, 127, 127, .55)));
+}
+
+.rvs-select:focus-visible,
+.rvs-dropdown:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--rvs-option-check) 70%, transparent);
+  outline-offset: 1px;
+}
+
+.rvs-select:disabled,
+.rvs-dropdown:disabled {
+  opacity: .5;
+  cursor: default;
+}
+
 .rvs-select option,
 .rvs-dropdown option {
   background-color: var(--rvs-option-bg);
   color: var(--rvs-option-fg);
+}
+
+@supports (appearance: base-select) {
+  .rvs-select,
+  .rvs-dropdown {
+    appearance: base-select;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 7px 3px 9px;
+  }
+
+  .rvs-select:open,
+  .rvs-dropdown:open {
+    background-color: var(--rvs-hover, var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, .16)));
+    border-color: var(--rvs-option-check);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--rvs-option-check) 22%, transparent);
+  }
+
+  .rvs-select::picker-icon,
+  .rvs-dropdown::picker-icon {
+    content: '';
+    display: inline-block;
+    flex: none;
+    width: 6px;
+    height: 6px;
+    margin-left: 2px;
+    border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    transform: translateY(-2px) rotate(45deg);
+    opacity: .62;
+    transition: transform .16s ease, opacity .16s ease;
+  }
+
+  .rvs-select:open::picker-icon,
+  .rvs-dropdown:open::picker-icon {
+    transform: translateY(1px) rotate(-135deg);
+    opacity: .95;
+  }
+
+  /**
+   * The popup is a top-layer surface in the theme's elevated plate color with
+   * a 12px radius, a hairline border and two-layer shadow. Options are 7px
+   * rounded rows; the current one gets an accent-tinted fill and a tick, so
+   * selection is no longer the UA's square OS highlight (which stayed light
+   * blue / white on dark themes).
+   */
+  .rvs-select::picker(select),
+  .rvs-dropdown::picker(select) {
+    appearance: base-select;
+    margin-block: 6px;
+    padding: 5px;
+    border: 1px solid var(--rvs-option-border);
+    border-radius: 12px;
+    background-color: var(--rvs-option-bg);
+    color: var(--rvs-option-fg);
+    box-shadow: var(--rvs-option-shadow);
+    min-width: anchor-size(width);
+    max-width: min(420px, calc(100vw - 24px));
+    /* Ten 32px rows plus padding fit without a scrollbar; longer host lists
+       scroll inside the top-layer surface instead of growing past the viewport. */
+    max-height: min(420px, 65vh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--rvs-option-fg) 30%, transparent) transparent;
+    font: inherit;
+    font-size: 12.5px;
+    line-height: 18px;
+  }
+
+  .rvs-select option,
+  .rvs-dropdown option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 20px;
+    margin: 1px 0;
+    padding: 6px 9px;
+    border-radius: 7px;
+    background-color: var(--rvs-option-bg);
+    color: var(--rvs-option-fg);
+    font: inherit;
+    cursor: pointer;
+    transition: background-color .12s ease, color .12s ease;
+  }
+
+  .rvs-select option:hover,
+  .rvs-dropdown option:hover,
+  .rvs-select option:focus-visible,
+  .rvs-dropdown option:focus-visible {
+    outline: none;
+    background-color: var(--rvs-option-hover);
+  }
+
+  .rvs-select option:checked,
+  .rvs-dropdown option:checked {
+    background-color: color-mix(in srgb, var(--rvs-option-check) 14%, var(--rvs-option-bg));
+    color: var(--rvs-option-fg);
+    font-weight: 600;
+  }
+
+  .rvs-select option::checkmark,
+  .rvs-dropdown option::checkmark {
+    content: '';
+    order: 99;
+    flex: none;
+    width: 5px;
+    height: 9px;
+    margin-left: auto;
+    margin-right: 3px;
+    border-right: 2px solid var(--rvs-option-check);
+    border-bottom: 2px solid var(--rvs-option-check);
+    transform: rotate(45deg) translateY(-1px);
+  }
 }
 
 
@@ -1218,24 +1373,6 @@ body:not([data-ds-dark-theme]) .rvs-letter-x {
 .rvs-select {
   flex: 1;
   min-width: 0;
-  padding: 3px 6px;
-  border: 1px solid var(--rvs-border2);
-  border-radius: 6px;
-  background: var(--rvs-input);
-  color: var(--rvs-fg);
-  font: inherit;
-  font-size: 12px;
-  outline: none;
-  color-scheme: light;
-}
-
-body[data-ds-dark-theme] .rvs-select {
-  color-scheme: dark;
-}
-
-.rvs-select option {
-  background-color: var(--rvs-option-bg);
-  color: var(--rvs-option-fg);
 }
 
 /* ------------------------------------------------- conversation-view mount */
@@ -5397,6 +5534,69 @@ body:not([data-ds-dark-theme]) .rvs-downloads {
 .rvs-download-meta.failed { color: var(--rvs-danger-text); white-space: normal; word-break: break-word; }
 .rvs-download-meta.done { color: var(--rvs-fg2); }
 .rvs-download-meta.cancelled { color: var(--rvs-git-m); }
+
+/* ------------------------------------------------ host row action result */
+
+/**
+ * Per-host action outcome (test / push / bootstrap / trust / save), rendered
+ * inside the host card in the DSH Settings dialog — OUTSIDE `.rvs-root`, so it
+ * carries its own per-scheme accent/tint pair instead of that scope's tokens.
+ * The message keeps the dialog's primary label colour, so it stays high
+ * contrast on every skin; the tinted plate, left rule and glyph only carry the
+ * tone (✓ ok / ! error), never text colour alone. All four accent/tint pairs
+ * stay >= 4.5:1 against their tinted plate composited over #ffffff / #2c2c2e;
+ * body text stays > 9:1 (pinned by
+ * scripts/check-host-status.mjs).
+ */
+.rvs-host-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 7px 0 2px;
+  padding: 5px 9px 5px 8px;
+  border-left: 3px solid var(--rvs-host-status-accent);
+  border-radius: 6px;
+  background: var(--rvs-host-status-tint);
+  color: var(--dsw-alias-label-primary, #1f1f1f);
+  font-size: 12px;
+  line-height: 17px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.rvs-host-status.ok {
+  --rvs-host-status-accent: #146c2e;
+  --rvs-host-status-tint: rgba(20, 108, 46, .08);
+}
+
+.rvs-host-status.error {
+  --rvs-host-status-accent: #cf222e;
+  --rvs-host-status-tint: rgba(207, 34, 46, .08);
+}
+
+.rvs-host-status-icon {
+  flex: none;
+  width: 14px;
+  color: var(--rvs-host-status-accent);
+  font-weight: 700;
+  text-align: center;
+}
+
+.rvs-host-status-text { flex: 1; min-width: 0; }
+
+body[data-ds-dark-theme] .rvs-host-status {
+  color: var(--dsw-alias-label-primary, #e6e6e6);
+}
+
+body[data-ds-dark-theme] .rvs-host-status.ok {
+  --rvs-host-status-accent: #3fb950;
+  --rvs-host-status-tint: rgba(63, 185, 80, .12);
+}
+
+body[data-ds-dark-theme] .rvs-host-status.error {
+  --rvs-host-status-accent: #ff7b72;
+  --rvs-host-status-tint: rgba(248, 81, 73, .12);
+}
 
 /* ----------------------------------------------------------- doctor panel */
 

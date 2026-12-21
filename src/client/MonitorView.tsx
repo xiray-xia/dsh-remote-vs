@@ -35,7 +35,6 @@ import {
   type MetricHistory,
 } from './metrics-model.ts'
 import { useExplorer } from './store.tsx'
-import { optionStyle } from './ui.tsx'
 import { IconButton, IconRefresh, MiniSpinner, Segmented } from './vsc/kit.tsx'
 import { ProcessesSection } from './ProcessesSection.tsx'
 import { ConnectionsSection } from './ConnectionsSection.tsx'
@@ -680,13 +679,13 @@ export function MonitorView(props: {
           {/* No "(alias)" suffix: the card title already shows it, and the
               suffix is what got ellipsised in the 230px sidebar. The current
               host is in the select's title tooltip instead. */}
-          <option value="current" style={optionStyle}>{t('monitor.scopeCurrent')}</option>
+          <option value="current">{t('monitor.scopeCurrent')}</option>
           {props.hosts.map(host => (
-            <option key={host.alias} value={`host:${host.alias}`} style={optionStyle}>
+            <option key={host.alias} value={`host:${host.alias}`}>
               {host.alias}
             </option>
           ))}
-          <option value="all" style={optionStyle}>{t('monitor.scopeAll')}</option>
+          <option value="all">{t('monitor.scopeAll')}</option>
         </select>
         <IconButton
           title={t('monitor.settings')}

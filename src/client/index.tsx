@@ -29,7 +29,7 @@ import { installRemoteFileOpen } from './remote-file-open.ts'
 import { RemoteEditorView } from './RemoteEditorView.tsx'
 import { RemoteRoot } from './RemoteRoot.tsx'
 import { ChangesDock, type ChangesDockProps } from './changes/ChangesDock.tsx'
-import { SettingsHostsSection, SettingsWorkspacesSection } from './SettingsHosts.tsx'
+import { SettingsHostsSection } from './SettingsHosts.tsx'
 import { openFloatingEditor, setEditorSurface } from './store.tsx'
 import { detectLang, makeT } from './i18n.ts'
 import { DialogHost, setIconService, toast, type IconServiceLike } from './vsc/kit.tsx'
@@ -252,21 +252,13 @@ export function apply(ctx: Context): void {
       label: () => settingsT('settings.hosts'),
     }, SettingsHostsSection),
   ), 'dsh-remote-vs: settings hosts')
-  ctx.effect(() => ctx.slots.inject(
-    'settings.section',
-    () => ctx.slots.register({
-      name: 'settings.section',
-      id: 'remote-workspaces',
-      order: 21,
-      label: () => settingsT('settings.workspaces'),
-    }, SettingsWorkspacesSection),
-  ), 'dsh-remote-vs: settings workspaces')
-  // The behaviour behind those settings' third block: open this plugin's page
-  // when a REMOTE session first appears, and size the right column. Frame-wide
-  // on purpose — the page it opens is usually closed, so no seat of ours is
-  // mounted when the trigger happens. All service reads are soft (a host without
-  // `sidebarRight` degrades to a no-op); see `auto-open-remote.ts` for how
-  // "remote" is proven and why the width goes through the drag handle.
+  // The behaviour behind the view-preferences block in Settings → Remote hosts:
+  // open this plugin's page when a REMOTE session first appears, and size the
+  // right column. Frame-wide on purpose — the page it opens is usually closed,
+  // so no seat of ours is mounted when the trigger happens. All service reads
+  // are soft (a host without `sidebarRight` degrades to a no-op); see
+  // `auto-open-remote.ts` for how "remote" is proven and why the width goes
+  // through the drag handle.
   ctx.effect(() => installAutoOpenRemote(ctx), 'dsh-remote-vs: auto-open remote workspace')
   // The editor tab in the conversation view (right next to 对话 / 轨迹) is the
   // OPTIONAL full-width seat: the DOCKED sidebar pane is the default one (the

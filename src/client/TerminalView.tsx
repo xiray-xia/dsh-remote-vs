@@ -41,7 +41,6 @@ import {
   type TermSplitState,
 } from './terminal-split.ts'
 import { jumpToTerminalPath, type TerminalRequest } from './store.tsx'
-import { optionStyle } from './ui.tsx'
 import {
   IconButton,
   IconClose,
@@ -698,7 +697,7 @@ export function TerminalView(props: {
           style={{ flex: 1, minWidth: 90 }}
         >
           {props.hosts.map(host => (
-            <option key={host.alias} value={host.alias} style={optionStyle}>
+            <option key={host.alias} value={host.alias}>
               {host.alias} ({host.user}@{host.host})
             </option>
           ))}

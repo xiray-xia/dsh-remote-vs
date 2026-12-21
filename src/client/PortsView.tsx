@@ -22,7 +22,6 @@ import type {
   RemoteListenPortsResult,
 } from '../protocol.ts'
 import { RemoteApiError, api } from './api.ts'
-import { optionStyle } from './ui.tsx'
 import {
   IconButton,
   IconCopy,
@@ -846,7 +845,7 @@ export function PortsView(props: {
           style={{ flex: 1, minWidth: 90 }}
         >
           {props.hosts.map(host => (
-            <option key={host.alias} value={host.alias} style={optionStyle}>
+            <option key={host.alias} value={host.alias}>
               {host.alias} ({host.user}@{host.host})
             </option>
           ))}

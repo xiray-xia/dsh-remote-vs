@@ -21,7 +21,7 @@ import type {
 } from '../protocol.ts'
 import { RemoteApiError, api, type HostForm } from './api.ts'
 import { DoctorPanel } from './DoctorPanel.tsx'
-import { Btn, Field, Notice, Row, hairline, inputStyle, optionStyle, selectStyle } from './ui.tsx'
+import { Btn, Field, Notice, Row, hairline, inputStyle, selectStyle } from './ui.tsx'
 import { confirmDialog } from './vsc/kit.tsx'
 
 /** The translator shape this plugin's views pass around. */
@@ -29,6 +29,42 @@ type TFn = (key: string) => string
 
 function err(e: unknown): string {
   return e instanceof RemoteApiError ? e.message : String(e)
+}
+
+type HostRowStatusTone = 'ok' | 'error'
+
+interface HostRowStatus {
+  tone: HostRowStatusTone
+  text: string
+}
+
+/**
+ * Latest outcome of a host-scoped action, rendered INSIDE that host's card.
+ *
+ * The host list scrolls inside the Settings dialog; with many hosts, earlier
+ * feedback lived only in a banner above the list, so testing a row near the
+ * bottom meant scrolling back up to read the answer. Each host keeps its own
+ * last result now, placed just above its action buttons (in the ring of the
+ * button just pressed) so a single click shows the result in view and every
+ * row reports its own state after a batch run.
+ *
+ * Tones carry both a color and a glyph (and the wording itself says what
+ * happened), so the result never relies on color alone; errors keep role
+ * "alert" and successful results are polite "status" announcements.
+ */
+function HostRowFeedback(props: { status: HostRowStatus | undefined }): ReactNode {
+  const status = props.status
+  if (status === undefined) return null
+  return (
+    <div
+      className={`rvs-host-status ${status.tone}`}
+      data-tone={status.tone}
+      role={status.tone === 'error' ? 'alert' : 'status'}
+    >
+      <span className="rvs-host-status-icon" aria-hidden="true">{status.tone === 'ok' ? '✓' : '!'}</span>
+      <span className="rvs-host-status-text">{status.text}</span>
+    </div>
+  )
 }
 
 /** Short word for a proxy flavour, as the chips print it. */
@@ -321,8 +357,8 @@ export function ProxyFields(props: {
               onChange={(e) => set({ kind: e.target.value === 'socks5' ? 'socks5' : 'http' })}
               style={selectStyle}
             >
-              <option value="http" style={optionStyle}>{t('proxy.typeHttp')}</option>
-              <option value="socks5" style={optionStyle}>{t('proxy.typeSocks5')}</option>
+              <option value="http">{t('proxy.typeHttp')}</option>
+              <option value="socks5">{t('proxy.typeSocks5')}</option>
             </select>
           </Field>
         </div>
@@ -480,14 +516,14 @@ function HostProxySection(props: {
                 onChange={(e) => set({ viaAlias: e.target.value })}
                 style={selectStyle}
               >
-                {candidates.length === 0 && <option value="" style={optionStyle}>{t('proxy.jumpNone')}</option>}
+                {candidates.length === 0 && <option value="">{t('proxy.jumpNone')}</option>}
                 {missing && (
-                  <option value={state.viaAlias} style={optionStyle}>
+                  <option value={state.viaAlias}>
                     {t('proxy.jumpMissing').replace('{alias}', state.viaAlias)}
                   </option>
                 )}
                 {candidates.map(host => (
-                  <option key={host.alias} value={host.alias} style={optionStyle}>
+                  <option key={host.alias} value={host.alias}>
                     {host.alias === host.host ? host.alias : `${host.alias} (${host.host})`}
                   </option>
                 ))}
@@ -579,6 +615,8 @@ export function HostFormView(props: {
   t: TFn
   initial?: RemoteHostSummary
   busy: boolean
+  /** Server-side save refusal, shown beside the save button instead of at the list top. */
+  error?: string
   /** Every stored host: the jump-host list (minus the one being edited). */
   hosts: RemoteHostSummary[]
   /** The profile-wide default, so `跟随默认` can be spelled out while collapsed. */
@@ -754,6 +792,7 @@ export function HostFormView(props: {
         <input value={description} disabled={props.busy} onChange={(e) => setDescription(e.target.value)} style={inputStyle} />
       </Field>
       {portError !== undefined && <Notice kind="error">{portError}</Notice>}
+      {props.error !== undefined && <Notice kind="error">{props.error}</Notice>}
       <Row>
         <Btn kind="primary" onClick={save} disabled={props.busy}>{t('hosts.save')}</Btn>
         <Btn onClick={props.onCancel} disabled={props.busy}>{t('hosts.cancel')}</Btn>
@@ -774,6 +813,10 @@ export function HostsView(props: {
   const [error, setError] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState<string | undefined>(undefined)
   const [editing, setEditing] = useState<string | 'new' | null>(null)
+  /** Save refusal for the open form, shown next to its buttons (not above the list). */
+  const [formError, setFormError] = useState<string | undefined>(undefined)
+  /** Latest host-scoped outcome per alias; survives the refresh after an action. */
+  const [rowStatus, setRowStatus] = useState<Record<string, HostRowStatus>>({})
   /** Alias whose environment report is open; the panel mounts and probes. */
   const [doctor, setDoctor] = useState<string | null>(null)
 
@@ -800,6 +843,23 @@ export function HostsView(props: {
   const fail = (e: unknown): void => {
     setError(err(e))
     setNotice(undefined)
+  }
+  /** List-level banners belong to list-level actions; row actions use their own card. */
+  const clearNotice = (): void => {
+    setNotice(undefined)
+    setError(undefined)
+  }
+  /** Replace one row's local result (undefined clears it, e.g. while a new action runs). */
+  const setRow = (alias: string, status: HostRowStatus | undefined): void => {
+    setRowStatus((prev) => {
+      if (status === undefined) {
+        if (prev[alias] === undefined) return prev
+        const next = { ...prev }
+        delete next[alias]
+        return next
+      }
+      return { ...prev, [alias]: status }
+    })
   }
 
   /** Record successful tests in the recent-use table (+ persist). */
@@ -831,13 +891,20 @@ export function HostsView(props: {
   }
 
   const runTest = (alias: string): void => {
+    clearNotice()
+    setRow(alias, undefined)
     setBusy(`test:${alias}`)
     void testOne(alias).then((result) => {
       setBusy(undefined)
       if (result.ok) {
         rememberTested([alias])
-        say(t('hosts.testOk').replace('{alias}', alias).replace('{ms}', String(result.durationMs)))
-      } else fail(result.message)
+        setRow(alias, {
+          tone: 'ok',
+          text: t('hosts.testOk').replace('{alias}', alias).replace('{ms}', String(result.durationMs)),
+        })
+      } else {
+        setRow(alias, { tone: 'error', text: result.message })
+      }
       // A refusal may have recorded (or a match cleared) a host-key issue in the
       // pool; refresh the rows so the was/now hint follows the test result.
       props.onChanged()
@@ -850,14 +917,17 @@ export function HostsView(props: {
    * Three workers pull aliases off the queue; one host failing (or erroring)
    * never stops the rest. Each row shows 测试中… while its worker holds it
    * (`testing`), all controls stay disabled through the shared `busy` slot,
-   * and the outcome is one summary line — the failures keep their per-host
-   * `alias: …` messages after it. Tests ALL hosts, not just the tag-filtered
+   * and every row gets its own result as soon as that host answers. The list
+   * banner still carries the roll-up (and the failures keep their per-host
+   * `alias: …` messages after it). Tests ALL hosts, not just the tag-filtered
    * rows: the filter is a display concern, this button is not.
    */
   const runTestAll = async (): Promise<void> => {
     if (busy !== undefined || props.hosts.length === 0) return
     const queue = props.hosts.map(h => h.alias)
     const total = queue.length
+    clearNotice()
+    setRowStatus({})
     setBusy('testAll')
     const succeeded: string[] = []
     const failures: string[] = []
@@ -872,8 +942,16 @@ export function HostsView(props: {
           delete next[alias]
           return next
         })
-        if (result.ok) succeeded.push(alias)
-        else failures.push(result.message)
+        if (result.ok) {
+          succeeded.push(alias)
+          setRow(alias, {
+            tone: 'ok',
+            text: t('hosts.testOk').replace('{alias}', alias).replace('{ms}', String(result.durationMs)),
+          })
+        } else {
+          failures.push(result.message)
+          setRow(alias, { tone: 'error', text: result.message })
+        }
       }
     }
     await Promise.all([worker(), worker(), worker()])
@@ -888,26 +966,30 @@ export function HostsView(props: {
   }
 
   const runBootstrap = (alias: string): void => {
+    clearNotice()
+    setRow(alias, undefined)
     setBusy(`key:${alias}`)
     api.bootstrap(alias).then(
       (r) => {
         setBusy(undefined)
-        say(`${alias}: ${r.detail} → ${r.keyPath}`)
+        setRow(alias, { tone: 'ok', text: `${alias}: ${r.detail} → ${r.keyPath}` })
         props.onChanged()
       },
-      (e: unknown) => { setBusy(undefined); fail(e) },
+      (e: unknown) => { setBusy(undefined); setRow(alias, { tone: 'error', text: `${alias}: ${err(e)}` }) },
     )
   }
 
   const runPush = (alias: string): void => {
+    clearNotice()
+    setRow(alias, undefined)
     setBusy(`push:${alias}`)
     api.deployPush(alias).then(
       (r) => {
         setBusy(undefined)
-        say(`${alias}: ${r.detail}`)
+        setRow(alias, { tone: 'ok', text: `${alias}: ${r.detail}` })
         props.onChanged()
       },
-      (e: unknown) => { setBusy(undefined); fail(e) },
+      (e: unknown) => { setBusy(undefined); setRow(alias, { tone: 'error', text: `${alias}: ${err(e)}` }) },
     )
   }
 
@@ -921,10 +1003,17 @@ export function HostsView(props: {
       okText: t('hosts.delete'),
     })
     if (!ok) return
+    clearNotice()
+    setRow(alias, undefined)
     setBusy(`del:${alias}`)
     api.deleteHost(alias).then(
-      () => { setBusy(undefined); say(t('hosts.deleted').replace('{alias}', alias)); props.onChanged() },
-      (e: unknown) => { setBusy(undefined); fail(e) },
+      () => {
+        setBusy(undefined)
+        setRow(alias, undefined)
+        say(t('hosts.deleted').replace('{alias}', alias))
+        props.onChanged()
+      },
+      (e: unknown) => { setBusy(undefined); setRow(alias, { tone: 'error', text: `${alias}: ${err(e)}` }) },
     )
   }
 
@@ -944,21 +1033,27 @@ export function HostsView(props: {
       cancelText: t('hosts.cancel'),
     })
     if (!ok) return
+    clearNotice()
+    setRow(alias, undefined)
     setBusy(`hostkey:${alias}`)
     api.acceptHostKey(alias, issue.now).then(
       () => {
         setBusy(undefined)
-        say(t('hostkey.accepted').replace('{alias}', alias))
+        setRow(alias, { tone: 'ok', text: t('hostkey.accepted').replace('{alias}', alias) })
         props.onChanged()
       },
       (e: unknown) => {
         setBusy(undefined)
-        fail(t('hostkey.failed').replace('{alias}', alias).replace('{message}', err(e)))
+        setRow(alias, {
+          tone: 'error',
+          text: t('hostkey.failed').replace('{alias}', alias).replace('{message}', err(e)),
+        })
       },
     )
   }
 
   const runImport = (kind: 'ssh-config' | 'dsh-ssh'): void => {
+    clearNotice()
     setBusy(`import:${kind}`)
     const task = kind === 'ssh-config' ? api.importSshConfig() : api.importDshSsh()
     task.then(
@@ -973,8 +1068,11 @@ export function HostsView(props: {
   }
 
   const saveForm = (form: HostForm): void => {
-    setBusy('save')
     const editingAlias = editing === 'new' ? undefined : editing as string
+    clearNotice()
+    setFormError(undefined)
+    setRow(editingAlias ?? form.alias, undefined)
+    setBusy('save')
     const stored = editingAlias === undefined ? undefined : props.hosts.find(h => h.alias === editingAlias)?.proxy
     // An omitted `proxy` means "keep what is stored", so switching back to
     // 跟随默认 has to SAY it — but only when there was something to clear: a host
@@ -995,10 +1093,10 @@ export function HostsView(props: {
       (h) => {
         setBusy(undefined)
         setEditing(null)
-        say(t('hosts.saved').replace('{alias}', h.alias))
+        setRow(h.alias, { tone: 'ok', text: t('hosts.saved').replace('{alias}', h.alias) })
         props.onChanged()
       },
-      (e: unknown) => { setBusy(undefined); fail(e) },
+      (e: unknown) => { setBusy(undefined); setFormError(err(e)) },
     )
   }
 
@@ -1041,7 +1139,7 @@ export function HostsView(props: {
         <Btn onClick={() => { void runTestAll() }} disabled={disabled || props.hosts.length === 0}>
           {busy === 'testAll' ? t('hosts.testingAll') : t('hosts.testAll')}
         </Btn>
-        <Btn kind="primary" onClick={() => { setEditing('new'); setNotice(undefined); setError(undefined) }} disabled={disabled || editing !== null}>
+        <Btn kind="primary" onClick={() => { setEditing('new'); setFormError(undefined); setNotice(undefined); setError(undefined) }} disabled={disabled || editing !== null}>
           {t('hosts.add')}
         </Btn>
       </Row>
@@ -1095,7 +1193,7 @@ export function HostsView(props: {
         <div style={{ opacity: 0.7, marginTop: 10 }}>{t('hosts.noTagMatch')}</div>
       )}
       {visibleHosts.map((h) => (
-        <div key={h.alias} style={{ ...hairline, marginTop: 10, paddingTop: 8 }}>
+        <div key={h.alias} data-host-row={h.alias} style={{ ...hairline, marginTop: 10, paddingTop: 8 }}>
           <Row>
             <code style={{ fontWeight: 700 }}>{h.alias}</code>
             <code style={{ opacity: 0.75 }}>{h.user}@{h.host}:{h.port}</code>
@@ -1118,6 +1216,7 @@ export function HostsView(props: {
               onTrust={(issue) => { void runAccept(h.alias, issue) }}
             />
           )}
+          <HostRowFeedback status={rowStatus[h.alias]} />
           <Row>
             <Btn onClick={() => runTest(h.alias)} disabled={disabled}>
               {busy === `test:${h.alias}` || testing[h.alias] === true ? t('hosts.testing') : t('hosts.test')}
@@ -1130,10 +1229,10 @@ export function HostsView(props: {
             <Btn onClick={() => runPush(h.alias)} disabled={disabled}>
               {busy === `push:${h.alias}` ? t('hosts.pushing') : t('hosts.push')}
             </Btn>
-            <Btn onClick={() => { setDoctor(h.alias); setNotice(undefined); setError(undefined) }} disabled={disabled}>
+            <Btn onClick={() => { setDoctor(h.alias); setNotice(undefined); setError(undefined); setRow(h.alias, undefined) }} disabled={disabled}>
               {t('doctor.open')}
             </Btn>
-            <Btn onClick={() => { setEditing(editing === h.alias ? null : h.alias); setNotice(undefined); setError(undefined) }} disabled={disabled}>
+            <Btn onClick={() => { setEditing(editing === h.alias ? null : h.alias); setFormError(undefined); setNotice(undefined); setError(undefined); setRow(h.alias, undefined) }} disabled={disabled}>
               {t('hosts.edit')}
             </Btn>
             <Btn kind="danger" onClick={() => { void runDelete(h.alias) }} disabled={disabled}>{t('hosts.delete')}</Btn>
@@ -1143,10 +1242,11 @@ export function HostsView(props: {
               t={t}
               initial={h}
               busy={disabled}
+              error={formError}
               hosts={props.hosts}
               proxyDefault={props.proxyDefault}
               onSave={saveForm}
-              onCancel={() => setEditing(null)}
+              onCancel={() => { setEditing(null); setFormError(undefined) }}
             />
           )}
         </div>
@@ -1158,10 +1258,11 @@ export function HostsView(props: {
         <HostFormView
           t={t}
           busy={disabled}
+          error={formError}
           hosts={props.hosts}
           proxyDefault={props.proxyDefault}
           onSave={saveForm}
-          onCancel={() => setEditing(null)}
+          onCancel={() => { setEditing(null); setFormError(undefined) }}
         />
       )}
     </div>

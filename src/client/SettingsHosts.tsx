@@ -1,16 +1,18 @@
 /**
- * Settings section occupants (`settings.section`, ids `remote-hosts` and
- * `remote-workspaces`): the full host manager plus the binding list/wizard,
- * living in the DSH Settings dialog instead of the Remote tab.
- * The `remote-hosts` page also carries the plugin's two view preferences at the
- * bottom (auto-open the remote workspace, and its share of the frame width) —
- * see `auto-open-remote.ts` for the behaviour they drive.
- * Self-contained: each section fetches its own data so they work without any
+ * Settings section occupant (`settings.section`, id `remote-hosts`): the full
+ * host manager, living in the DSH Settings dialog instead of the Remote tab.
+ * Remote workspaces are managed only from the sidebar's Workspaces page, so
+ * Settings keeps a single plugin page and no second copy of that list.
+ *
+ * The page also carries the profile-wide egress default and the plugin's two
+ * view preferences at the bottom (auto-open the remote workspace, and its share
+ * of the frame width) — see `auto-open-remote.ts` for the behaviour they drive.
+ * Self-contained: the section fetches its own data so it works without any
  * injected face or sidebar.
  *
- * They also feed the sidebar's shared store after a mutation (see `reload`):
- * the two surfaces list the same hosts/bindings, and a workspace created here
- * used to stay invisible in the Remote tab until the whole page reloaded.
+ * It also feeds the sidebar's shared store after a host mutation (see `reload`):
+ * the Settings host list and the Remote tab list the same hosts, and a host
+ * edited here should not need a full page reload to show up there.
  */
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import type { SettingsSectionOwnerProps } from '@deepseek-ai/dsh-client-ui-settings/client'
@@ -21,9 +23,7 @@ import {
   type RemoteHostSummary,
   type RemoteProxySettingsPatch,
   type RemoteProxySettingsView,
-  type RemoteRoutingStatus,
   type RemoteViewSettings,
-  type RemoteWorkspaceBinding,
 } from '../protocol.ts'
 import { RemoteApiError, api } from './api.ts'
 import {
@@ -39,9 +39,8 @@ import {
 } from './HostsView.tsx'
 import { refreshAll as refreshSidebarStore } from './store.tsx'
 import { loadViewSettings, saveViewSettings } from './view-settings.ts'
-import { WorkspacesView } from './WorkspacesView.tsx'
 import { detectLang, makeT } from './i18n.ts'
-import { Btn, Notice, Row, hairline, optionStyle, selectStyle } from './ui.tsx'
+import { Btn, Notice, Row, hairline, selectStyle } from './ui.tsx'
 
 export function SettingsHostsSection(_props: SettingsSectionOwnerProps): ReactNode {
   const [t] = useState(() => makeT(detectLang()))
@@ -232,9 +231,9 @@ export function SettingsHostsSection(_props: SettingsSectionOwnerProps): ReactNo
             onChange={(e) => changeMode(e.target.value as 'off' | 'shadow' | 'enforce')}
             style={{ ...selectStyle, opacity: saving ? 0.5 : 1 }}
           >
-            <option value="off" style={optionStyle}>{t('route.off')}</option>
-            <option value="shadow" style={optionStyle}>{t('route.shadow')}</option>
-            <option value="enforce" style={optionStyle}>{t('route.enforce')}</option>
+            <option value="off">{t('route.off')}</option>
+            <option value="shadow">{t('route.shadow')}</option>
+            <option value="enforce">{t('route.enforce')}</option>
           </select>
           {saving && <span style={{ fontSize: 12, opacity: 0.6 }}>{t('route.saving')}</span>}
           {version !== '' && (
@@ -348,56 +347,6 @@ export function SettingsHostsSection(_props: SettingsSectionOwnerProps): ReactNo
         </Row>
         <div style={{ fontSize: 11, opacity: 0.6, marginTop: 4 }}>{t('viewSettings.widthHint')}</div>
       </div>
-    </div>
-  )
-}
-
-export function SettingsWorkspacesSection(_props: SettingsSectionOwnerProps): ReactNode {
-  const [t] = useState(() => makeT(detectLang()))
-  const [hosts, setHosts] = useState<RemoteHostSummary[]>([])
-  const [workspaces, setWorkspaces] = useState<RemoteWorkspaceBinding[]>([])
-  const [routing, setRouting] = useState<RemoteRoutingStatus>({ mode: 'off', aliasPaths: {}, tombstones: [] })
-  const [error, setError] = useState<string | undefined>(undefined)
-
-  // D9-N7: skip while a read is in flight, and drop a reply that a newer
-  // refresh has already superseded (seq guard) instead of writing stale rows.
-  const seqRef = useRef(0)
-  const refreshInFlightRef = useRef(false)
-  const refresh = useCallback((): Promise<void> => {
-    if (refreshInFlightRef.current) return Promise.resolve()
-    refreshInFlightRef.current = true
-    const issued = ++seqRef.current
-    setError(undefined)
-    return Promise.all([api.getHosts(), api.getWorkspaces()]).then(
-      ([h, w]) => {
-        if (issued !== seqRef.current) return
-        setHosts(h)
-        setWorkspaces(w.workspaces)
-        setRouting({ mode: w.mode, aliasPaths: w.aliasPaths, tombstones: w.tombstones })
-      },
-      (e: unknown) => {
-        if (issued !== seqRef.current) return
-        setError(e instanceof RemoteApiError ? e.message : String(e))
-      },
-    ).finally(() => {
-      if (issued === seqRef.current) refreshInFlightRef.current = false
-    })
-  }, [])
-
-  useEffect(() => {
-    refresh()
-  }, [refresh])
-
-  /** Same cross-surface sync as the hosts section: see the note there. */
-  const reload = useCallback((): Promise<void> => {
-    void refreshSidebarStore()
-    return refresh()
-  }, [refresh])
-
-  return (
-    <div style={{ padding: '4px 2px', fontSize: 13, lineHeight: 1.5 }}>
-      {error !== undefined && <Notice kind="error">{error}</Notice>}
-      <WorkspacesView t={t} hosts={hosts} workspaces={workspaces} routing={routing} onChanged={reload} />
     </div>
   )
 }
