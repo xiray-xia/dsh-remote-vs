@@ -45,7 +45,7 @@ dsh plugin --profile web add dsh-remote-vs
 ```
 
 **Requires DSH `0.3.0-alpha.1` or newer and below `0.4.0`** (`engines.dsh` enforces the range;
-**adapted to `0.3.0-alpha.1` and compatibility-checked against `0.3.0-rc.4`**). Note that the Host itself requires
+**adapted to `0.3.0-alpha.1` and compatibility-checked against `0.3.0-rc.5`**). Note that the Host itself requires
 **Node `^24.22.3 || >=26.13.1`** — upgrade Node before DSH when Node is older.
 
 > The package carries the prebuilt helper (`vendor/dsh-remote-helpers/`, ~47 MB), so the
