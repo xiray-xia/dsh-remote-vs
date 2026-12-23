@@ -1138,6 +1138,14 @@ body:not([data-ds-dark-theme]) .rvs-letter-x {
   gap: 2px;
 }
 
+/* The head toggle is a real <button> reset inline in ScmSectionHead, so
+   without this rule keyboard focus on a section title is invisible (the
+   row itself only has a :hover wash). Inset outline, matching file-row. */
+.rvs-scm-head-toggle:focus-visible {
+  outline: 2px solid var(--rvs-fg);
+  outline-offset: -2px;
+}
+
 .rvs-scm-section.collapsed > *:not(.rvs-scm-head) {
   display: none !important;
 }
