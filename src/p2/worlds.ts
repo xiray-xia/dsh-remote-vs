@@ -337,8 +337,11 @@ export class RemoteWorlds {
     // Legacy in-memory bindings (fakes, pre-roots records) synthesize the
     // primary from remotePath; a corrupt record with neither stays rootless
     // so GET aliasRoots never advertises an unroutable dir.
-    const roots = binding.roots?.length
-      ? binding.roots
+    const stored = Array.isArray(binding.roots)
+      ? binding.roots.filter(root => typeof root?.id === 'string' && typeof root?.path === 'string')
+      : []
+    const roots = stored.length > 0
+      ? stored
       : typeof binding.remotePath === 'string' && binding.remotePath.startsWith('/')
         ? [{ id: 'main', path: binding.remotePath }]
         : []
@@ -1018,10 +1021,15 @@ export class RemoteWorlds {
       if (record.defaultEnvironmentId === undefined) continue
       const resources = registry.environments.get(record.defaultEnvironmentId)?.resources ?? []
 
-      // Owner = the binding with a root folder in this environment (any
-      // position, not just main: a loose folder the user promoted to main in
-      // the dialog must adopt in this same sync, not the next one).
-      const ownerIndex = bindings.findIndex(binding =>
+      // Owner = primarily the binding whose MAIN folder this is; fall back
+      // to any binding with a root folder in the environment (covers a loose
+      // folder the user promoted to main in the dialog — it must adopt in
+      // this same sync, not the next one). An environment listing two
+      // bindings' roots adopts into the main-folder owner, not list order.
+      const mainPath = this.workspaceMainPath(registry, record)
+      let ownerIndex = mainPath === undefined ? -1 : bindings.findIndex(binding =>
+        this.rootsOf(binding).some(root => this.samePath(root.aliasPath, mainPath)))
+      if (ownerIndex < 0) ownerIndex = bindings.findIndex(binding =>
         resources.some(resource => resource.path !== undefined
           && this.rootsOf(binding).some(root => this.samePath(root.aliasPath, resource.path as string))))
       if (ownerIndex < 0) continue

@@ -215,14 +215,14 @@
   },
   "outputs": {
     "algorithm": "sha256",
-    "digest": "f61f56d768049604933f47636464e1ebe595955652a34c1a4e3087050c0af2d6",
+    "digest": "cf3354d026a63d736f3606e2a2c641156296c726b026cf3a2702f41e2184c293",
     "count": 206,
     "excluded": [
       "lib/build-manifest.json",
       "lib/**/*.map"
     ],
     "files": {
-      "lib/client.js": "f0571fc443242503ed07841124ada3ecbf2421f0ff5b909ff70a156521aadca0",
+      "lib/client.js": "db01c9a021d6f4e9bb62686b6390d570a883e3c2b8e79fc57982d8179944aba4",
       "lib/index.js": "9ceaaa7d2a4bfee8c14fa8191e4bb0b0b15914609297466893847d758a617263",
       "lib/p2-bridge-refs.js": "ad22b8c37cf801d7a4383047892eb494d15c95b3085b1c46dbafec03a0c54283",
       "lib/p2-bridge.js": "e110694b662fcf8e0440b95823db8f3470f6e048e331b3c6f9bfb8bdc8902bc6",
