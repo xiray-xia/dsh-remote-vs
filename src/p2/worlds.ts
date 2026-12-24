@@ -999,8 +999,23 @@ export class RemoteWorlds {
     // Loose (sidecar-recorded) dirs survive reconcile too: adoption runs
     // after this pass and claims them into `desired` on the next sync.
     const looseDirs = Object.keys(this.deps.store.listLooseRoots()).map(name => join(aliasRoot(), name))
-    const preservedDirs = currentDirs.filter(path => !this.contains(aliasRoot(), path) || looseDirs.some(loose => this.samePath(loose, path)))
-    const mergedDirs = [...desired, ...preservedDirs.filter(path => !desired.some(candidate => this.samePath(candidate, path)))]
+    // `loose-*` dirs are preserved even without a sidecar: after a binary
+    // downgrade the sidecar is lost, and stripping the folder from the
+    // native environment would silently vanish a directory the user added.
+    const preservedDirs = currentDirs.filter(path => !this.contains(aliasRoot(), path)
+      || looseDirs.some(loose => this.samePath(loose, path))
+      || (path.split(/[\\/]/).pop() ?? '').startsWith('loose-'))
+    // Preserve the stored order of still-desired managed folders: resources[0]
+    // is the host's main directory, and a user who promoted another root in
+    // the native dialog must not be silently reverted to primary-first.
+    // New roots append after the kept order; a managed folder the user
+    // removed is re-added at the end (managed folders stay plugin-owned).
+    const orderedDesired = [...desired].sort((a, b) => {
+      const ia = currentDirs.findIndex(path => this.samePath(path, a))
+      const ib = currentDirs.findIndex(path => this.samePath(path, b))
+      return (ia === -1 ? Number.POSITIVE_INFINITY : ia) - (ib === -1 ? Number.POSITIVE_INFINITY : ib)
+    })
+    const mergedDirs = [...orderedDesired, ...preservedDirs.filter(path => !desired.some(candidate => this.samePath(candidate, path)))]
     if (mergedDirs.length === currentDirs.length && mergedDirs.every((path, index) => this.samePath(path, currentDirs[index] as string))) return
     await environments.setResources(envId, [
       ...mergedDirs.map(path => ({ kind: 'dir' as const, path })),

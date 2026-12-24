@@ -650,7 +650,21 @@ export class RemoteStore {
       // judged against the deleted host's key.
       if (this.doc.hostFingerprints !== undefined) delete this.doc.hostFingerprints[alias]
       for (const binding of this.doc.workspaces) {
-        if (binding.alias === alias) this.recordTombstone(join(aliasRoot(), binding.id))
+        if (binding.alias !== alias) continue
+        // Every root gets its tombstone (same rule as removeWorkspace):
+        // an untombstoned secondary alias dir would route LOCAL afterwards
+        // and silently run tools in an empty local folder.
+        const current = sanitizeBindingRoots(binding)
+        this.recordTombstone(join(aliasRoot(), binding.id))
+        for (const root of current.roots) {
+          if (root.id !== 'main') this.recordTombstone(join(aliasRoot(), `${binding.id}~${root.id}`))
+        }
+      }
+      // Loose sidecars die with their host: the dirs stay on disk, but no
+      // future sync will adopt a root for a host that no longer exists.
+      if (this.doc.looseRoots !== undefined) {
+        const kept = Object.fromEntries(Object.entries(this.doc.looseRoots).filter(([, entry]) => entry.alias !== alias))
+        this.doc.looseRoots = Object.keys(kept).length > 0 ? kept : undefined
       }
       this.doc.workspaces = this.doc.workspaces.filter(w => w.alias !== alias)
       return true

@@ -1603,9 +1603,18 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     // previous workspace's chain and scrolled the tree away from the user.
     if (!shouldConsumeReveal(lastRevealId.current, request.id)) return
     lastRevealId.current = request.id
-    const plan = revealPlan(request, root)
+    // Multi-root: the request may live under any root, not just the primary.
+    const planRoot = roots.find(candidate => revealPlan(request, candidate.path) !== undefined)
+    const plan = planRoot !== undefined ? revealPlan(request, planRoot.path) : revealPlan(request, root)
     // Outside this workspace: the tree has nowhere to put it.
     if (plan === undefined) return
+    if (planRoot !== undefined && planRoot.id !== 'main') {
+      setOpenRoots(prev => {
+        const next = new Set(prev ?? roots.filter(r => r.id === 'main').map(r => r.id))
+        next.add(planRoot.id)
+        return next
+      })
+    }
     const { chain, target, file: isFile } = plan
     for (const dir of chain) void loadDir(dir)
     if (chain.length > 0) {
@@ -3365,6 +3374,10 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     setCreating({ dir, kind })
   }, [root, expanded, loadDir])
 
+  /** Root the header actions target: the focused row's root, else primary. */
+  const headerRoot = roots.find(r => focusedPath !== undefined && focusedPath !== ''
+    && (focusedPath === r.path || focusedPath.startsWith(`${r.path.replace(/\/+$/, '')}/`)))?.path ?? root
+
   const openMenu = (event: React.MouseEvent, entry: RemoteFileEntry | undefined): void => {
     event.preventDefault()
     event.stopPropagation()
@@ -3558,8 +3571,8 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       onSelect: props.onToggleHidden,
       separated: true,
     })
-    entries.push({ label: t('files.collapseAll'), onSelect: () => setExpanded(new Set([root])) })
-    entries.push({ label: t('files.refresh'), onSelect: () => { void loadDir(root, true) } })
+    entries.push({ label: t('files.collapseAll'), onSelect: () => setExpanded(new Set([headerRoot])) })
+    entries.push({ label: t('files.refresh'), onSelect: () => { void loadDir(dir, true) } })
     menu.open(event.clientX, event.clientY, entries)
   }
 
@@ -4040,6 +4053,10 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
                 }}
                 title={row.path}
                 onClick={() => toggleRootSection(row.rootId)}
+                onContextMenu={(e) => openMenu(e, { name: label, path: row.path, isDir: true, size: 0, mtime: 0, mode: 0, isSymlink: false })}
+                onDragOver={(e) => { e.preventDefault(); setDropTarget(row.path); setDropHint(row.path) }}
+                onDragLeave={(e) => { if (e.target !== e.currentTarget) return; setDropTarget(undefined); setDropHint(undefined) }}
+                onDrop={(e) => { e.preventDefault(); handleDrop(row.path, e) }}
                 style={{
                   ...TREE_ROW_BOX,
                   paddingLeft: 4,
@@ -4115,19 +4132,19 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     <div className="rvs-pane grow">
       <div className="rvs-header">
         <span className="rvs-title">{t('tab.files')}</span>
-        <IconButton title={t('files.newFile')} onClick={() => startCreate(root, 'file')} disabled={writeBusy}>
+        <IconButton title={t('files.newFile')} onClick={() => startCreate(headerRoot, 'file')} disabled={writeBusy}>
           <IconPlus size={14} />
         </IconButton>
-        <IconButton title={t('files.newFolder')} onClick={() => startCreate(root, 'folder')} disabled={writeBusy}>
+        <IconButton title={t('files.newFolder')} onClick={() => startCreate(headerRoot, 'folder')} disabled={writeBusy}>
           <IconNewFolder size={14} />
         </IconButton>
-        <IconButton title={t('files.collapseAll')} onClick={() => setExpanded(new Set([root]))}>
+        <IconButton title={t('files.collapseAll')} onClick={() => setExpanded(new Set([headerRoot]))}>
           <IconChevronRight size={13} />
         </IconButton>
         <IconButton
           title={t('files.uploadFile')}
           onClick={() => {
-            uploadInto.current = root
+            uploadInto.current = headerRoot
             filePicker.current?.click()
           }}
           disabled={alias === '' || root === '' || writeBusy}
@@ -4136,8 +4153,8 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
         </IconButton>
         <IconButton
           title={t('files.refresh')}
-          onClick={() => { void loadDir(root, true) }}
-          disabled={busy || loading.has(dirKey(alias, root))}
+          onClick={() => { void loadDir(headerRoot, true) }}
+          disabled={busy || loading.has(dirKey(alias, headerRoot))}
         >
           <IconRefresh size={14} />
         </IconButton>

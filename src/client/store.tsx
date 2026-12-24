@@ -41,7 +41,7 @@ import { DEFAULT_GIT_TIMEOUT_MS } from '../timeouts.ts'
 import { normalizeRepoSubdir, repoSubdirOf, repoWorkdir } from '../git-ops.ts'
 
 /** Encoded repo choice prefix (`rootId:subDir`); declared early because module-init snapshot building already decodes. */
-const REPO_CHOICE_RE = /^([A-Za-z0-9_-]+):([\s\S]*)$/
+const REPO_CHOICE_RE = /^(main|r\d+):([\s\S]*)$/
 import { buildDiffModel } from './scm/diff-model.ts'
 import type { ChangeMark, ChangeSet } from './vsc/change-marks.ts'
 import { changeSetFromDiff, diffNoticeKey, noticeOfDiff, type DiffNotice } from './changes/diff-outcome.ts'

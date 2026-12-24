@@ -220,10 +220,11 @@ export function QuickOpen(props: { onClose: () => void }): ReactNode {
     // the one on screen (the user switched while the listing was in flight), and
     // `target` is what they compare against.
     const target = { alias, root, roots }
+    const failTarget = { alias, root, rootsKey }
     void buildFileIndex({ exec: api.exec, writeSequence: remoteWriteSequence }, target)
       .then(
         index => replaceQuickOpenIndexState(applyIndexResult(quickOpenIndexState(), index)),
-        (error: unknown) => replaceQuickOpenIndexState(applyIndexFailure(quickOpenIndexState(), errorText(error), target)),
+        (error: unknown) => replaceQuickOpenIndexState(applyIndexFailure(quickOpenIndexState(), errorText(error), failTarget)),
       )
   }, [alias, root, rootsKey, t])
 

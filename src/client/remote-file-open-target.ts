@@ -596,15 +596,19 @@ export function resolveRemoteOpenTarget(options: {
     return { binding, candidates: [remoteJoin(owningPath.path, rel)] }
   }
 
-  // Relative path: every root-relative spelling first (primary first, the
-  // order the roots were bound in), then the session's current directory
-  // (the model usually quotes relative to where it actually worked).
+  // Relative path: root-relative spellings in binding order, with the
+  // session-cwd spelling inserted right after ITS owning root's guess.
+  // The model usually quotes relative to where it actually worked, so the
+  // cwd candidate must not lose to another root's same-named file (roots
+  // /a + /b, cwd /a/proj, path `src/x.ts`: /b/src/x.ts must not win over
+  // /a/proj/src/x.ts). Single-root order stays [root-relative, cwd].
   // The current directory may arrive in EITHER spelling — the host commits a
   // remote path when the session cd'ed, while a GUI-born session carries the
   // local alias — so both are folded onto the binding.
   const relative = path.replace(/^(?:\.\/)+/, '')
   if (relative === '') return undefined
-  for (const root of bindingRoots) push(remoteJoin(root.path, relative))
+  let cwdCandidate: string | undefined
+  let cwdRootId: string | undefined
   const cwd = options.sessionCwd
   if (cwd !== undefined) {
     const current = trimTrailing(slashes(cwd))
@@ -614,17 +618,32 @@ export function resolveRemoteOpenTarget(options: {
       // root that owns that alias dir, not blindly the primary.
       const relCwd = relativeTo(workspace, current)
       const owning = bindingAliasDirs.find(candidate => samePath(candidate.dir, trimTrailing(slashes(workspace))))
-      if (relCwd !== '' && owning !== undefined) push(remoteJoin(remoteJoin(owning.path, relCwd), relative))
+      if (relCwd !== '' && owning !== undefined) {
+        cwdCandidate = remoteJoin(remoteJoin(owning.path, relCwd), relative)
+        cwdRootId = owning.rootId
+      }
     } else {
       const remoteOwner = bindingRoots.find(root => contains(root.path, current))
-      if (remoteOwner !== undefined) push(remoteJoin(current, relative))
-      else {
+      if (remoteOwner !== undefined) {
+        cwdCandidate = remoteJoin(current, relative)
+        cwdRootId = remoteOwner.id
+      } else {
         const aliasOwner = bindingAliasDirs.find(candidate => contains(candidate.dir, current))
         if (aliasOwner !== undefined) {
-          push(remoteJoin(remoteJoin(aliasOwner.path, relativeTo(aliasOwner.dir, current)), relative))
+          cwdCandidate = remoteJoin(remoteJoin(aliasOwner.path, relativeTo(aliasOwner.dir, current)), relative)
+          cwdRootId = aliasOwner.rootId
         }
       }
     }
   }
+  let cwdInserted = false
+  for (const root of bindingRoots) {
+    push(remoteJoin(root.path, relative))
+    if (!cwdInserted && cwdCandidate !== undefined && root.id === cwdRootId) {
+      push(cwdCandidate)
+      cwdInserted = true
+    }
+  }
+  if (!cwdInserted && cwdCandidate !== undefined) push(cwdCandidate)
   return candidates.length === 0 ? undefined : { binding, candidates }
 }

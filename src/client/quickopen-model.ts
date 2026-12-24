@@ -861,7 +861,14 @@ export async function buildFileIndex(
   options: { entries?: number; bytes?: number; timeoutMs?: number } = {},
 ): Promise<FileIndex> {
   const roots = target.roots?.filter(root => root.path !== '') ?? []
-  if (roots.length <= 1) return buildFileIndexForRoot(deps, target.alias, target.root, options)
+  if (roots.length <= 1) {
+    const built = await buildFileIndexForRoot(deps, target.alias, target.root, options)
+    // A caller that supplied roots (even one) started its build under that
+    // rootsKey identity; the published index must carry the same key or
+    // applyIndexResult discards it as foreign and the panel strands in
+    // 'loading' forever (indexNeedsRebuild then answers false).
+    return roots.length === 1 ? { ...built, rootsKey: indexRootsKey(roots) } : built
+  }
   // Multi-root: build each root's listing in order and merge under ONE
   // shared budget (each root gets an equal slice, so N roots cannot grow
   // the index to N x the caps). A root failing — primary included —
