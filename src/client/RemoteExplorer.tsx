@@ -305,10 +305,11 @@ export function classifyDropTargets(
   sources: readonly string[],
   intoDir: string,
   existingNames: ReadonlySet<string>,
-): { ready: DropPlanItem[]; conflicts: DropPlanItem[]; selfSkipped: string[]; intoSelf: string[] } {
+): { ready: DropPlanItem[]; conflicts: DropPlanItem[]; batchConflicts: DropPlanItem[]; selfSkipped: string[]; intoSelf: string[] } {
   const into = intoDir.replace(/\/+$/, '') || '/'
   const ready: DropPlanItem[] = []
   const conflicts: DropPlanItem[] = []
+  const batchConflicts: DropPlanItem[] = []
   const selfSkipped: string[] = []
   const intoSelf: string[] = []
   const claimedDests = new Set<string>()
@@ -324,13 +325,16 @@ export function classifyDropTargets(
       continue
     }
     const name = dest.slice(dest.lastIndexOf('/') + 1)
-    // A dest claimed by an earlier source in this same batch conflicts too:
-    // running both would let the second silently overwrite the first.
-    if (claimedDests.has(dest) || existingNames.has(name)) conflicts.push({ source: src, dest })
+    // A dest claimed by an earlier source in this same batch is its OWN
+    // class, not an on-disk conflict: nothing exists there yet, and any
+    // continuation drops one of the colliding sources — the caller asks
+    // which wins instead of presenting a false "already exists" overwrite.
+    if (claimedDests.has(dest)) batchConflicts.push({ source: src, dest })
+    else if (existingNames.has(name)) conflicts.push({ source: src, dest })
     else ready.push({ source: src, dest })
     claimedDests.add(dest)
   }
-  return { ready, conflicts, selfSkipped, intoSelf }
+  return { ready, conflicts, batchConflicts, selfSkipped, intoSelf }
 }
 
 /**
@@ -2550,6 +2554,50 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       ],
     })
   }
+  /**
+   * Resolve a classified plan into the items to execute, asking per conflict
+   * class: on-disk same-name targets get overwrite/skip/cancel; same-batch
+   * collisions (nothing exists on disk yet — one source MUST lose) get
+   * keep-first/keep-last/cancel. Undefined = cancelled, nothing executed.
+   */
+  const resolveDropPlan = async (plan: Awaited<ReturnType<typeof planDropTargets>>): Promise<{
+    toRun: DropPlanItem[]
+    conflictSkipped: number
+    batchDropped: number
+  } | undefined> => {
+    let toRun = [...plan.ready]
+    let conflictSkipped = 0
+    if (plan.conflicts.length > 0) {
+      const choice = await confirmDropConflicts(plan)
+      if (choice === undefined) return undefined
+      if (choice === 'overwrite') toRun = [...toRun, ...plan.conflicts]
+      else conflictSkipped = plan.conflicts.length
+    }
+    let batchDropped = 0
+    if (plan.batchConflicts.length > 0) {
+      const shown = plan.batchConflicts.slice(0, 5).map(item => baseName(item.dest))
+      const extra = plan.batchConflicts.length - shown.length
+      const names = shown.join(', ') + (extra > 0 ? ` +${extra}` : '')
+      const choice = await choiceDialog({
+        title: t('files.dropBatchConflictTitle'),
+        text: t('files.dropBatchConflictText').replace('{count}', String(plan.batchConflicts.length)).replace('{names}', names),
+        choices: [
+          { id: 'keep-first', label: t('files.keepFirst') },
+          { id: 'keep-last', label: t('files.keepLast') },
+        ],
+      })
+      if (choice === undefined) return undefined
+      if (choice === 'keep-last') {
+        const winDests = new Set(plan.batchConflicts.map(item => item.dest))
+        batchDropped = toRun.filter(item => winDests.has(item.dest)).length
+        toRun = [...toRun.filter(item => !winDests.has(item.dest)), ...plan.batchConflicts]
+      } else {
+        batchDropped = plan.batchConflicts.length
+      }
+    }
+    return { toRun, conflictSkipped, batchDropped }
+  }
+
   const doPaste = async (intoDir: string): Promise<void> => {
     const clip = clipboard
     if (clip === undefined || clip.paths.length === 0) return
@@ -2562,17 +2610,13 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     }
     const plan = await planDropTargets(clip.paths, intoDir)
     const failed: string[] = plan.intoSelf.map(source => `${source}: ${t('files.pasteIntoSelf')}`)
-    let toRun = plan.ready
-    let conflictSkipped = 0
-    if (plan.conflicts.length > 0) {
-      const choice = await confirmDropConflicts(plan)
-      if (choice === undefined) return
-      if (choice === 'overwrite') toRun = [...plan.ready, ...plan.conflicts]
-      else conflictSkipped = plan.conflicts.length
-    }
+    const resolved = await resolveDropPlan(plan)
+    if (resolved === undefined) return
+    const toRun = resolved.toRun
     const skippedParts: string[] = []
     if (plan.selfSkipped.length > 0) skippedParts.push(t('files.dropSelfSkipped').replace('{count}', String(plan.selfSkipped.length)))
-    if (conflictSkipped > 0) skippedParts.push(t('files.dropConflictsSkipped').replace('{count}', String(conflictSkipped)))
+    if (resolved.conflictSkipped > 0) skippedParts.push(t('files.dropConflictsSkipped').replace('{count}', String(resolved.conflictSkipped)))
+    if (resolved.batchDropped > 0) skippedParts.push(t('files.dropBatchSkipped').replace('{count}', String(resolved.batchDropped)))
     const skippedNote = skippedParts.length > 0 ? skippedParts.join('\n') : undefined
     if (toRun.length === 0) {
       if (failed.length > 0) toast(failed.join('\n'), true)
@@ -2631,17 +2675,13 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     const mode = event.ctrlKey || event.metaKey ? 'copy' : 'move'
     const plan = await planDropTargets(sources, intoDir)
     const failed: string[] = plan.intoSelf.map(source => `${baseName(source)}: ${t('files.moveIntoSelf')}`)
-    let toRun = plan.ready
-    let conflictSkipped = 0
-    if (plan.conflicts.length > 0) {
-      const choice = await confirmDropConflicts(plan)
-      if (choice === undefined) return
-      if (choice === 'overwrite') toRun = [...plan.ready, ...plan.conflicts]
-      else conflictSkipped = plan.conflicts.length
-    }
+    const resolved = await resolveDropPlan(plan)
+    if (resolved === undefined) return
+    const toRun = resolved.toRun
     const skippedParts: string[] = []
     if (plan.selfSkipped.length > 0) skippedParts.push(t('files.dropSelfSkipped').replace('{count}', String(plan.selfSkipped.length)))
-    if (conflictSkipped > 0) skippedParts.push(t('files.dropConflictsSkipped').replace('{count}', String(conflictSkipped)))
+    if (resolved.conflictSkipped > 0) skippedParts.push(t('files.dropConflictsSkipped').replace('{count}', String(resolved.conflictSkipped)))
+    if (resolved.batchDropped > 0) skippedParts.push(t('files.dropBatchSkipped').replace('{count}', String(resolved.batchDropped)))
     const skippedNote = skippedParts.length > 0 ? skippedParts.join('\n') : undefined
     if (toRun.length === 0) {
       if (failed.length > 0) toast(failed.join('\n'), true)

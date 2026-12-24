@@ -140,6 +140,7 @@ export interface DropPlanItem {
 export declare function classifyDropTargets(sources: readonly string[], intoDir: string, existingNames: ReadonlySet<string>): {
     ready: DropPlanItem[];
     conflicts: DropPlanItem[];
+    batchConflicts: DropPlanItem[];
     selfSkipped: string[];
     intoSelf: string[];
 };
