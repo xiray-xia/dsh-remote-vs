@@ -83,6 +83,10 @@
     # absorbed the agent-loop declarative-agents removal and the new
     # working-directory-context row itself; no stock row this patch replaces
     # (subprocess/fs-sandbox/spill-local/file-reference-local) moved.
+    # 0.4.0-alpha.1 note: stock standard/ptc are otherwise byte-identical to
+    # rc.5 except the delegation group dissolved (subagent rows now
+    # top-level), workflow-ptc/tool-workflow rows removed, and a new
+    # progress-updates row after persona; this mirror follows.
     # 0.2.2-alpha.2 note: stock dropped `tool-subagent-list-agents` (the
     # `dsh-tool-subagent-control/list-agents` subpath is gone from the package),
     # renamed `modelSelectionSettings` to `modelSelection` + `modelDiscovery`,
@@ -104,6 +108,8 @@
                 their SSH host, local paths stay local. Prefer bash and POSIX absolute paths for remote work;
                 remote_hosts lists configured hosts when you need explicit cross-world operations. A `remote
                 workspace` context block states this session's alias→host→root mapping when remote; trust it.
+          - id: progress-updates
+            name: '@deepseek-ai/dsh-progress-updates'
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
@@ -182,34 +188,22 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
-          - id: delegation
-            name: cordis:group
-            group: true
-            isolate:
-              workflowEngine: true
+          - id: tool-subagent-control
+            name: '@deepseek-ai/dsh-tool-subagent-control'
             config:
-              - id: tool-subagent-control
-                name: '@deepseek-ai/dsh-tool-subagent-control'
-                config:
-                  interrupt: false
-              - id: tool-subagent
-                name: '@deepseek-ai/dsh-tool-subagent'
-                config:
-                  provider: spawn
-                  toolName: subagent
-                  modelSelection: true
-                  modelDiscovery: true
-              - id: tool-subagent-fork
-                name: '@deepseek-ai/dsh-tool-subagent'
-                config:
-                  provider: fork
-                  toolName: subagent_fork
-              - id: workflow-ptc
-                name: '@deepseek-ai/dsh-workflow-ptc'
-                config:
-                  provider: spawn
-              - id: tool-workflow
-                name: '@deepseek-ai/dsh-tool-workflow'
+              interrupt: false
+          - id: tool-subagent
+            name: '@deepseek-ai/dsh-tool-subagent'
+            config:
+              provider: spawn
+              toolName: subagent
+              modelSelection: true
+              modelDiscovery: true
+          - id: tool-subagent-fork
+            name: '@deepseek-ai/dsh-tool-subagent'
+            config:
+              provider: fork
+              toolName: subagent_fork
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
           - id: tool-todo
@@ -244,8 +238,8 @@
     #      (`dsh-remote-vs/ptc-runtime`) and `tool-registry-ptc`, both isolating
     #      the `ptcRuntime` service under the same `remote-ptc` label so
     #      `run_code` uses the remote host runtime instead of the local root one;
-    #   3. `workflow-ptc` and `tool-workflow` are disabled, as in stock
-    #      `ptc.patch.yml`.
+    #   3. workflow rows are gone entirely: stock removed them (and the
+    #      delegation group wrapper) in 0.4.0-alpha.1, so nothing to disable.
     # Everything else (remote persona, remote-shell group, no pwsh, tool-fs
     # without applyPatch, remaining rows) is identical to `preset-remote`.
     - id: preset-remote-ptc
@@ -267,6 +261,8 @@
                 workspace` context block states this session's alias→host→root mapping when remote; trust it.
                 In a remote workspace, run_code programs execute on the remote SSH host; tools.* inside them route
                 to the same remote workspace, and direct Node file/process access runs on the remote host.
+          - id: progress-updates
+            name: '@deepseek-ai/dsh-progress-updates'
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
@@ -345,36 +341,22 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
-          - id: delegation
-            name: cordis:group
-            group: true
-            isolate:
-              workflowEngine: true
+          - id: tool-subagent-control
+            name: '@deepseek-ai/dsh-tool-subagent-control'
             config:
-              - id: tool-subagent-control
-                name: '@deepseek-ai/dsh-tool-subagent-control'
-                config:
-                  interrupt: false
-              - id: tool-subagent
-                name: '@deepseek-ai/dsh-tool-subagent'
-                config:
-                  provider: spawn
-                  toolName: subagent
-                  modelSelection: true
-                  modelDiscovery: true
-              - id: tool-subagent-fork
-                name: '@deepseek-ai/dsh-tool-subagent'
-                config:
-                  provider: fork
-                  toolName: subagent_fork
-              - id: workflow-ptc
-                name: '@deepseek-ai/dsh-workflow-ptc'
-                disabled: true
-                config:
-                  provider: spawn
-              - id: tool-workflow
-                name: '@deepseek-ai/dsh-tool-workflow'
-                disabled: true
+              interrupt: false
+          - id: tool-subagent
+            name: '@deepseek-ai/dsh-tool-subagent'
+            config:
+              provider: spawn
+              toolName: subagent
+              modelSelection: true
+              modelDiscovery: true
+          - id: tool-subagent-fork
+            name: '@deepseek-ai/dsh-tool-subagent'
+            config:
+              provider: fork
+              toolName: subagent_fork
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
           - id: tool-todo

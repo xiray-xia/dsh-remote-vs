@@ -86,7 +86,7 @@ export async function readWorkspaceBytes(
   signal?: AbortSignal,
 ): Promise<PreviewBytesResult> {
   if (sessionId === '') return { ok: false, reason: 'unavailable', detail: 'no session' }
-  const service = remoteNamespace('remote.workspaceFiles') as WorkspaceFilesRemote | undefined
+  const service = remoteNamespace('remote:workspaceFiles') as WorkspaceFilesRemote | undefined
   if (typeof service?.readBytes !== 'function') {
     return { ok: false, reason: 'unavailable', detail: 'remote.workspaceFiles is not mounted' }
   }
@@ -105,7 +105,7 @@ export async function renderOfficePdf(
   signal?: AbortSignal,
 ): Promise<PreviewBytesResult> {
   if (sessionId === '') return { ok: false, reason: 'unavailable', detail: 'no session' }
-  const service = remoteNamespace('remote.officeKit') as OfficeKitRemote | undefined
+  const service = remoteNamespace('remote:officeKit') as OfficeKitRemote | undefined
   if (typeof service?.render !== 'function') {
     return { ok: false, reason: 'unavailable', detail: 'remote.officeKit is not mounted' }
   }

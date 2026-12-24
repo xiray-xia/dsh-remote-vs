@@ -176,29 +176,39 @@ export function apply(ctx: Context): void {
       if (disposeBetter !== undefined || disposeNative !== undefined) noteEditorSeatGone()
     }
   }, 'dsh-remote-vs: explorer surface (better tab preferred, native fallback)')
-  // Phase 4: shadow the stock directory picker in both directory-flow holes
+  // Phase 4: shadow the stock directory picker in the directory-flow holes
   // (single-kind shadowing: lowest priority renders; stock sits at 0).
   // Nested slots.inject because the ui-workspace entries may activate later
   // or replace their declarations (same pattern as the stock flow packages).
+  // 0.4.0-alpha.1 adds a fourth hole, `workspace.dialogs.directoryFlow`,
+  // behind the Edit-workspace dialog's Add-folder button — shadow it too so
+  // remote alias dirs stay reachable there. (`workspace.picker.directoryFlow`
+  // stays stock, as before.)
   ctx.effect(() => ctx.slots.inject(
     'conversation.hero.workspace.directoryFlow',
-    () => ctx.slots.inject('sidebar.workspaces.directoryFlow', function* () {
-      const injected = {
-        listDirectory: (path?: string, signal?: AbortSignal) => ctx.uiWorkspace.listDirectory(path, signal),
-        createDirectory: (path: string, name: string) => ctx.uiWorkspace.createDirectory(path, name),
-        pickDirectory: () => ctx.uiWorkspace.pickDirectory(),
-      }
-      yield ctx.slots.register({
-        name: 'conversation.hero.workspace.directoryFlow',
-        priority: -1,
-        inject: () => injected,
-      }, RemoteDirectoryFlow)
-      yield ctx.slots.register({
-        name: 'sidebar.workspaces.directoryFlow',
-        priority: -1,
-        inject: () => injected,
-      }, RemoteDirectoryFlow)
-    }),
+    () => ctx.slots.inject('sidebar.workspaces.directoryFlow', () =>
+      ctx.slots.inject('workspace.dialogs.directoryFlow', function* () {
+        const injected = {
+          listDirectory: (path?: string, signal?: AbortSignal) => ctx.uiWorkspace.listDirectory(path, signal),
+          createDirectory: (path: string, name: string) => ctx.uiWorkspace.createDirectory(path, name),
+          pickDirectory: () => ctx.uiWorkspace.pickDirectory(),
+        }
+        yield ctx.slots.register({
+          name: 'conversation.hero.workspace.directoryFlow',
+          priority: -1,
+          inject: () => injected,
+        }, RemoteDirectoryFlow)
+        yield ctx.slots.register({
+          name: 'sidebar.workspaces.directoryFlow',
+          priority: -1,
+          inject: () => injected,
+        }, RemoteDirectoryFlow)
+        yield ctx.slots.register({
+          name: 'workspace.dialogs.directoryFlow',
+          priority: -1,
+          inject: () => injected,
+        }, RemoteDirectoryFlow)
+      })),
   ), 'dsh-remote-vs: directory flow')
   // Session change panel: the full-width seat above the composer card (the one
   // the todo / goal / queue panels already use), so the files this session

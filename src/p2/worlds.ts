@@ -754,7 +754,8 @@ export class RemoteWorlds {
       | {
         resolveByPath(path: string): Promise<unknown>
         create(path: string, title?: string): Promise<unknown>
-        list?(): readonly { id: unknown; path: string; title?: string }[]
+        list?(): readonly { id: unknown; path?: string; defaultEnvironmentId?: string; title?: string }[]
+        environments?: { mainDirectory(id: string): string }
       }
       | undefined
     for (const binding of bindings) {
@@ -804,7 +805,7 @@ export class RemoteWorlds {
     // workspace deletion by its own id, which is not our binding id.
     this.nativeWorkspaces.clear()
     if (registry === undefined || typeof registry.list !== 'function') return
-    let registered: readonly { id: unknown; path: string }[]
+    let registered: readonly { id: unknown; path?: string; defaultEnvironmentId?: string }[]
     try {
       registered = registry.list()
     } catch {
@@ -812,8 +813,14 @@ export class RemoteWorlds {
     }
     for (const workspace of registered) {
       try {
-        if (!this.contains(aliasRoot(), workspace.path)) continue
-        this.nativeWorkspaces.set(String(workspace.id), workspace.path)
+        // 0.4.0-alpha.1: Workspace.path is gone — the main directory now
+        // lives on the workspace's default environment. Fall back to the
+        // legacy field so an older host still indexes (soft read).
+        const path = workspace.defaultEnvironmentId !== undefined
+          ? registry.environments?.mainDirectory(workspace.defaultEnvironmentId) ?? workspace.path
+          : workspace.path
+        if (path === undefined || !this.contains(aliasRoot(), path)) continue
+        this.nativeWorkspaces.set(String(workspace.id), path)
       } catch {
         // Ignore one unreadable record; the rest still index.
       }
