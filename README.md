@@ -42,7 +42,7 @@ P2 起原生工具在远端工作区里透明跑远端（见下）。
 dsh plugin --profile web add dsh-remote-vs
 ```
 
-**需要 DSH `0.3.0-alpha.1` 及以上、`0.4.0` 以下**（`engines.dsh` 门到底；已按 0.3.0-alpha.1 适配，并完成 `0.3.0-rc.5` 兼容性核对）。
+**需要 DSH `0.4.0-alpha.1` 及以上、`0.5.0` 以下**（`engines.dsh` 门到底；已按 0.4.0-alpha.1 适配）。Host 仍是 `0.3.0-rc.5` 或更早的请用插件 `0.44.0`——先升级宿主再装本版。
 注意宿主自身要求 **Node `^24.22.3 || >=26.13.1`**，Node 更旧时先升级 Node 再升 DSH。
 
 > 包内含预编译的 helper（`vendor/dsh-remote-helpers/`，约 47 MB），所以首次安装下载量偏大 ——
