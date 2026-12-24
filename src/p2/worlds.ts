@@ -1054,18 +1054,34 @@ export class RemoteWorlds {
     loosePath: string,
     aliasPath: string,
     dirName: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const environments = registry.environments
-    if (environments?.get === undefined || environments.setResources === undefined) return
+    // No readable/writable environment face: nothing to rewrite, and the
+    // adoption itself stands (older hosts route by the loose dir falling
+    // under no root — same as before this rewrite existed).
+    if (environments?.get === undefined || environments.setResources === undefined) return true
     const resources = environments.get(envId)?.resources ?? []
-    if (!resources.some(resource => resource.path !== undefined && this.samePath(resource.path, loosePath))) return
+    if (!resources.some(resource => resource.path !== undefined && this.samePath(resource.path, loosePath))) return true
+    // The host realpaths every entry setResources receives and rejects
+    // missing directories, so the adopted root alias dir must EXIST first:
+    // on a fresh adoption it was minted by setWorkspaceRoots moments ago
+    // and this sync's mkdir pass already ran. Create it here; a failure
+    // keeps the sidecar so the next sync retries whole.
+    try {
+      mkdirSync(aliasPath, { recursive: true })
+    } catch (error) {
+      this.warnAdoptionOnce(`rewrite-mkdir:${dirName}`, `[remote-vs] loose root ${dirName} adopted but its alias dir could not be created: ${error instanceof Error ? error.message : String(error)}`)
+      return false
+    }
     try {
       await environments.setResources(envId, resources.map(resource =>
         resource.path !== undefined && this.samePath(resource.path, loosePath)
           ? { ...resource, path: aliasPath }
           : resource) as { kind: 'dir'; path: string }[])
+      return true
     } catch (error) {
       this.warnAdoptionOnce(`rewrite:${dirName}`, `[remote-vs] loose root ${dirName} adopted but its environment folder could not be rewritten: ${error instanceof Error ? error.message : String(error)}`)
+      return false
     }
   }
 
@@ -1125,16 +1141,28 @@ export class RemoteWorlds {
         // into a duplicate-root error forever.
         const alreadyAdopted = this.rootsOf(owner).find(root => root.path === sidecar.remotePath)
         if (alreadyAdopted !== undefined) {
-          await this.rewriteLooseResource(registry, record.defaultEnvironmentId as string, path, this.aliasPathFor(owner.id, alreadyAdopted.id), dirName)
-          try { this.deps.store.dropLooseRoot(dirName) } catch { /* next sync retries the drop */ }
+          // Drop the sidecar ONLY once the environment rewrite landed:
+          // dropping it on failure would strand the loose folder forever
+          // (adoption could never see it again, reconcile preserves it).
+          const rewritten = await this.rewriteLooseResource(registry, record.defaultEnvironmentId as string, path, this.aliasPathFor(owner.id, alreadyAdopted.id), dirName)
+          if (rewritten) {
+            try { this.deps.store.dropLooseRoot(dirName) } catch { /* next sync retries the drop */ }
+          }
           managed.push(path)
           continue
         }
         try {
           const updated = this.deps.store.setWorkspaceRoots(owner.id, [...this.rootsOf(owner).map(root => root.path), sidecar.remotePath])
           const adoptedRoot = updated.roots.find(root => root.path === sidecar.remotePath)
-          if (adoptedRoot !== undefined) {
-            await this.rewriteLooseResource(registry, record.defaultEnvironmentId as string, path, this.aliasPathFor(owner.id, adoptedRoot.id), dirName)
+          const rewritten = adoptedRoot !== undefined
+            ? await this.rewriteLooseResource(registry, record.defaultEnvironmentId as string, path, this.aliasPathFor(owner.id, adoptedRoot.id), dirName)
+            : false
+          if (!rewritten) {
+            // Keep the sidecar: the next sync's idempotent branch retries
+            // the rewrite (the alias dir now exists, so it can succeed).
+            managed.push(path)
+            bindings[ownerIndex] = updated
+            continue
           }
           try {
             this.deps.store.dropLooseRoot(dirName)
