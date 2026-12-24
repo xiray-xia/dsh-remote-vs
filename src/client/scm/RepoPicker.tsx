@@ -129,12 +129,17 @@ export function RepoPicker(props: {
   // It does not depend on `cwd`: the scan starts at the workspace root.
   useEffect(() => { void find() }, [find, props.alias, props.root])
 
-  // A root switch re-points the browser at the new root's selection.
+  // A root switch re-points the browser at the new root's selection —
+  // unless the switch came from a candidate click, which already chose the
+  // exact directory to land on (pendingCwdRef carries it past this reset).
   const rootRef = useRef(props.root)
+  const pendingCwdRef = useRef<string | undefined>(undefined)
   useEffect(() => {
     if (rootRef.current !== props.root) {
       rootRef.current = props.root
-      setCwd(repoWorkdir(props.root, props.current))
+      const pending = pendingCwdRef.current
+      pendingCwdRef.current = undefined
+      setCwd(pending ?? repoWorkdir(props.root, props.current))
     }
   }, [props.root, props.current])
 
@@ -142,7 +147,12 @@ export function RepoPicker(props: {
     const match = /^([A-Za-z0-9_-]+):([\s\S]*)$/.exec(dir)
     const found = match ? props.roots?.find(r => r.id === match[1]) : undefined
     if (found !== undefined && match) return { rootId: found.id, subdir: match[2] ?? '', rootPath: found.path }
-    return { rootId: props.activeRootId ?? 'main', subdir: dir, rootPath: props.root }
+    // Bare candidates are the primary root's legacy spelling — never the
+    // active browsing root's (encodeRepoChoice emits bare only for `main`).
+    const primary = props.roots?.find(r => r.id === 'main')
+    return primary !== undefined
+      ? { rootId: 'main', subdir: dir, rootPath: primary.path }
+      : { rootId: props.activeRootId ?? 'main', subdir: dir, rootPath: props.root }
   }
 
   const parent = useMemo(() => {
@@ -236,6 +246,7 @@ export function RepoPicker(props: {
                     className="rvs-chip"
                     title={repoWorkdir(decoded.rootPath, decoded.subdir)}
                     onClick={() => {
+                      pendingCwdRef.current = repoWorkdir(decoded.rootPath, decoded.subdir)
                       if (foreign) props.onRootChange?.(decoded.rootId)
                       setCwd(repoWorkdir(decoded.rootPath, decoded.subdir))
                     }}

@@ -862,20 +862,28 @@ export async function buildFileIndex(
 ): Promise<FileIndex> {
   const roots = target.roots?.filter(root => root.path !== '') ?? []
   if (roots.length <= 1) return buildFileIndexForRoot(deps, target.alias, target.root, options)
-  // Multi-root: build each root's listing in order and merge. The primary
-  // root failing rejects the whole build (same trust rule as single-root);
-  // an additional root failing degrades to a reported incomplete index
-  // (truncated + warning) instead of blanking the roots that did answer.
+  // Multi-root: build each root's listing in order and merge under ONE
+  // shared budget (each root gets an equal slice, so N roots cannot grow
+  // the index to N x the caps). A root failing — primary included —
+  // degrades to a reported incomplete index (truncated + warning) as long
+  // as some root answered; only an all-roots failure rejects the build.
+  const perRootOptions = {
+    ...options,
+    entries: Math.max(1, Math.ceil((options.entries ?? QUICKOPEN_MAX_ENTRIES) / roots.length)),
+    bytes: Math.max(1, Math.ceil((options.bytes ?? QUICKOPEN_MAX_BYTES) / roots.length)),
+  }
   const partials: { rootId: string; index: FileIndex }[] = []
   const failures: string[] = []
+  let firstFailure: unknown
   for (const root of roots) {
     try {
-      partials.push({ rootId: root.id, index: await buildFileIndexForRoot(deps, target.alias, root.path, options) })
+      partials.push({ rootId: root.id, index: await buildFileIndexForRoot(deps, target.alias, root.path, perRootOptions) })
     } catch (error) {
-      if (partials.length === 0 && failures.length === 0) throw error
+      firstFailure ??= error
       failures.push(`${root.path}: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
+  if (partials.length === 0) throw firstFailure
   const first = (partials[0] as { index: FileIndex }).index
   const warnings = [...partials.map(p => p.index.warning).filter((w): w is string => w !== undefined), ...failures]
   return {

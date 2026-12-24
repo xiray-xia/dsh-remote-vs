@@ -517,8 +517,11 @@ export function readRepoSubdir(workspaceId: string): string {
     const value = (saved as Record<string, unknown>)[workspaceId]
     if (typeof value !== 'string') return ''
     // Encoded multi-root choices (`rootId:subDir`) pass through verbatim;
-    // legacy plain subdirs keep their historical normalization.
-    return REPO_CHOICE_RE.test(value) ? value : normalizeRepoSubdir(value)
+    // a legacy `main:subDir` spelling normalizes to the bare form so its
+    // git cache key matches new writes. Plain subdirs keep historical normalization.
+    const encoded = REPO_CHOICE_RE.exec(value)
+    if (encoded) return encoded[1] === 'main' ? normalizeRepoSubdir(encoded[2] ?? '') : value
+    return normalizeRepoSubdir(value)
   } catch {
     return ''
   }
@@ -1954,6 +1957,10 @@ function applyWorkspaceSelection(id: string, byUser: boolean): void {
     workspaceId: id,
     tabs: [],
     activeTabId: undefined,
+    // A manual SCM root override belongs to the workspace it was picked in;
+    // root ids (`main`/`r2`) exist in every binding, so carrying it across
+    // would silently steer the new binding's picker.
+    scmRootOverride: undefined,
     ...cachedGitSlice(id, stale),
   })
   try {
@@ -2376,7 +2383,9 @@ export function setScmRoot(rootId: string): void {
 /** Record the followed session's alias-spelled cwd (drives SCM root following). */
 export function setSessionAliasPath(path: string | undefined): void {
   if (state.sessionAliasPath === path) return
-  patch({ sessionAliasPath: path })
+  // A different session path re-arms session following: drop any manual SCM
+  // root override so the derivation can follow the new session's root.
+  patch({ sessionAliasPath: path, scmRootOverride: undefined })
 }
 
 export async function setRepoSubdir(subdir: string): Promise<void> {

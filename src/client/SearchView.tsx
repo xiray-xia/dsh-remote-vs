@@ -435,15 +435,25 @@ export function SearchView(): ReactNode {
       const fanOut = scope === '' && roots.length > 1
       if (activeMode === 'name') {
         if (fanOut) {
-          const results = await Promise.all(roots.map(r => searchFiles(alias, r.path, trimmed)))
+          // One root failing must not blank the roots that answered (the
+          // content fan-out degrades the same way): keep the successes,
+          // surface the failures as a warning; all-failed stays an error.
+          const settled = await Promise.allSettled(roots.map(r => searchFiles(alias, r.path, trimmed)))
           if (seq.current !== ticket) return
-          setNameHits(results.flatMap((result, index) => {
+          const failures: string[] = []
+          const succeeded: { root: (typeof roots)[number]; result: Awaited<ReturnType<typeof searchFiles>> }[] = []
+          settled.forEach((outcome, index) => {
             const r = roots[index] as (typeof roots)[number]
-            return result.hits.map(hit => r.id === 'main'
+            if (outcome.status === 'fulfilled') succeeded.push({ root: r, result: outcome.value })
+            else failures.push(`${r.path}: ${outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)}`)
+          })
+          if (succeeded.length === 0) throw failures[0] !== undefined ? new Error(failures[0]) : new Error('search failed')
+          setNameHits(succeeded.flatMap(({ root: r, result }) =>
+            result.hits.map(hit => r.id === 'main'
               ? hit
-              : { ...hit, dir: hit.dir === '' ? baseName(r.path) : `${baseName(r.path)}/${hit.dir}` })
-          }))
-          setNameTruncated(results.some(result => result.truncated))
+              : { ...hit, dir: hit.dir === '' ? baseName(r.path) : `${baseName(r.path)}/${hit.dir}` })))
+          setNameTruncated(succeeded.some(({ result }) => result.truncated) || failures.length > 0)
+          if (failures.length > 0) setWarning(failures.join(' '))
         } else {
           const result = await searchFiles(alias, dir, trimmed)
           if (seq.current !== ticket) return

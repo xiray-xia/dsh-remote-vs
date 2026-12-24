@@ -62,16 +62,26 @@ class MultiRootFileSearch {
     if (first === undefined) return []
     if (this.searches.length === 1) return first.list(query, signal)
     const lists = await Promise.all(this.searches.map(search => search.list(query, signal)))
+    // Interleave by per-root rank instead of concatenating in root order:
+    // the primary root's list alone could otherwise consume the whole cap
+    // and starve later roots (and, for relative directory queries, silently
+    // answer only from the primary tree). Candidates are absolute, so
+    // interleaving never creates ambiguity about which root a hit is in.
     const seen = new Set<string>()
     const out: FileReferenceCandidate[] = []
-    for (const list of lists) {
-      for (const candidate of list) {
+    for (let rank = 0; out.length < REMOTE_FILE_SEARCH_MAX_RESULTS; rank += 1) {
+      let progressed = false
+      for (const list of lists) {
+        const candidate = list[rank]
+        if (candidate === undefined) continue
+        progressed = true
         const key = `${candidate.kind}:${candidate.path}`
         if (seen.has(key)) continue
         seen.add(key)
         out.push(candidate)
-        if (out.length >= REMOTE_FILE_SEARCH_MAX_RESULTS) return out
+        if (out.length >= REMOTE_FILE_SEARCH_MAX_RESULTS) break
       }
+      if (!progressed) break
     }
     return out
   }
