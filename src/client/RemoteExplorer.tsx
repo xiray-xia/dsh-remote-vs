@@ -311,9 +311,10 @@ export function classifyDropTargets(
   const conflicts: DropPlanItem[] = []
   const selfSkipped: string[] = []
   const intoSelf: string[] = []
+  const claimedDests = new Set<string>()
   for (const source of sources) {
     const src = source.replace(/\/+$/, '') || '/'
-    if (src === into || into.startsWith(`${src}/`)) {
+    if (src === into || into.startsWith(src === '/' ? '/' : `${src}/`)) {
       intoSelf.push(src)
       continue
     }
@@ -323,7 +324,11 @@ export function classifyDropTargets(
       continue
     }
     const name = dest.slice(dest.lastIndexOf('/') + 1)
-    ;(existingNames.has(name) ? conflicts : ready).push({ source: src, dest })
+    // A dest claimed by an earlier source in this same batch conflicts too:
+    // running both would let the second silently overwrite the first.
+    if (claimedDests.has(dest) || existingNames.has(name)) conflicts.push({ source: src, dest })
+    else ready.push({ source: src, dest })
+    claimedDests.add(dest)
   }
   return { ready, conflicts, selfSkipped, intoSelf }
 }
@@ -2515,19 +2520,17 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
    */
   const planDropTargets = async (sources: readonly string[], intoDir: string) => {
     const listed = rowsOf(intoDir)
-    if (listed !== undefined) {
-      return classifyDropTargets(sources, intoDir, new Set(listed.map(entry => entry.name)))
-    }
-    const into = intoDir.replace(/\/+$/, '') || '/'
-    const existing = new Set<string>()
-    await Promise.all(sources.map(async source => {
-      const src = source.replace(/\/+$/, '') || '/'
-      if (src === into || into.startsWith(`${src}/`)) return
-      const dest = destinationOfMove(into, src)
-      if (dest === src) return
+    const existing = new Set(listed?.map(entry => entry.name) ?? [])
+    // A cached listing can be stale (created externally or by an in-flight
+    // upload after it was taken): stat every would-be-ready destination
+    // even when listed, then re-classify with the probed names included.
+    const firstPass = classifyDropTargets(sources, intoDir, existing)
+    await Promise.all(firstPass.ready.map(async item => {
+      const name = item.dest.slice(item.dest.lastIndexOf('/') + 1)
+      if (existing.has(name)) return
       try {
-        await api.fileOp.stat(alias, dest)
-        existing.add(dest.slice(dest.lastIndexOf('/') + 1))
+        await api.fileOp.stat(alias, item.dest)
+        existing.add(name)
       } catch { /* absent — the exec will report anything real */ }
     }))
     return classifyDropTargets(sources, intoDir, existing)
@@ -2560,14 +2563,17 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     const plan = await planDropTargets(clip.paths, intoDir)
     const failed: string[] = plan.intoSelf.map(source => `${source}: ${t('files.pasteIntoSelf')}`)
     let toRun = plan.ready
+    let conflictSkipped = 0
     if (plan.conflicts.length > 0) {
       const choice = await confirmDropConflicts(plan)
       if (choice === undefined) return
       if (choice === 'overwrite') toRun = [...plan.ready, ...plan.conflicts]
+      else conflictSkipped = plan.conflicts.length
     }
-    const skippedNote = plan.selfSkipped.length > 0
-      ? t('files.dropSelfSkipped').replace('{count}', String(plan.selfSkipped.length))
-      : undefined
+    const skippedParts: string[] = []
+    if (plan.selfSkipped.length > 0) skippedParts.push(t('files.dropSelfSkipped').replace('{count}', String(plan.selfSkipped.length)))
+    if (conflictSkipped > 0) skippedParts.push(t('files.dropConflictsSkipped').replace('{count}', String(conflictSkipped)))
+    const skippedNote = skippedParts.length > 0 ? skippedParts.join('\n') : undefined
     if (toRun.length === 0) {
       if (failed.length > 0) toast(failed.join('\n'), true)
       else if (skippedNote !== undefined) toast(skippedNote, false)
@@ -2626,14 +2632,17 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     const plan = await planDropTargets(sources, intoDir)
     const failed: string[] = plan.intoSelf.map(source => `${baseName(source)}: ${t('files.moveIntoSelf')}`)
     let toRun = plan.ready
+    let conflictSkipped = 0
     if (plan.conflicts.length > 0) {
       const choice = await confirmDropConflicts(plan)
       if (choice === undefined) return
       if (choice === 'overwrite') toRun = [...plan.ready, ...plan.conflicts]
+      else conflictSkipped = plan.conflicts.length
     }
-    const skippedNote = plan.selfSkipped.length > 0
-      ? t('files.dropSelfSkipped').replace('{count}', String(plan.selfSkipped.length))
-      : undefined
+    const skippedParts: string[] = []
+    if (plan.selfSkipped.length > 0) skippedParts.push(t('files.dropSelfSkipped').replace('{count}', String(plan.selfSkipped.length)))
+    if (conflictSkipped > 0) skippedParts.push(t('files.dropConflictsSkipped').replace('{count}', String(conflictSkipped)))
+    const skippedNote = skippedParts.length > 0 ? skippedParts.join('\n') : undefined
     if (toRun.length === 0) {
       if (failed.length > 0) toast(failed.join('\n'), true)
       else if (skippedNote !== undefined) toast(skippedNote, false)
