@@ -39,6 +39,9 @@ import {
 } from './api.ts'
 import { DEFAULT_GIT_TIMEOUT_MS } from '../timeouts.ts'
 import { normalizeRepoSubdir, repoSubdirOf, repoWorkdir } from '../git-ops.ts'
+
+/** Encoded repo choice prefix (`rootId:subDir`); declared early because module-init snapshot building already decodes. */
+const REPO_CHOICE_RE = /^([A-Za-z0-9_-]+):([\s\S]*)$/
 import { buildDiffModel } from './scm/diff-model.ts'
 import type { ChangeMark, ChangeSet } from './vsc/change-marks.ts'
 import { changeSetFromDiff, diffNoticeKey, noticeOfDiff, type DiffNotice } from './changes/diff-outcome.ts'
@@ -235,6 +238,10 @@ interface State {
   repoRoot: string | undefined
   /** Workspace-relative directory git runs in ('' = the workspace root). */
   repoSubdir: string
+  /** Alias-spelled cwd of the followed session (multi-root SCM following). */
+  sessionAliasPath?: string
+  /** Manual SCM root override; unset = follow session root, else primary. */
+  scmRootOverride?: string
   repoMissing: boolean
   gitBusy: boolean
   gitError: string | undefined
@@ -508,7 +515,10 @@ export function readRepoSubdir(workspaceId: string): string {
     const saved: unknown = JSON.parse(raw)
     if (typeof saved !== 'object' || saved === null) return ''
     const value = (saved as Record<string, unknown>)[workspaceId]
-    return typeof value === 'string' ? normalizeRepoSubdir(value) : ''
+    if (typeof value !== 'string') return ''
+    // Encoded multi-root choices (`rootId:subDir`) pass through verbatim;
+    // legacy plain subdirs keep their historical normalization.
+    return REPO_CHOICE_RE.test(value) ? value : normalizeRepoSubdir(value)
   } catch {
     return ''
   }
@@ -663,8 +673,14 @@ export interface ExplorerValue {
   repoRoot: string | undefined
   /** Workspace-relative directory git runs in ('' = the workspace root). */
   repoSubdir: string
-  /** Absolute directory git runs in (workspace root + repoSubdir). */
+  /** Absolute directory git runs in (choice root + repoSubdir). */
   repoWorkdir: string
+  /** Root owning the current repository choice. */
+  repoRootId: string
+  /** Active SCM browsing root (override, else session root, else primary). */
+  scmRoot: RemoteRootRef
+  /** Point the picker/SCM browsing at another root of the workspace. */
+  setScmRoot: (rootId: string) => void
   repoMissing: boolean
   status: GitStatusDetail | undefined
   buckets: StatusBuckets
@@ -879,8 +895,10 @@ function build(): ExplorerValue {
     root: workspace?.remotePath ?? '',
     roots: workspace !== undefined ? bindingRoots(workspace) : [],
     repoRoot: state.repoRoot,
-    repoSubdir: state.repoSubdir,
-    repoWorkdir: repoWorkdir(workspace?.remotePath ?? '', state.repoSubdir),
+    repoSubdir: decodeRepoChoice(workspace, state.repoSubdir).subdir,
+    repoRootId: decodeRepoChoice(workspace, state.repoSubdir).root.id,
+    scmRoot: activeScmRoot(workspace, state.sessionAliasPath, workspace !== undefined ? state.routing.aliasRoots[workspace.id] : undefined, state.scmRootOverride),
+    repoWorkdir: repoWorkdir(decodeRepoChoice(workspace, state.repoSubdir).root.path, decodeRepoChoice(workspace, state.repoSubdir).subdir),
     repoMissing: state.repoMissing,
     status: state.status,
     buckets: views.buckets,
@@ -911,6 +929,7 @@ function build(): ExplorerValue {
     focusCommit,
     selectWorkspace,
     setRepoSubdir,
+    setScmRoot,
     discoverRepos,
     refreshAll,
     refreshGit,
@@ -1113,14 +1132,104 @@ export function repoRelative(repoRoot: string | undefined, fullPath: string): st
   return ''
 }
 
+const legacyRootsCache = new WeakMap<RemoteWorkspaceBinding, RemoteRootRef[]>()
+
 /** A binding's roots with the legacy single-path fallback (pre-roots records and fakes). */
 export function bindingRoots(binding: RemoteWorkspaceBinding): RemoteRootRef[] {
   if (binding.roots?.length) return binding.roots
-  return typeof binding.remotePath === 'string' && binding.remotePath.startsWith('/')
+  const cached = legacyRootsCache.get(binding)
+  if (cached !== undefined) return cached
+  const roots = typeof binding.remotePath === 'string' && binding.remotePath.startsWith('/')
     ? [{ id: 'main', path: binding.remotePath }]
     : []
+  legacyRootsCache.set(binding, roots)
+  return roots
 }
 
+/**
+ * Whether a session belongs to the viewed binding: its workspace alias path
+ * matches the binding's primary alias dir or any root alias dir. Shared by
+ * the explorer and editor chat gates so the rule cannot drift between them.
+ */
+function sameAliasDir(left: string, right: string): boolean {
+  const norm = (value: string): string => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  return norm(left) === norm(right)
+}
+
+export function sessionMatchesBinding(
+  routing: RemoteRoutingStatus,
+  workspace: RemoteWorkspaceBinding | undefined,
+  sessionWorkspacePath: string | undefined,
+): boolean {
+  if (workspace === undefined || sessionWorkspacePath === undefined) return false
+  const primary = routing.aliasPaths[workspace.id]
+  if (primary !== undefined && sameAliasDir(sessionWorkspacePath, primary)) return true
+  return Object.values(routing.aliasRoots[workspace.id] ?? {}).some(aliasDir => sameAliasDir(sessionWorkspacePath, aliasDir))
+}
+
+/**
+ * Decode a persisted repo choice. New writes encode `rootId:subDir` so a
+ * choice survives roots being added around it; legacy plain subdirs decode
+ * as the primary root (their historical meaning).
+ */
+export function decodeRepoChoice(
+  binding: RemoteWorkspaceBinding | undefined,
+  encoded: string,
+): { root: RemoteRootRef; subdir: string } {
+  const roots = binding !== undefined ? bindingRoots(binding) : []
+  const primary = roots[0] ?? { id: 'main', path: binding?.remotePath ?? '' }
+  const match = REPO_CHOICE_RE.exec(encoded)
+  if (match) {
+    const root = roots.find(candidate => candidate.id === match[1])
+    if (root !== undefined) return { root, subdir: normalizeRepoSubdir(match[2] ?? '') }
+  }
+  return { root: primary, subdir: normalizeRepoSubdir(encoded) }
+}
+
+/** Canonical encoded repo choice ('' = legacy primary-root default). */
+export function encodeRepoChoice(rootId: string, subdir: string): string {
+  const clean = normalizeRepoSubdir(subdir)
+  return rootId === 'main' && clean === '' ? '' : `${rootId}:${clean}`
+}
+
+/**
+ * The root a session alias path belongs to: the root whose materialized
+ * alias dir equals or contains it. Host-local spelling comparison mirrors
+ * composer.sameLocalDir (separators + case normalized).
+ */
+export function rootForSessionAliasPath(
+  roots: readonly RemoteRootRef[],
+  aliasRootsForBinding: Record<string, string> | undefined,
+  sessionAliasPath: string | undefined,
+): RemoteRootRef | undefined {
+  if (sessionAliasPath === undefined || aliasRootsForBinding === undefined) return undefined
+  const norm = (value: string): string => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  const target = norm(sessionAliasPath)
+  for (const root of roots) {
+    const aliasDir = aliasRootsForBinding[root.id]
+    if (aliasDir === undefined) continue
+    const base = norm(aliasDir)
+    if (target === base || target.startsWith(`${base}/`)) return root
+  }
+  return undefined
+}
+
+/** Active SCM browsing root: manual override, else the session's root, else primary. */
+export function activeScmRoot(
+  binding: RemoteWorkspaceBinding | undefined,
+  sessionAliasPath: string | undefined,
+  aliasRootsForBinding: Record<string, string> | undefined,
+  override: string | undefined,
+): RemoteRootRef {
+  const roots = binding !== undefined ? bindingRoots(binding) : []
+  if (override !== undefined) {
+    const chosen = roots.find(root => root.id === override)
+    if (chosen !== undefined) return chosen
+  }
+  return rootForSessionAliasPath(roots, aliasRootsForBinding, sessionAliasPath)
+    ?? roots[0]
+    ?? { id: 'main', path: binding?.remotePath ?? '' }
+}
 function currentWorkspace(): RemoteWorkspaceBinding | undefined {
   return state.workspaces.find(item => item.id === state.workspaceId) ?? state.workspaces[0]
 }
@@ -2254,14 +2363,35 @@ export function activeEditorTabId(): string | undefined {
  * git only answers for the directory it is run in, so the choice is persisted
  * per binding and re-resolved on every refresh.
  */
+/** Point the SCM browsing root at another root of the workspace (choice unchanged until a pick). */
+export function setScmRoot(rootId: string): void {
+  if (state.scmRootOverride === rootId) return
+  patch({ scmRootOverride: rootId })
+}
+
+/** Record the followed session's alias-spelled cwd (drives SCM root following). */
+export function setSessionAliasPath(path: string | undefined): void {
+  if (state.sessionAliasPath === path) return
+  patch({ sessionAliasPath: path })
+}
+
 export async function setRepoSubdir(subdir: string): Promise<void> {
   const { workspace, key } = activeBinding()
-  const clean = normalizeRepoSubdir(subdir)
+  // Accept both picker-encoded choices (`rootId:subDir`) and plain subdirs
+  // relative to the active browsing root; store canonically encoded.
+  const roots = workspace !== undefined ? bindingRoots(workspace) : []
+  const active = activeScmRoot(workspace, state.sessionAliasPath, workspace !== undefined ? state.routing.aliasRoots[workspace.id] : undefined, state.scmRootOverride)
+  const match = REPO_CHOICE_RE.exec(subdir)
+  const encoded = match && roots.some(root => root.id === match[1])
+    ? encodeRepoChoice(match[1] as string, match[2] ?? '')
+    : encodeRepoChoice(active.id, subdir)
+  const clean = encoded
   if (workspace !== undefined) writeRepoSubdir(key, clean)
   // Pointing git at another DIRECTORY of the workspace is a switch like any
   // other: a directory that was read before paints its cached slice at once, and
   // the read below replaces it. A directory never read clears the slice, exactly
   // like before (`cachedGitSlice` reads the persisted choice, just written).
+  patch({ scmRootOverride: decodeRepoChoice(workspace, clean).root.id })
   adoptCachedGit(key)
   await refreshGit('fresh')
 }
@@ -2270,10 +2400,15 @@ export async function setRepoSubdir(subdir: string): Promise<void> {
 export async function discoverRepos(): Promise<string[]> {
   const workspace = currentWorkspace()
   if (workspace === undefined) return []
-  const found = await findRepos(workspace.alias, workspace.remotePath)
-  return found
-    .map(dir => repoSubdirOf(workspace.remotePath, dir))
-    .filter((dir): dir is string => dir !== undefined)
+  const out: string[] = []
+  for (const root of bindingRoots(workspace)) {
+    const found = await findRepos(workspace.alias, root.path)
+    for (const dir of found) {
+      const subdir = repoSubdirOf(root.path, dir)
+      if (subdir !== undefined) out.push(encodeRepoChoice(root.id, subdir))
+    }
+  }
+  return out
 }
 
 /**

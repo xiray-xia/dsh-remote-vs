@@ -338,7 +338,7 @@ export class RemoteWorlds {
     // primary from remotePath; a corrupt record with neither stays rootless
     // so GET aliasRoots never advertises an unroutable dir.
     const stored = Array.isArray(binding.roots)
-      ? binding.roots.filter(root => typeof root?.id === 'string' && typeof root?.path === 'string')
+      ? binding.roots.filter(root => typeof root?.id === 'string' && root.id !== '' && typeof root?.path === 'string' && root.path !== '')
       : []
     const roots = stored.length > 0
       ? stored

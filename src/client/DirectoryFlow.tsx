@@ -399,7 +399,7 @@ function RemoteLeg(props: {
 }
 
 function DirectoryFlowShell(props: DirectoryFlowOwnerProps & DirectoryFlowInjected & {
-  renderRemote: (finish: (path: string) => void, t: (k: string) => string) => ReactNode
+  renderRemote: (finish: (path: string) => void, t: (k: string) => string, epoch: number) => ReactNode
 }): ReactNode {
   const [t] = useState(() => makeT(detectLang()))
   const [tab, setTab] = useState<'local' | 'remote'>('local')
@@ -537,7 +537,7 @@ function DirectoryFlowShell(props: DirectoryFlowOwnerProps & DirectoryFlowInject
         <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
           {tab === 'local'
             ? <LocalLeg key={`local-${epoch}`} t={t} busy={props.busy} injected={injected} flowEpoch={epochRef} onPicked={finish} />
-            : props.renderRemote(finish, t)}
+            : props.renderRemote(finish, t, epoch)}
         </div>
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 12 }}>
           <Btn onClick={props.onCancel} disabled={props.busy}>{t('hosts.cancel')}</Btn>
@@ -647,7 +647,7 @@ export function RemoteDirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFl
   return (
     <DirectoryFlowShell
       {...props}
-      renderRemote={(finish, t) => <RemoteLeg t={t} busy={props.busy} onPicked={finish} onCancel={props.onCancel} />}
+      renderRemote={(finish, t, epoch) => <RemoteLeg key={`remote-${epoch}`} t={t} busy={props.busy} onPicked={finish} onCancel={props.onCancel} />}
     />
   )
 }
@@ -661,7 +661,7 @@ export function EditDirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlow
   return (
     <DirectoryFlowShell
       {...props}
-      renderRemote={(finish, t) => <MaterializeLeg t={t} busy={props.busy} onPicked={finish} />}
+      renderRemote={(finish, t, epoch) => <MaterializeLeg key={`materialize-${epoch}`} t={t} busy={props.busy} onPicked={finish} />}
     />
   )
 }

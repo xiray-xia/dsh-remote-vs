@@ -337,7 +337,7 @@ export function WorkspaceWizard(props: {
       </Field>
       {!pushed && <div style={{ fontSize: 12, opacity: 0.6, marginBottom: 8 }}>{t('ws.pushFirst')}</div>}
       <Row>
-        <Btn kind="primary" onClick={save} disabled={disabled || !pushed || !wizardPathVerified(pathOk, verifiedAlias, alias) || name.trim() === '' || extraRoots.some(row => row.path.trim() === '' || !row.ok)}>
+        <Btn kind="primary" onClick={save} disabled={disabled || !pushed || !wizardPathVerified(pathOk, verifiedAlias, alias) || name.trim() === '' || extraRoots.some(row => row.path.trim() === '' || !row.ok) || new Set([remotePath.trim(), ...extraRoots.map(row => row.path.trim())].map(p => p.replace(/\/+$/, ''))).size !== extraRoots.length + 1}>
           {busy === 'save' ? t('common.loading') : t('ws.save')}
         </Btn>
         <Btn onClick={props.onCancel} disabled={disabled}>{t('hosts.cancel')}</Btn>

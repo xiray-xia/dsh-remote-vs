@@ -177,6 +177,7 @@ function RootsManager(props: {
   const { t, binding } = props
   const [rows, setRows] = useState(() => bindingRoots(binding).map(root => ({ id: root.id, path: root.path, ok: true })))
   const [pickerRow, setPickerRow] = useState<number | undefined>(undefined)
+  const newRowSeq = useRef(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
 
@@ -192,6 +193,7 @@ function RootsManager(props: {
         setBusy(false)
         setRows(prev => prev.map((row, i) => i === index ? { ...row, ok: entry.isDir } : row))
         if (!entry.isDir) setError(t('ws.notDirectory').replace('{path}', candidate))
+        else setError(undefined)
       },
       (e: unknown) => {
         setBusy(false)
@@ -242,11 +244,11 @@ function RootsManager(props: {
         )
       })}
       <Row>
-        <Btn onClick={() => setRows(prev => [...prev, { id: `new-${prev.length}`, path: '', ok: false }])} disabled={busy || rows.length >= 8}>
+        <Btn onClick={() => setRows(prev => [...prev, { id: `new-${(newRowSeq.current += 1)}`, path: '', ok: false }])} disabled={busy || rows.length >= 8}>
           {t('ws.addRoot')}
         </Btn>
         <span style={{ flex: 1 }} />
-        <Btn kind="primary" onClick={save} disabled={busy || rows.some(row => row.path.trim() === '' || !row.ok)}>
+        <Btn kind="primary" onClick={save} disabled={busy || rows.some(row => row.path.trim() === '' || !row.ok) || new Set(rows.map(row => row.path.trim().replace(/\/+$/, ''))).size !== rows.length}>
           {t('ws.save')}
         </Btn>
         <Btn onClick={props.onClose} disabled={busy}>{t('hosts.cancel')}</Btn>

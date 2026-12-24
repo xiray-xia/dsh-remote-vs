@@ -25,9 +25,9 @@ import { api, noteRemoteWrite, uploadFile } from './api.ts'
 import { downloadsStore, startDownload, startSelectionDownload, type DownloadStatus } from './downloads.ts'
 import { useConnectionStatus, isConnectionFailure, pruneConnections } from './connection.ts'
 import { createDragExpander, type DragExpander } from './drag-expand.ts'
-import { insertRemoteReference, sameLocalDir } from './composer.ts'
+import { insertRemoteReference } from './composer.ts'
 import { ListingRequests } from './listing-requests.ts'
-import { refreshGit, repoRelative, useExplorer } from './store.tsx'
+import { refreshGit, repoRelative, sessionMatchesBinding, useExplorer } from './store.tsx'
 import { revealPlan } from './explorer-reveal.ts'
 import { formatBytes } from './metrics-model.ts'
 import { planUpload, withDroppedDirs, type DroppedFile } from './upload-plan.ts'
@@ -1464,12 +1464,8 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
   const menu = useContextMenu()
 
   const chatTarget = useRemoteChatTarget(store.ctx)
-  const viewedAliasPath = store.workspace !== undefined ? store.aliasPaths[store.workspace.id] : undefined
-  const viewedAliasRoots = store.workspace !== undefined ? Object.values(store.routing.aliasRoots[store.workspace.id] ?? {}) : []
   const chatEnabled = chatTarget.sessionId !== undefined
-    && chatTarget.sessionWorkspacePath !== undefined
-    && (viewedAliasPath !== undefined && sameLocalDir(chatTarget.sessionWorkspacePath, viewedAliasPath)
-      || viewedAliasRoots.some(aliasDir => sameLocalDir(chatTarget.sessionWorkspacePath as string, aliasDir)))
+    && sessionMatchesBinding(store.routing, store.workspace, chatTarget.sessionWorkspacePath)
 
   /**
    * The revision this component's listing traffic is labelled with.
@@ -4016,12 +4012,32 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
           }
           if (row.kind === 'section') {
             const isOpen = sectionOpen(row.rootId)
-            const label = row.path.split('/').filter(Boolean).pop() ?? row.path
+            const segments = row.path.split('/').filter(Boolean)
+            const baseLabel = segments.pop() ?? row.path
+            const label = roots.some(other => other.id !== row.rootId && (other.path.split('/').filter(Boolean).pop() ?? other.path) === baseLabel)
+              ? [...segments.slice(-1), baseLabel].join('/')
+              : baseLabel
             return (
               <button
                 key={`section:${row.rootId}`}
                 type="button"
+                tabIndex={-1}
                 aria-expanded={isOpen}
+                onKeyDown={(e) => {
+                  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+                  e.preventDefault()
+                  const rowsNow = visibleRowsRef.current
+                  const at = rowsNow.findIndex(candidate => candidate.kind === 'section' && candidate.rootId === row.rootId)
+                  if (at < 0) return
+                  let target: string | undefined
+                  if (e.key === 'ArrowDown') {
+                    target = rowsNow.slice(at + 1).find(candidate => candidate.kind === 'entry')?.entry.path
+                  } else {
+                    const before = rowsNow.slice(0, at).filter(candidate => candidate.kind === 'entry')
+                    target = before[before.length - 1]?.entry.path
+                  }
+                  if (target !== undefined) focusRow(target)
+                }}
                 title={row.path}
                 onClick={() => toggleRootSection(row.rootId)}
                 style={{

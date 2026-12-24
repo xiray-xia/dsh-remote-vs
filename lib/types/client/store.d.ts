@@ -238,8 +238,14 @@ export interface ExplorerValue {
     repoRoot: string | undefined;
     /** Workspace-relative directory git runs in ('' = the workspace root). */
     repoSubdir: string;
-    /** Absolute directory git runs in (workspace root + repoSubdir). */
+    /** Absolute directory git runs in (choice root + repoSubdir). */
     repoWorkdir: string;
+    /** Root owning the current repository choice. */
+    repoRootId: string;
+    /** Active SCM browsing root (override, else session root, else primary). */
+    scmRoot: RemoteRootRef;
+    /** Point the picker/SCM browsing at another root of the workspace. */
+    setScmRoot: (rootId: string) => void;
     repoMissing: boolean;
     status: GitStatusDetail | undefined;
     buckets: StatusBuckets;
@@ -465,6 +471,26 @@ export declare function useExplorerSelector<T>(selector: (snapshot: ExplorerValu
 export declare function repoRelative(repoRoot: string | undefined, fullPath: string): string;
 /** A binding's roots with the legacy single-path fallback (pre-roots records and fakes). */
 export declare function bindingRoots(binding: RemoteWorkspaceBinding): RemoteRootRef[];
+export declare function sessionMatchesBinding(routing: RemoteRoutingStatus, workspace: RemoteWorkspaceBinding | undefined, sessionWorkspacePath: string | undefined): boolean;
+/**
+ * Decode a persisted repo choice. New writes encode `rootId:subDir` so a
+ * choice survives roots being added around it; legacy plain subdirs decode
+ * as the primary root (their historical meaning).
+ */
+export declare function decodeRepoChoice(binding: RemoteWorkspaceBinding | undefined, encoded: string): {
+    root: RemoteRootRef;
+    subdir: string;
+};
+/** Canonical encoded repo choice ('' = legacy primary-root default). */
+export declare function encodeRepoChoice(rootId: string, subdir: string): string;
+/**
+ * The root a session alias path belongs to: the root whose materialized
+ * alias dir equals or contains it. Host-local spelling comparison mirrors
+ * composer.sameLocalDir (separators + case normalized).
+ */
+export declare function rootForSessionAliasPath(roots: readonly RemoteRootRef[], aliasRootsForBinding: Record<string, string> | undefined, sessionAliasPath: string | undefined): RemoteRootRef | undefined;
+/** Active SCM browsing root: manual override, else the session's root, else primary. */
+export declare function activeScmRoot(binding: RemoteWorkspaceBinding | undefined, sessionAliasPath: string | undefined, aliasRootsForBinding: Record<string, string> | undefined, override: string | undefined): RemoteRootRef;
 /** Install the context and load hosts/workspaces once per page. */
 export declare function bootstrap(ctx: Context): void;
 export declare function refreshAll(): Promise<void>;
@@ -671,6 +697,10 @@ export declare function activeEditorTabId(): string | undefined;
  * git only answers for the directory it is run in, so the choice is persisted
  * per binding and re-resolved on every refresh.
  */
+/** Point the SCM browsing root at another root of the workspace (choice unchanged until a pick). */
+export declare function setScmRoot(rootId: string): void;
+/** Record the followed session's alias-spelled cwd (drives SCM root following). */
+export declare function setSessionAliasPath(path: string | undefined): void;
 export declare function setRepoSubdir(subdir: string): Promise<void>;
 /** Repositories found under the workspace root (workspace-relative, root first). */
 export declare function discoverRepos(): Promise<string[]>;

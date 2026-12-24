@@ -24,10 +24,10 @@ import { diffText, type TextHunk } from '../changes/text-diff.ts'
 import { CodeEditor, type CodeEditorCaret, type CodeEditorHandle, type CodeEditorViewState } from './CodeEditor.tsx'
 import { ConnectionStatusChip } from './ConnectionStatus.tsx'
 import { isConnectionFailure, useConnectionStatus } from './connection.ts'
-import { sameLocalDir } from './composer.ts'
+
 import { editorViewStateOf, pruneEditorViewStates, registerLiveEditor, rememberEditorViewState } from './live-editor.ts'
 import { useRemoteChatTarget } from './use-remote-chat-target.ts'
-import { useExplorer, gotoChange, markChangeStale, repoRelative, revertActiveTabFile, undoChange, type EditorTab } from './store.tsx'
+import { useExplorer, gotoChange, markChangeStale, repoRelative, revertActiveTabFile, sessionMatchesBinding, undoChange, type EditorTab } from './store.tsx'
 import { blockIdForMark, confirmAllStoredBlocks, isStoredBlockConfirmed, loadConfirmedBlocks, toggleStoredBlock, type ConfirmStorage, type ConfirmedBlocks } from './changes/block-confirm.ts'
 import { changeOriginForTab } from './changes/undo-target.ts'
 import { openChangeActionsAt } from './changes/undo-affordance.ts'
@@ -429,12 +429,8 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
     Math.max(0, Math.min(activeTab?.activeHunk ?? 0, Math.max(0, changeHunks.length - 1)))
   ]
   const chat = useRemoteChatTarget(store.ctx)
-  const viewedAliasPath = store.workspace !== undefined ? store.aliasPaths[store.workspace.id] : undefined
-  const viewedAliasRoots = store.workspace !== undefined ? Object.values(store.routing.aliasRoots[store.workspace.id] ?? {}) : []
   const chatEnabled = chat.sessionId !== undefined
-    && chat.sessionWorkspacePath !== undefined
-    && (viewedAliasPath !== undefined && sameLocalDir(chat.sessionWorkspacePath, viewedAliasPath)
-      || viewedAliasRoots.some(aliasDir => sameLocalDir(chat.sessionWorkspacePath as string, aliasDir)))
+    && sessionMatchesBinding(store.routing, store.workspace, chat.sessionWorkspacePath)
   /**
    * The link to this workspace's host is down.
    *
