@@ -2402,6 +2402,40 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
         writeJson(res, 200, { ok: true })
       },
     },
+    // ------------------------------------- materialize loose root
+    // The native Edit-workspace dialog's directory flow (dialogs hole) picks
+    // a remote directory without creating a binding: materialize an unowned
+    // alias dir + sidecar record, hand the path back, and let the next
+    // syncWorkspaces adopt it into whichever binding's workspace saved it.
+    {
+      kind: 'exact',
+      path: REMOTE_API.materializeRoot,
+      handler: async (req, res) => {
+        if (!isLoopbackRequest(req)) {
+          writeJson(res, 403, { error: 'forbidden: loopback-only' })
+          return
+        }
+        if ((req.method ?? 'GET') !== 'POST') {
+          writeJson(res, 405, { error: `method not allowed: ${req.method ?? 'GET'}` })
+          return
+        }
+        const read = await readBodyOrError<Record<string, unknown>>(req, res, { objectOnly: true })
+        if (!read.ok) return
+        const alias = typeof read.body?.alias === 'string' ? read.body.alias : ''
+        const remotePath = typeof read.body?.remotePath === 'string' ? read.body.remotePath : ''
+        if (alias === '' || remotePath === '') {
+          writeJson(res, 400, { error: 'materialize-root requires { alias, remotePath }' })
+          return
+        }
+        try {
+          const materialized = worlds.materializeLooseRoot(alias, remotePath)
+          writeJson(res, 201, { aliasPath: materialized.aliasPath, dirName: materialized.dirName })
+        } catch (error) {
+          if (isStoreError(error)) writeStoreError(res, error)
+          else writeJson(res, 400, { error: error instanceof Error ? error.message : String(error) })
+        }
+      },
+    },
     // ------------------------------------- session cwd (click resolution)
     // A file reference the model prints is usually relative to the directory
     // the model actually worked in, while DSH resolves the click against the

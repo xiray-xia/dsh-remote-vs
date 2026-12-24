@@ -1291,6 +1291,9 @@ export const api = {
   getWorkspaces: () => call<{ workspaces: RemoteWorkspaceBinding[] } & RemoteRoutingStatus & RemotePluginMeta>(REMOTE_API.workspaces),
   createWorkspace: (payload: { name: string; alias: string; remotePath: string; roots?: string[] }) =>
     call<{ workspace: RemoteWorkspaceBinding; aliasPath: string; aliasRoots?: Record<string, string> }>(REMOTE_API.workspaces, { method: 'POST', body: JSON.stringify(payload) }),
+  /** Materialize an unowned alias dir for a remote directory (Edit-workspace dialog flow). */
+  materializeRoot: (alias: string, remotePath: string) =>
+    call<{ aliasPath: string; dirName: string }>(REMOTE_API.materializeRoot, { method: 'POST', body: JSON.stringify({ alias, remotePath }) }),
   /** Replace a binding's root list (primary first and immutable). */
   updateWorkspaceRoots: (id: string, roots: string[]) =>
     call<{ workspace: RemoteWorkspaceBinding; aliasRoots?: Record<string, string> }>(REMOTE_API.workspaces, { method: 'PATCH', body: JSON.stringify({ id, roots }) }),

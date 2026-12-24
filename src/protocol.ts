@@ -59,6 +59,8 @@ export const REMOTE_API = {
   /** Compress a selection into a `.tar.gz`, or extract one, on the remote host. */
   archive: '/api/dsh-remote/archive',
   workspaces: '/api/dsh-remote/workspaces',
+  /** Materialize an unowned alias dir for the native Edit-workspace dialog flow. */
+  materializeRoot: '/api/dsh-remote/materialize-root',
   deploy: '/api/dsh-remote/deploy',
   importSshConfig: '/api/dsh-remote/import-ssh-config',
   importDshSsh: '/api/dsh-remote/import-dsh-ssh',

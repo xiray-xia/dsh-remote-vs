@@ -168,10 +168,15 @@ function workspaceMappingText(worlds: RemoteWorlds, store: RemoteStore, cwd: str
   const host = entry !== undefined
     ? `${route.alias} (${entry.user}@${entry.host}:${entry.port})`
     : `${route.alias} (host entry missing)`
+  const bindingForRoots = store.listWorkspaces().find(item => item.id === route.id)
+  const allRoots = bindingForRoots !== undefined ? worlds.rootsOf(bindingForRoots) : []
+  const rootsLine = allRoots.length > 1
+    ? `- remote roots: ${allRoots.map(root => root.id === route.rootId ? `${root.path} (current)` : root.path).join(', ')}`
+    : `- remote root: ${route.remotePath}`
   return [
     `Remote workspace (transparent execution ON): session cwd ${route.aliasPath} is an empty local alias; tools resolve here:`,
     `- host: ${host}`,
-    `- remote root: ${route.remotePath}`,
+    rootsLine,
     'Relative paths and POSIX absolutes run on the remote host; the alias dir holds no real files.',
     // Clickable file references resolve against the workspace root, so a path
     // quoted relative to the model's CURRENT directory misses by whatever

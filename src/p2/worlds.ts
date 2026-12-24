@@ -7,7 +7,8 @@
  * back silently: unknown sessions stay local (system callers), tombstoned
  * aliases throw, everything else follows the alias map.
  */
-import { mkdirSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync } from 'node:fs'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -17,7 +18,7 @@ import type { ConfinedArgv, SandboxExecutionPolicy } from '@deepseek-ai/dsh-sand
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import type {} from '@deepseek-ai/dsh-workspace'
-import type { RemoteStore } from '../store.ts'
+import { validateRootPaths, type RemoteStore } from '../store.ts'
 import type { RemotePool } from '../pool.ts'
 import { EXPECTED_HELPER_PROTOCOL, HELPER_PLATFORMS, HELPER_VERSION_RE, deployFailure, listPtcHelpers, probe, protocolOfStoredHelper, pushPipeline, type PushReport } from '../deploy.ts'
 import { pushHostNotice } from '../notices.ts'
@@ -33,7 +34,7 @@ export type RoutingMode = 'off' | 'shadow' | 'enforce'
 
 export type WorldRoute =
   | { kind: 'local' }
-  | { kind: 'remote'; id: string; alias: string; aliasPath: string; remotePath: string }
+  | { kind: 'remote'; id: string; alias: string; aliasPath: string; remotePath: string; rootId: string }
 
 /**
  * The binding a Remote-PTC run was resolved to, carried from resolve() to the
@@ -216,6 +217,25 @@ function raceSignal<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
   })
 }
 
+/** Structural view of the host workspace registry (soft-read; see syncWorkspaces). */
+interface WorkspaceRegistryLike {
+  resolveByPath(path: string): Promise<unknown>
+  create(path: string, title?: string): Promise<unknown>
+  list?(): readonly NativeWorkspaceRecord[]
+  environments?: {
+    mainDirectory(id: string): string
+    get?(id: string): { resources?: readonly { kind?: string; path?: string }[] } | undefined
+    setResources?(id: string, resources: readonly { kind: 'dir'; path: string }[]): Promise<unknown>
+  }
+}
+
+interface NativeWorkspaceRecord {
+  id: unknown
+  path?: string
+  defaultEnvironmentId?: string
+  title?: string
+}
+
 export class RemoteWorlds {
   private readonly rpcs = new Map<string, Promise<RpcConnection>>()
   /**
@@ -249,6 +269,7 @@ export class RemoteWorlds {
    * `syncWorkspaces()`. DSH reports a sidebar workspace deletion by its own id,
    * which carries no path, so this is the only way back to the binding.
    */
+  /** Native workspace id -> owning binding id (legacy builds stored the main path; forgetNativeWorkspace tolerates both). */
   private readonly nativeWorkspaces = new Map<string, string>()
   private readonly fsReady = new Map<string, FsView>()
   private readonly procs = new Map<string, SshProcRuntime>()
@@ -282,9 +303,38 @@ export class RemoteWorlds {
       : join(aliasRoot(), `${bindingId}~${rootId}`)
   }
 
+  /**
+   * Materialize an unowned alias dir for one remote directory and record
+   * the loose-root sidecar. Used by the native Edit-workspace dialog flow:
+   * the occupant hands the returned path back to the host dialog, the dialog
+   * saves it into the workspace environment, and the next syncWorkspaces
+   * adopts it into the owning binding (see adoptLooseRoots). Throws on an
+   * unknown alias or a non-absolute remote path.
+   */
+  materializeLooseRoot(alias: string, remotePath: string): { dirName: string; aliasPath: string } {
+    const [path] = validateRootPaths([remotePath])
+    if (this.deps.store.get(alias) === undefined) throw new Error(`unknown host alias: ${alias}`)
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const dirName = `loose-${randomUUID().slice(0, 8)}`
+      const aliasPath = join(aliasRoot(), dirName)
+      if (existsSync(aliasPath)) continue
+      mkdirSync(aliasPath, { recursive: true })
+      this.deps.store.recordLooseRoot(dirName, alias, path as string)
+      return { dirName, aliasPath }
+    }
+    throw new Error('cannot allocate a loose alias dir name')
+  }
+
   /** Every root of one binding with its alias dir (primary first). */
   rootsOf(binding: RemoteWorkspaceBinding): { id: string; path: string; aliasPath: string }[] {
-    const roots = binding.roots?.length ? binding.roots : [{ id: 'main', path: binding.remotePath }]
+    // Legacy in-memory bindings (fakes, pre-roots records) synthesize the
+    // primary from remotePath; a corrupt record with neither stays rootless
+    // so GET aliasRoots never advertises an unroutable dir.
+    const roots = binding.roots?.length
+      ? binding.roots
+      : binding.remotePath.startsWith('/')
+        ? [{ id: 'main', path: binding.remotePath }]
+        : []
     return roots.map(root => ({ id: root.id, path: root.path, aliasPath: this.aliasPathFor(binding.id, root.id) }))
   }
 
@@ -358,22 +408,23 @@ export class RemoteWorlds {
     return target === dir || target.startsWith(dir === '/' ? '/' : `${dir}/`)
   }
 
-  private aliasFor(dir: string): RemoteWorkspaceBinding | undefined {
-    let bestAlias: { binding: RemoteWorkspaceBinding; length: number } | undefined
-    const byRemotePath: { binding: RemoteWorkspaceBinding; length: number }[] = []
+  private aliasFor(dir: string): { binding: RemoteWorkspaceBinding; rootId: string } | undefined {
+    let bestAlias: { binding: RemoteWorkspaceBinding; rootId: string; length: number } | undefined
+    const byRemotePath: { binding: RemoteWorkspaceBinding; rootId: string; length: number }[] = []
     for (const binding of this.deps.store.listWorkspaces()) {
-      const aliasPath = this.aliasPathFor(binding.id)
-      if (this.containsOrIs(aliasPath, dir)) {
-        if (bestAlias === undefined || aliasPath.length > bestAlias.length) {
-          bestAlias = { binding, length: aliasPath.length }
+      for (const root of this.rootsOf(binding)) {
+        if (this.containsOrIs(root.aliasPath, dir)) {
+          if (bestAlias === undefined || root.aliasPath.length > bestAlias.length) {
+            bestAlias = { binding, rootId: root.id, length: root.aliasPath.length }
+          }
+          continue
         }
-        continue
-      }
-      if (this.containsRemote(binding.remotePath, dir)) {
-        byRemotePath.push({ binding, length: binding.remotePath.length })
+        if (this.containsRemote(root.path, dir)) {
+          byRemotePath.push({ binding, rootId: root.id, length: root.path.length })
+        }
       }
     }
-    if (bestAlias !== undefined) return bestAlias.binding
+    if (bestAlias !== undefined) return { binding: bestAlias.binding, rootId: bestAlias.rootId }
     if (byRemotePath.length === 0) return undefined
     const longest = Math.max(...byRemotePath.map(candidate => candidate.length))
     const top = byRemotePath.filter(candidate => candidate.length === longest)
@@ -406,9 +457,18 @@ export class RemoteWorlds {
       : byRemotePath.find(candidate => candidate.binding.id === bound.id)
     if (bound !== undefined && boundCandidate !== undefined
       && (top.length === 1 || top.some(candidate => candidate.binding.id === bound.id))) {
-      return boundCandidate.binding
+      const winner = top.find(candidate => candidate.binding.id === bound.id) ?? boundCandidate
+      return { binding: winner.binding, rootId: winner.rootId }
     }
-    return top.length === 1 ? top[0]?.binding : undefined
+    // Winner uniqueness is per BINDING: several roots of one binding in the
+    // top set (only possible with a legacy/nested store file) still name one
+    // world; the same length across different bindings stays ambiguous.
+    const topBindingIds = new Set(top.map(candidate => candidate.binding.id))
+    if (topBindingIds.size === 1) {
+      const winner = top[0]
+      return winner === undefined ? undefined : { binding: winner.binding, rootId: winner.rootId }
+    }
+    return undefined
   }
 
   private tombstoneFor(dir: string): string | undefined {
@@ -418,14 +478,19 @@ export class RemoteWorlds {
   /** Route one directory (a session cwd): local, remote, or tombstone-throw. */
   routeDir(dir: string | undefined): WorldRoute {
     if (dir === undefined || dir.trim() === '') return { kind: 'local' }
-    const binding = this.aliasFor(dir)
-    if (binding !== undefined) {
-      return {
-        kind: 'remote',
-        id: binding.id,
-        alias: binding.alias,
-        aliasPath: this.aliasPathFor(binding.id),
-        remotePath: binding.remotePath,
+    const hit = this.aliasFor(dir)
+    if (hit !== undefined) {
+      const root = this.rootsOf(hit.binding).find(candidate => candidate.id === hit.rootId)
+        ?? this.rootsOf(hit.binding)[0]
+      if (root !== undefined) {
+        return {
+          kind: 'remote',
+          id: hit.binding.id,
+          alias: hit.binding.alias,
+          aliasPath: root.aliasPath,
+          remotePath: root.path,
+          rootId: root.id,
+        }
       }
     }
     const tomb = this.tombstoneFor(dir)
@@ -758,18 +823,12 @@ export class RemoteWorlds {
     // Soft read: at boot the registry may not be ready yet (it waits for
     // session persistence) — mkdir still runs, registry entries retry on the
     // next sync (every workspaces GET/POST re-runs this; the GUI always GETs).
-    const registry = this.ctx.get('workspaceRegistry') as
-      | {
-        resolveByPath(path: string): Promise<unknown>
-        create(path: string, title?: string): Promise<unknown>
-        list?(): readonly { id: unknown; path?: string; defaultEnvironmentId?: string; title?: string }[]
-        environments?: { mainDirectory(id: string): string }
-      }
-      | undefined
+    const registry = this.ctx.get('workspaceRegistry') as WorkspaceRegistryLike | undefined
     for (const binding of bindings) {
+      const roots = this.rootsOf(binding)
       const aliasPath = this.aliasPathFor(binding.id)
       try {
-        mkdirSync(aliasPath, { recursive: true })
+        for (const root of roots) mkdirSync(root.aliasPath, { recursive: true })
       } catch (error) {
         // Per-binding loud + continue: one bad binding must neither abort the
         // whole sync nor fail silently (2026-10-13: a swallowed mkdir failure
@@ -783,9 +842,12 @@ export class RemoteWorlds {
       }
       if (registry === undefined) continue
       try {
-        const existing = await registry.resolveByPath(aliasPath) as
-          | { title?: string; setTitle?: (title: string) => Promise<unknown> }
+        let existing = await registry.resolveByPath(aliasPath) as
+          | { title?: string; setTitle?: (title: string) => Promise<unknown>; defaultEnvironmentId?: string }
           | undefined
+        // The primary folder may have been demoted in the native Edit dialog;
+        // the record is still ours when any of its folders is our primary alias.
+        if (existing === undefined) existing = this.findRecordByFolder(registry, aliasPath)
         const desired = workspaceTitle(binding)
         if (existing !== undefined) {
           // DISPLAY ONLY: the registry resolves workspaces by canonical PATH
@@ -797,9 +859,11 @@ export class RemoteWorlds {
           if (desired !== existing.title && existing.title === legacyWorkspaceTitle(binding) && typeof existing.setTitle === 'function') {
             await existing.setTitle(desired)
           }
+          await this.reconcileRootResources(registry, binding, existing.defaultEnvironmentId)
           continue
         }
-        await registry.create(aliasPath, desired)
+        const created = await registry.create(aliasPath, desired) as { defaultEnvironmentId?: string } | undefined
+        await this.reconcileRootResources(registry, binding, created?.defaultEnvironmentId)
       } catch (error) {
         try {
           this.ctx.logger.warn(`[remote-vs] workspace registration failed for ${aliasPath}: ${error instanceof Error ? error.message : String(error)}`)
@@ -808,12 +872,17 @@ export class RemoteWorlds {
         }
       }
     }
-    // Remember which NATIVE Workspace record stands for which alias dir. This
+    // Remember which binding each NATIVE Workspace record stands for. This
     // is the reverse mapping the deletion cascade needs: DSH reports a native
-    // workspace deletion by its own id, which is not our binding id.
+    // workspace deletion by its own id, which is not our binding id. A record
+    // is ours when its MAIN folder is any root's alias dir of a binding
+    // (the primary normally, but a demoted primary still resolves via the
+    // other roots). Records under the alias root with no owner keep the
+    // legacy path value so forgetNativeWorkspace can still apply its
+    // basename rule for records indexed before owners were tracked.
     this.nativeWorkspaces.clear()
     if (registry === undefined || typeof registry.list !== 'function') return
-    let registered: readonly { id: unknown; path?: string; defaultEnvironmentId?: string }[]
+    let registered: readonly NativeWorkspaceRecord[]
     try {
       registered = registry.list()
     } catch {
@@ -821,16 +890,128 @@ export class RemoteWorlds {
     }
     for (const workspace of registered) {
       try {
-        // 0.4.0-alpha.1: Workspace.path is gone — the main directory now
-        // lives on the workspace's default environment. Fall back to the
-        // legacy field so an older host still indexes (soft read).
-        const path = workspace.defaultEnvironmentId !== undefined
-          ? registry.environments?.mainDirectory(workspace.defaultEnvironmentId) ?? workspace.path
-          : workspace.path
+        const path = this.workspaceMainPath(registry, workspace)
         if (path === undefined || !this.contains(aliasRoot(), path)) continue
-        this.nativeWorkspaces.set(String(workspace.id), path)
+        const owner = bindings.find(binding => this.rootsOf(binding).some(root => this.same(root.aliasPath, path)))
+        this.nativeWorkspaces.set(String(workspace.id), owner?.id ?? path)
       } catch {
         // Ignore one unreadable record; the rest still index.
+      }
+    }
+    try {
+      await this.adoptLooseRoots(registry, bindings, registered)
+    } catch (error) {
+      try {
+        this.ctx.logger.warn(`[remote-vs] loose root adoption failed: ${error instanceof Error ? error.message : String(error)}`)
+      } catch {
+        // A throwing logger must not mask the failure it was reporting.
+      }
+    }
+  }
+
+  /** Main folder of a native record: default environment on 0.4.0+, legacy `path` before. */
+  private workspaceMainPath(registry: WorkspaceRegistryLike, record: NativeWorkspaceRecord): string | undefined {
+    return record.defaultEnvironmentId !== undefined
+      ? registry.environments?.mainDirectory(record.defaultEnvironmentId) ?? record.path
+      : record.path
+  }
+
+  /** The record whose default environment lists `aliasPath` among its folders, if any. */
+  private findRecordByFolder(
+    registry: WorkspaceRegistryLike,
+    aliasPath: string,
+  ): { title?: string; setTitle?: (title: string) => Promise<unknown>; defaultEnvironmentId?: string } | undefined {
+    if (typeof registry.list !== 'function' || registry.environments?.get === undefined) return undefined
+    for (const record of registry.list()) {
+      if (record.defaultEnvironmentId === undefined) continue
+      const resources = registry.environments.get(record.defaultEnvironmentId)?.resources ?? []
+      if (resources.some(resource => resource.path !== undefined && this.same(resource.path, aliasPath))) {
+        return record as { title?: string; setTitle?: (title: string) => Promise<unknown>; defaultEnvironmentId?: string }
+      }
+    }
+    return undefined
+  }
+
+  /**
+   * Align a native workspace's folder list with the binding's roots. Managed
+   * folders (under the alias root) are owned by the binding and rewritten to
+   * exactly its roots, primary first; folders outside the alias root are the
+   * user's own additions (native Edit dialog) and are preserved after them.
+   * A no-op when already aligned, and on hosts without the environments face.
+   */
+  private async reconcileRootResources(
+    registry: WorkspaceRegistryLike,
+    binding: RemoteWorkspaceBinding,
+    envId: string | undefined,
+  ): Promise<void> {
+    const environments = registry.environments
+    if (envId === undefined || environments?.setResources === undefined) return
+    const desired = this.rootsOf(binding).map(root => root.aliasPath)
+    const current = (environments.get?.(envId)?.resources ?? [])
+      .filter(resource => (resource.kind === undefined || resource.kind === 'dir') && typeof resource.path === 'string')
+      .map(resource => resource.path as string)
+    // Loose (sidecar-recorded) dirs survive reconcile too: adoption runs
+    // after this pass and claims them into `desired` on the next sync.
+    const looseDirs = new Set(Object.keys(this.deps.store.listLooseRoots()).map(name => join(aliasRoot(), name)))
+    const preserved = current.filter(path => !this.contains(aliasRoot(), path) || looseDirs.has(path))
+    const merged = [...desired, ...preserved.filter(path => !desired.includes(path))]
+    if (merged.length === current.length && merged.every((path, index) => this.same(path, current[index] as string))) return
+    await environments.setResources(envId, merged.map(path => ({ kind: 'dir' as const, path })))
+  }
+
+  /**
+   * Adopt materialized-but-unowned alias dirs (looseRoots sidecar) into the
+   * binding whose native workspace now lists them as folders. This is how a
+   * folder picked through the native Edit dialog's directory flow becomes a
+   * binding root: the occupant materialized the dir and recorded the sidecar,
+   * the dialog saved it into the environment, and the next sync claims it.
+   * A sidecar whose alias differs from the owning binding's alias is refused
+   * (kept, with a warning) rather than adopted across hosts.
+   */
+  private async adoptLooseRoots(
+    registry: WorkspaceRegistryLike,
+    bindings: RemoteWorkspaceBinding[],
+    registered: readonly NativeWorkspaceRecord[],
+  ): Promise<void> {
+    const loose = this.deps.store.listLooseRoots()
+    if (Object.keys(loose).length === 0 || registry.environments?.get === undefined) return
+    const managed = new Set(bindings.flatMap(binding => this.rootsOf(binding).map(root => root.aliasPath)))
+    for (const record of registered) {
+      if (record.defaultEnvironmentId === undefined) continue
+
+      const mainPath = this.workspaceMainPath(registry, record)
+      const ownerIndex = bindings.findIndex(binding => mainPath !== undefined && this.rootsOf(binding).some(root => this.same(root.aliasPath, mainPath)))
+      if (ownerIndex < 0) continue
+
+      const owner = bindings[ownerIndex] as RemoteWorkspaceBinding
+
+      const resources = registry.environments.get(record.defaultEnvironmentId)?.resources ?? []
+
+      for (const resource of resources) {
+        const path = resource.path
+        if (path === undefined || !this.contains(aliasRoot(), path) || managed.has(path)) continue
+        const dirName = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? ''
+        const sidecar = loose[dirName]
+        if (sidecar === undefined) continue
+        if (sidecar.alias !== owner.alias) {
+          try {
+            this.ctx.logger.warn(`[remote-vs] loose root ${dirName} is for alias ${sidecar.alias}, not ${owner.alias}; not adopting`)
+          } catch { /* logging must never break routing */ }
+          continue
+        }
+        try {
+          const updated = this.deps.store.setWorkspaceRoots(owner.id, [...this.rootsOf(owner).map(root => root.path), sidecar.remotePath])
+          this.deps.store.dropLooseRoot(dirName)
+          managed.add(path)
+          bindings[ownerIndex] = updated
+          try {
+            this.ctx.logger.info(`[remote-vs] adopted loose root ${dirName} (${sidecar.remotePath}) into workspace ${owner.id}`)
+          } catch { /* logging must never break routing */ }
+        } catch (error) {
+          try {
+            this.ctx.logger.warn(`[remote-vs] loose root ${dirName} adoption refused: ${error instanceof Error ? error.message : String(error)}`)
+          } catch { /* logging must never break routing */ }
+        }
       }
     }
   }
@@ -850,14 +1031,19 @@ export class RemoteWorlds {
    * @returns the binding id that was removed, when one matched.
    */
   forgetNativeWorkspace(nativeId: string): string | undefined {
-    const path = this.nativeWorkspaces.get(nativeId)
-    if (path === undefined) return undefined
+    const mapped = this.nativeWorkspaces.get(nativeId)
+    if (mapped === undefined) return undefined
     this.nativeWorkspaces.delete(nativeId)
-    if (!this.contains(aliasRoot(), path)) return undefined
-    const basename = path.replace(/[\\/]+$/u, '').split(/[\\/]/u).pop() ?? ''
-    if (basename === '') return undefined
-    const known = this.deps.store.listWorkspaces().some(binding => binding.id === basename)
-    if (!known) return undefined
+    const bindings = this.deps.store.listWorkspaces()
+    // Current maps store the owning binding id directly. Pre-multi-root
+    // builds stored the main alias path, whose basename is the binding id;
+    // keep that fallback for maps built before this code shipped.
+    if (bindings.some(binding => binding.id === mapped)) {
+      return this.deps.store.removeWorkspace(mapped) ? mapped : undefined
+    }
+    if (!this.contains(aliasRoot(), mapped)) return undefined
+    const basename = mapped.replace(/[\\/]+$/u, '').split(/[\\/]/u).pop() ?? ''
+    if (basename === '' || !bindings.some(binding => binding.id === basename)) return undefined
     return this.deps.store.removeWorkspace(basename) ? basename : undefined
   }
 

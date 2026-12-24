@@ -424,6 +424,11 @@ export declare const api: {
         aliasPath: string;
         aliasRoots?: Record<string, string>;
     }>;
+    /** Materialize an unowned alias dir for a remote directory (Edit-workspace dialog flow). */
+    materializeRoot: (alias: string, remotePath: string) => Promise<{
+        aliasPath: string;
+        dirName: string;
+    }>;
     /** Replace a binding's root list (primary first and immutable). */
     updateWorkspaceRoots: (id: string, roots: string[]) => Promise<{
         workspace: RemoteWorkspaceBinding;

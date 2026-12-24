@@ -3,7 +3,7 @@ import { Context } from '@deepseek-ai/cordis';
 import type { FileSystem } from '@deepseek-ai/dsh-fs';
 import type { ConfinedArgv, SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox';
 import type { SessionId } from '@deepseek-ai/dsh-session';
-import type { RemoteStore } from '../store.ts';
+import { type RemoteStore } from '../store.ts';
 import type { RemotePool } from '../pool.ts';
 import type { RemoteWorkspaceBinding } from '../protocol.ts';
 import { RpcConnection, type RpcDialOpts } from './helper-rpc.ts';
@@ -153,6 +153,18 @@ export declare class RemoteWorlds {
     constructor(ctx: Context, deps: WorldsDeps);
     get mode(): RoutingMode;
     aliasPathFor(bindingId: string, rootId?: string): string;
+    /**
+     * Materialize an unowned alias dir for one remote directory and record
+     * the loose-root sidecar. Used by the native Edit-workspace dialog flow:
+     * the occupant hands the returned path back to the host dialog, the dialog
+     * saves it into the workspace environment, and the next syncWorkspaces
+     * adopts it into the owning binding (see adoptLooseRoots). Throws on an
+     * unknown alias or a non-absolute remote path.
+     */
+    materializeLooseRoot(alias: string, remotePath: string): {
+        dirName: string;
+        aliasPath: string;
+    };
     /** Every root of one binding with its alias dir (primary first). */
     rootsOf(binding: RemoteWorkspaceBinding): {
         id: string;
