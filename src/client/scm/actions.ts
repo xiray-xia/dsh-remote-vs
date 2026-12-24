@@ -959,10 +959,13 @@ export async function checkoutCommit(alias: string, root: string, hash: string):
 
 /** One file-name search hit. */
 export interface SearchHit {
+  /** Workspace-root-relative path (relative to the root it was found under). */
   path: string
   name: string
   dir: string
   isDir: boolean
+  /** Owning root id when a multi-root fan-out tagged the hit. */
+  rootId?: string
 }
 
 /** Sanitize a name fragment for the remote `find` pattern. */

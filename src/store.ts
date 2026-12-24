@@ -362,7 +362,12 @@ export class RemoteStore {
     if (!Array.isArray(doc.hosts) || !Array.isArray(doc.workspaces)) {
       throw new Error(`${this.file}: hosts/workspaces must be arrays`)
     }
+    // Unknown top-level fields survive a load/save round trip (a downgrade
+    // to a binary that does not know `looseRoots` yet must not silently
+    // drop it from disk on its next save — and symmetrically here).
+    const { version: _v, hosts: _h, workspaces: _w, tombstones: _t, defaultProxy: _dp, hostFingerprints: _hf, looseRoots: _lr, ...rest } = doc as Record<string, unknown>
     return {
+      ...(rest as Record<string, unknown>),
       version: 1,
       hosts: doc.hosts,
       workspaces: doc.workspaces.map(binding => sanitizeBindingRoots(binding)),

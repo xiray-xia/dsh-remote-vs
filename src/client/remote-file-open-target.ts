@@ -239,8 +239,12 @@ export function bindingForRemoteFile(
 
   const root = options.remoteRoot === undefined ? '' : trimTrailing(slashes(options.remoteRoot))
   if (root !== '') {
-    const exact = pool.find(binding => rootsOfBinding(binding).some(candidate => samePath(candidate.path, root)))
-    if (exact !== undefined) return exact
+    const exact = pool.filter(binding => rootsOfBinding(binding).some(candidate => samePath(candidate.path, root)))
+    if (exact.length === 1) return exact[0]
+    // The same remote root on two bindings is exactly the ambiguity the
+    // host refuses to guess through (worlds.aliasFor stays local): mirror
+    // it — evidence that ties answers undefined, never the first binding.
+    if (exact.length > 1) return undefined
   }
 
   const probe = isRemoteAbsolute(options.filePath)
@@ -248,14 +252,24 @@ export function bindingForRemoteFile(
     : isRemoteAbsolute(options.remoteRoot) ? options.remoteRoot : undefined
   if (probe !== undefined) {
     let best: { binding: RemoteOpenBinding; length: number } | undefined
+    let tied = false
     for (const binding of pool) {
       for (const candidateRoot of rootsOfBinding(binding)) {
         const candidate = trimTrailing(candidateRoot.path)
         if (!contains(candidate, probe)) continue
-        if (best === undefined || candidate.length > best.length) best = { binding, length: candidate.length }
+        if (best === undefined || candidate.length > best.length) {
+          best = { binding, length: candidate.length }
+          tied = false
+        } else if (candidate.length === best.length && binding.id !== best.binding.id) {
+          tied = true
+        }
       }
     }
+    if (tied) return undefined
     if (best !== undefined) return best.binding
+    // Evidence was present but names no known root: refuse rather than
+    // guess pool[0] (the alias-only fallback below is for NO evidence).
+    return undefined
   }
 
   return pool[0]
@@ -452,17 +466,26 @@ export function bindingForSessionCwd(
   if (exact !== undefined) return exact
   const path = slashes(cwd)
   if (isRemoteAbsolute(path)) {
-    // A remote spelling: the deepest binding root that contains it.
+    // A remote spelling: the deepest binding root that contains it. A
+    // cross-binding tie at the deepest length is the host's deliberate
+    // ambiguity case (same remote path on two aliases) — answer undefined
+    // (stay local) instead of guessing the first binding.
     const target = trimTrailing(path)
     let best: { binding: RemoteOpenBinding; length: number } | undefined
+    let tied = false
     for (const binding of table.bindings) {
       for (const candidateRoot of rootsOfBinding(binding)) {
         const root = trimTrailing(candidateRoot.path)
         if (!contains(root, target)) continue
-        if (best === undefined || root.length > best.length) best = { binding, length: root.length }
+        if (best === undefined || root.length > best.length) {
+          best = { binding, length: root.length }
+          tied = false
+        } else if (root.length === best.length && binding.id !== best.binding.id) {
+          tied = true
+        }
       }
     }
-    return best?.binding
+    return tied ? undefined : best?.binding
   }
   // A local spelling: the deepest alias directory that contains it.
   return bindingForHostPath(table, path)

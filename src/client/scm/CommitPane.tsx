@@ -31,9 +31,9 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEve
 import type { GitCommit, GitCommitFile } from '../../protocol.ts'
 import type { Lang } from '../i18n.ts'
 import { buildCommitReviewPrompt, diffByteLength, pickReviewMode } from '../ai-review.ts'
-import { appendToDraft, canInsertDraft, sameLocalDir } from '../composer.ts'
+import { appendToDraft, canInsertDraft } from '../composer.ts'
 import { GIT_CAP } from '../../git-ops.ts'
-import { shallowEqual, useExplorerSelector, type ExplorerValue } from '../store.tsx'
+import { sessionMatchesBinding, shallowEqual, useExplorerSelector, type ExplorerValue } from '../store.tsx'
 import { useRemoteChatTarget } from '../use-remote-chat-target.ts'
 import {
   ContextMenu,
@@ -469,6 +469,7 @@ const selectCommitStore = (snapshot: ExplorerValue) => ({
   ctx: snapshot.ctx,
   workspace: snapshot.workspace,
   aliasPaths: snapshot.aliasPaths,
+  aliasRoots: snapshot.routing.aliasRoots,
   alias: snapshot.alias,
   repoRoot: snapshot.repoRoot,
   root: snapshot.root,
@@ -510,11 +511,8 @@ function DiffTab(props: CommitPaneProps & { hidden: boolean; wrap: boolean; onTo
    */
   const store = useExplorerSelector(selectCommitStore, shallowEqual)
   const chat = useRemoteChatTarget(store.ctx)
-  const viewedAliasPath = store.workspace === undefined ? undefined : store.aliasPaths[store.workspace.id]
   const chatEnabled = chat.sessionId !== undefined
-    && chat.sessionWorkspacePath !== undefined
-    && viewedAliasPath !== undefined
-    && sameLocalDir(chat.sessionWorkspacePath, viewedAliasPath)
+    && sessionMatchesBinding({ aliasPaths: store.aliasPaths, aliasRoots: store.aliasRoots }, store.workspace, chat.sessionWorkspacePath)
   let reviewBlocked: string | undefined
   if (store.ctx === undefined) reviewBlocked = t('scm.aiReviewNoContext')
   else if (!chatEnabled || chat.sessionId === undefined) reviewBlocked = t('scm.aiReviewNoSession')

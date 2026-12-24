@@ -20,7 +20,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { EditorTab } from '../store.tsx'
-import { useExplorer } from '../store.tsx'
+import { sessionMatchesBinding, useExplorer } from '../store.tsx'
 import { applyHunk, GitOpError } from './actions.ts'
 import { diffCounts, hunkAtRow, stepHunk } from './diff-model.ts'
 import type { DiffRow } from '../../protocol.ts'
@@ -29,7 +29,7 @@ import { api } from '../api.ts'
 import { CodeEditor, type CodeEditorHandle } from '../CodeEditor.tsx'
 import { registerLiveEditor } from '../live-editor.ts'
 import { buildReviewPrompt, diffByteLength, pickReviewMode, reviewScopeOf } from '../ai-review.ts'
-import { appendToDraft, canInsertDraft, sameLocalDir } from '../composer.ts'
+import { appendToDraft, canInsertDraft } from '../composer.ts'
 import { useRemoteChatTarget } from '../use-remote-chat-target.ts'
 import { langFromPath, lexState, tokenizeLine, type LangId, type Token } from '../vsc/tokenize.ts'
 import {
@@ -634,11 +634,8 @@ export function DiffView(props: { tab: EditorTab; visible: boolean; offline?: bo
   // Selection→conversation stays available in the editable pane, exactly like
   // the file editor: it needs the on-screen session AND the same binding.
   const chat = useRemoteChatTarget(store.ctx)
-  const viewedAliasPath = store.workspace !== undefined ? store.aliasPaths[store.workspace.id] : undefined
   const chatEnabled = chat.sessionId !== undefined
-    && chat.sessionWorkspacePath !== undefined
-    && viewedAliasPath !== undefined
-    && sameLocalDir(chat.sessionWorkspacePath, viewedAliasPath)
+    && sessionMatchesBinding(store.routing, store.workspace, chat.sessionWorkspacePath)
 
   /**
    * Why the "AI review" button cannot run, or `undefined` when it can.

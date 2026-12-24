@@ -140,6 +140,8 @@ export declare class RemoteWorlds {
      */
     /** Native workspace id -> owning binding id (legacy builds stored the main path; forgetNativeWorkspace tolerates both). */
     private readonly nativeWorkspaces;
+    /** Loose-root refusal keys already warned about this process (log-spam guard). */
+    private readonly adoptionRefusals;
     private readonly fsReady;
     private readonly procs;
     /** Consecutive dial failures per alias; while the cooldown is set, no dial is attempted. */
@@ -376,6 +378,8 @@ export declare class RemoteWorlds {
      * A no-op when already aligned, and on hosts without the environments face.
      */
     private reconcileRootResources;
+    /** Warn once per refusal key per process: syncs run on every workspaces GET. */
+    private warnAdoptionOnce;
     /**
      * Adopt materialized-but-unowned alias dirs (looseRoots sidecar) into the
      * binding whose native workspace now lists them as folders. This is how a

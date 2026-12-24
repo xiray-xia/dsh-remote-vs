@@ -471,7 +471,7 @@ export declare function useExplorerSelector<T>(selector: (snapshot: ExplorerValu
 export declare function repoRelative(repoRoot: string | undefined, fullPath: string): string;
 /** A binding's roots with the legacy single-path fallback (pre-roots records and fakes). */
 export declare function bindingRoots(binding: RemoteWorkspaceBinding): RemoteRootRef[];
-export declare function sessionMatchesBinding(routing: RemoteRoutingStatus, workspace: RemoteWorkspaceBinding | undefined, sessionWorkspacePath: string | undefined): boolean;
+export declare function sessionMatchesBinding(routing: Pick<RemoteRoutingStatus, 'aliasPaths' | 'aliasRoots'>, workspace: RemoteWorkspaceBinding | undefined, sessionWorkspacePath: string | undefined): boolean;
 /**
  * Decode a persisted repo choice. New writes encode `rootId:subDir` so a
  * choice survives roots being added around it; legacy plain subdirs decode

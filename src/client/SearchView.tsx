@@ -449,9 +449,11 @@ export function SearchView(): ReactNode {
           })
           if (succeeded.length === 0) throw failures[0] !== undefined ? new Error(failures[0]) : new Error('search failed')
           setNameHits(succeeded.flatMap(({ root: r, result }) =>
-            result.hits.map(hit => r.id === 'main'
-              ? hit
-              : { ...hit, dir: hit.dir === '' ? baseName(r.path) : `${baseName(r.path)}/${hit.dir}` })))
+            result.hits.map(hit => ({
+              ...hit,
+              rootId: r.id,
+              dir: r.id === 'main' ? hit.dir : hit.dir === '' ? baseName(r.path) : `${baseName(r.path)}/${hit.dir}`,
+            }))))
           setNameTruncated(succeeded.some(({ result }) => result.truncated) || failures.length > 0)
           if (failures.length > 0) setWarning(failures.join(' '))
         } else {
@@ -609,7 +611,11 @@ export function SearchView(): ReactNode {
 
   /** Absolute path of one NAME hit, plus the DIRECTORY a menu action should use. */
   const nameHitPaths = (hit: SearchHit): { abs: string; dir: string } => {
-    const base = effectiveScope.replace(/\/+$/, '')
+    // Fan-out hits are relative to THEIR root, not the primary: absolutize
+    // against the owning root or a non-primary hit silently opens the
+    // primary root's same-named file.
+    const hitRoot = hit.rootId !== undefined ? roots.find(r => r.id === hit.rootId)?.path : undefined
+    const base = (hitRoot ?? effectiveScope).replace(/\/+$/, '')
     const abs = `${base}/${hit.path}`
     // A directory hit (only the `find` fallback reports those) is its own
     // folder; a file hit's actions target the folder it lives in.
@@ -894,7 +900,7 @@ export function SearchView(): ReactNode {
             {ran && nameHits.length === 0 && query.trim() !== '' && <div className="rvs-empty">{t('search.empty')}</div>}
             {nameHits.map(hit => (
               <button
-                key={hit.path}
+                key={`${hit.rootId ?? ''}:${hit.path}`}
                 type="button"
                 className="rvs-hit"
                 title={hit.path}

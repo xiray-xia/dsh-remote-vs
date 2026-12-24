@@ -271,6 +271,8 @@ export class RemoteWorlds {
    */
   /** Native workspace id -> owning binding id (legacy builds stored the main path; forgetNativeWorkspace tolerates both). */
   private readonly nativeWorkspaces = new Map<string, string>()
+  /** Loose-root refusal keys already warned about this process (log-spam guard). */
+  private readonly adoptionRefusals = new Set<string>()
   private readonly fsReady = new Map<string, FsView>()
   private readonly procs = new Map<string, SshProcRuntime>()
   /** Consecutive dial failures per alias; while the cooldown is set, no dial is attempted. */
@@ -1006,6 +1008,15 @@ export class RemoteWorlds {
     ])
   }
 
+  /** Warn once per refusal key per process: syncs run on every workspaces GET. */
+  private warnAdoptionOnce(key: string, message: string): void {
+    if (this.adoptionRefusals.has(key)) return
+    this.adoptionRefusals.add(key)
+    try {
+      this.ctx.logger.warn(message)
+    } catch { /* logging must never break routing */ }
+  }
+
   /**
    * Adopt materialized-but-unowned alias dirs (looseRoots sidecar) into the
    * binding whose native workspace now lists them as folders. This is how a
@@ -1053,7 +1064,7 @@ export class RemoteWorlds {
         if (sidecar === undefined) continue
         if (sidecar.alias !== owner.alias) {
           try {
-            this.ctx.logger.warn(`[remote-vs] loose root ${dirName} is for alias ${sidecar.alias}, not ${owner.alias}; not adopting`)
+            this.warnAdoptionOnce(`alias:${dirName}:${sidecar.alias}`, `[remote-vs] loose root ${dirName} is for alias ${sidecar.alias}, not ${owner.alias}; not adopting`)
           } catch { /* logging must never break routing */ }
           continue
         }
@@ -1083,7 +1094,7 @@ export class RemoteWorlds {
           } catch { /* logging must never break routing */ }
         } catch (error) {
           try {
-            this.ctx.logger.warn(`[remote-vs] loose root ${dirName} adoption refused: ${error instanceof Error ? error.message : String(error)}`)
+            this.warnAdoptionOnce(`refused:${dirName}:${owner.id}`, `[remote-vs] loose root ${dirName} adoption refused: ${error instanceof Error ? error.message : String(error)}`)
           } catch { /* logging must never break routing */ }
         }
       }

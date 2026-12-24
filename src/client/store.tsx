@@ -1160,7 +1160,7 @@ function sameAliasDir(left: string, right: string): boolean {
 }
 
 export function sessionMatchesBinding(
-  routing: RemoteRoutingStatus,
+  routing: Pick<RemoteRoutingStatus, 'aliasPaths' | 'aliasRoots'>,
   workspace: RemoteWorkspaceBinding | undefined,
   sessionWorkspacePath: string | undefined,
 ): boolean {
@@ -1185,6 +1185,10 @@ export function decodeRepoChoice(
   if (match) {
     const root = roots.find(candidate => candidate.id === match[1])
     if (root !== undefined) return { root, subdir: normalizeRepoSubdir(match[2] ?? '') }
+    // The encoded root was removed after the choice was stored: decode to
+    // the primary with the bare subdir instead of probing a literal
+    // `r2:foo` directory that does not exist.
+    return { root: primary, subdir: normalizeRepoSubdir(match[2] ?? '') }
   }
   return { root: primary, subdir: normalizeRepoSubdir(encoded) }
 }
