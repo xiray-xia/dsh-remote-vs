@@ -338,7 +338,8 @@ export function dirsToRefreshAfterDrop(
   intoDir: string,
   moved: readonly { from: string }[],
 ): string[] {
-  const dirs = [intoDir]
+  const into = intoDir.replace(/\/+$/, '') || '/'
+  const dirs = [into]
   const seen = new Set(dirs)
   for (const item of moved) {
     const parent = item.from.replace(/\/+$/, '').split('/').slice(0, -1).join('/') || '/'
@@ -2678,8 +2679,13 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     transferRef.current = true
     /** Cut sources that really moved: their path-indexed state follows them. */
     const moved: Array<{ from: string; to: string }> = []
+    // Every attempted cut source (not only confirmed successes): an exec that
+    // rejects/times out may still have applied the mv, and refreshing its
+    // parent costs one listing while skipping it leaves a ghost row.
+    const attempted: Array<{ from: string }> = []
     try {
       for (const item of toRun) {
+        if (clip.mode === 'cut') attempted.push({ from: item.source })
         const command = clip.mode === 'copy' ? copyIntoCommand(item.source, intoDir) : moveToCommand(item.source, intoDir)
         try {
           const result = await api.exec(alias, command, 60_000)
@@ -2697,7 +2703,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     // its expanded/selected/listing state, exactly like a rename.
     for (const source of moved) movePathIndex(source.from, source.to)
     if (clip.mode === 'cut') setClipboard(undefined)
-    await refreshDirs(dirsToRefreshAfterDrop(intoDir, moved))
+    await refreshDirs(dirsToRefreshAfterDrop(intoDir, attempted))
     await store.afterWrite()
     const parts = [...failed, ...(skippedNote !== undefined ? [skippedNote] : [])]
     if (parts.length > 0) toast(parts.join('\n'), failed.length > 0)
@@ -2742,8 +2748,12 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     // Hold the single write slot for the whole batch (see doCreate).
     transferRef.current = true
     const moved: Array<{ from: string; to: string }> = []
+    // Attempted (not only confirmed) move sources: a timed-out exec may
+    // still have applied the mv; refreshing its parent removes any ghost.
+    const attempted: Array<{ from: string }> = []
     try {
       for (const item of toRun) {
+        if (mode === 'move') attempted.push({ from: item.source })
         const command = mode === 'copy' ? copyIntoCommand(item.source, intoDir) : moveToCommand(item.source, intoDir)
         try {
           const result = await api.exec(alias, command, 60_000)
@@ -2758,7 +2768,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       setBusy(false)
     }
     for (const source of moved) movePathIndex(source.from, source.to)
-    await refreshDirs(dirsToRefreshAfterDrop(intoDir, moved))
+    await refreshDirs(dirsToRefreshAfterDrop(intoDir, attempted))
     await store.afterWrite()
     const parts = [...failed, ...(skippedNote !== undefined ? [skippedNote] : [])]
     if (parts.length > 0) toast(parts.join('\n'), failed.length > 0)
