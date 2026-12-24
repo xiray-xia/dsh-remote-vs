@@ -381,6 +381,14 @@ export declare class RemoteWorlds {
     /** Warn once per refusal key per process: syncs run on every workspaces GET. */
     private warnAdoptionOnce;
     /**
+     * Point a just-adopted loose folder at its root alias dir in the native
+     * environment. Without this the environment keeps the loose-* path: it
+     * is no root's alias dir, so sessions the host starts there (loose folder
+     * promoted to main) route LOCAL — transparent routing silently off —
+     * and reconcile would preserve the stale folder forever.
+     */
+    private rewriteLooseResource;
+    /**
      * Adopt materialized-but-unowned alias dirs (looseRoots sidecar) into the
      * binding whose native workspace now lists them as folders. This is how a
      * folder picked through the native Edit dialog's directory flow becomes a

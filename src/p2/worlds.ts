@@ -1042,6 +1042,34 @@ export class RemoteWorlds {
   }
 
   /**
+   * Point a just-adopted loose folder at its root alias dir in the native
+   * environment. Without this the environment keeps the loose-* path: it
+   * is no root's alias dir, so sessions the host starts there (loose folder
+   * promoted to main) route LOCAL — transparent routing silently off —
+   * and reconcile would preserve the stale folder forever.
+   */
+  private async rewriteLooseResource(
+    registry: WorkspaceRegistryLike,
+    envId: string,
+    loosePath: string,
+    aliasPath: string,
+    dirName: string,
+  ): Promise<void> {
+    const environments = registry.environments
+    if (environments?.get === undefined || environments.setResources === undefined) return
+    const resources = environments.get(envId)?.resources ?? []
+    if (!resources.some(resource => resource.path !== undefined && this.samePath(resource.path, loosePath))) return
+    try {
+      await environments.setResources(envId, resources.map(resource =>
+        resource.path !== undefined && this.samePath(resource.path, loosePath)
+          ? { ...resource, path: aliasPath }
+          : resource) as { kind: 'dir'; path: string }[])
+    } catch (error) {
+      this.warnAdoptionOnce(`rewrite:${dirName}`, `[remote-vs] loose root ${dirName} adopted but its environment folder could not be rewritten: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  /**
    * Adopt materialized-but-unowned alias dirs (looseRoots sidecar) into the
    * binding whose native workspace now lists them as folders. This is how a
    * folder picked through the native Edit dialog's directory flow becomes a
@@ -1095,13 +1123,19 @@ export class RemoteWorlds {
         // Idempotent retry: a previous sync may have adopted the path but
         // failed to drop the sidecar. Consume it instead of re-validating
         // into a duplicate-root error forever.
-        if (this.rootsOf(owner).some(root => root.path === sidecar.remotePath)) {
+        const alreadyAdopted = this.rootsOf(owner).find(root => root.path === sidecar.remotePath)
+        if (alreadyAdopted !== undefined) {
+          await this.rewriteLooseResource(registry, record.defaultEnvironmentId as string, path, this.aliasPathFor(owner.id, alreadyAdopted.id), dirName)
           try { this.deps.store.dropLooseRoot(dirName) } catch { /* next sync retries the drop */ }
           managed.push(path)
           continue
         }
         try {
           const updated = this.deps.store.setWorkspaceRoots(owner.id, [...this.rootsOf(owner).map(root => root.path), sidecar.remotePath])
+          const adoptedRoot = updated.roots.find(root => root.path === sidecar.remotePath)
+          if (adoptedRoot !== undefined) {
+            await this.rewriteLooseResource(registry, record.defaultEnvironmentId as string, path, this.aliasPathFor(owner.id, adoptedRoot.id), dirName)
+          }
           try {
             this.deps.store.dropLooseRoot(dirName)
           } catch (error) {

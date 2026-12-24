@@ -1260,6 +1260,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
   const sectionOpen = (rootId: string): boolean => openRoots === undefined ? rootId === 'main' : openRoots.has(rootId)
   const toggleRootSection = (rootId: string): void => {
     if (!sectionOpen(rootId)) setActiveRootId(rootId)
+    else if (activeRootId === rootId) setActiveRootId(undefined)
     setOpenRoots(prev => {
       const next = new Set(prev ?? roots.filter(root => root.id === 'main').map(root => root.id))
       if (next.has(rootId)) next.delete(rootId)
@@ -4059,6 +4060,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
                 title={row.path}
                 onClick={() => toggleRootSection(row.rootId)}
                 data-rvs-path={row.path}
+                data-rvs-dir="1"
                 onContextMenu={(e) => openMenu(e, undefined, { dirOverride: row.path })}
                 style={{
                   ...TREE_ROW_BOX,
