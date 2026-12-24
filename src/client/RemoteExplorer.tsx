@@ -301,6 +301,29 @@ export interface DropPlanItem {
  * (same-folder copy/cut), and drops into a source's own subtree refuse.
  * `existingNames` is the set of names already present in `intoDir`.
  */
+/**
+ * Apply a keep-first/keep-last verdict to same-destination collisions:
+ * exactly one source per destination survives (the first or the last
+ * claimant in batch order); every other colliding source is dropped
+ * and counted, so execution can never overwrite its own batch.
+ */
+export function applyBatchWinner(
+  toRun: readonly DropPlanItem[],
+  batchConflicts: readonly DropPlanItem[],
+  keep: 'first' | 'last',
+): { toRun: DropPlanItem[]; dropped: number } {
+  if (keep === 'first') return { toRun: [...toRun], dropped: batchConflicts.length }
+  const winnersByDest = new Map<string, DropPlanItem>()
+  for (const item of batchConflicts) winnersByDest.set(item.dest, item)
+  const winners = batchConflicts.filter(item => winnersByDest.get(item.dest) === item)
+  const winDests = new Set(winners.map(item => item.dest))
+  const removed = toRun.filter(item => winDests.has(item.dest))
+  return {
+    toRun: [...toRun.filter(item => !winDests.has(item.dest)), ...winners],
+    dropped: removed.length + (batchConflicts.length - winners.length),
+  }
+}
+
 export function classifyDropTargets(
   sources: readonly string[],
   intoDir: string,
@@ -2578,22 +2601,19 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       const shown = plan.batchConflicts.slice(0, 5).map(item => baseName(item.dest))
       const extra = plan.batchConflicts.length - shown.length
       const names = shown.join(', ') + (extra > 0 ? ` +${extra}` : '')
+      const totalColliding = plan.batchConflicts.length + new Set(plan.batchConflicts.map(item => item.dest)).size
       const choice = await choiceDialog({
         title: t('files.dropBatchConflictTitle'),
-        text: t('files.dropBatchConflictText').replace('{count}', String(plan.batchConflicts.length)).replace('{names}', names),
+        text: t('files.dropBatchConflictText').replace('{count}', String(totalColliding)).replace('{names}', names),
         choices: [
           { id: 'keep-first', label: t('files.keepFirst') },
           { id: 'keep-last', label: t('files.keepLast') },
         ],
       })
       if (choice === undefined) return undefined
-      if (choice === 'keep-last') {
-        const winDests = new Set(plan.batchConflicts.map(item => item.dest))
-        batchDropped = toRun.filter(item => winDests.has(item.dest)).length
-        toRun = [...toRun.filter(item => !winDests.has(item.dest)), ...plan.batchConflicts]
-      } else {
-        batchDropped = plan.batchConflicts.length
-      }
+      const applied = applyBatchWinner(toRun, plan.batchConflicts, choice === 'keep-last' ? 'last' : 'first')
+      toRun = applied.toRun
+      batchDropped = applied.dropped
     }
     return { toRun, conflictSkipped, batchDropped }
   }

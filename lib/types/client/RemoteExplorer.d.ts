@@ -137,6 +137,16 @@ export interface DropPlanItem {
  * (same-folder copy/cut), and drops into a source's own subtree refuse.
  * `existingNames` is the set of names already present in `intoDir`.
  */
+/**
+ * Apply a keep-first/keep-last verdict to same-destination collisions:
+ * exactly one source per destination survives (the first or the last
+ * claimant in batch order); every other colliding source is dropped
+ * and counted, so execution can never overwrite its own batch.
+ */
+export declare function applyBatchWinner(toRun: readonly DropPlanItem[], batchConflicts: readonly DropPlanItem[], keep: 'first' | 'last'): {
+    toRun: DropPlanItem[];
+    dropped: number;
+};
 export declare function classifyDropTargets(sources: readonly string[], intoDir: string, existingNames: ReadonlySet<string>): {
     ready: DropPlanItem[];
     conflicts: DropPlanItem[];
