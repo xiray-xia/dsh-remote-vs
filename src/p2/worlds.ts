@@ -696,15 +696,27 @@ export class RemoteWorlds {
    *   only the policy spelling is not, and `remotePolicy` already fences the same
    *   way for the child's own service policy.
    */
-  rewritePolicy<T extends { workspaceRoot?: string }>(policy: T | undefined, route: WorldRoute): T | undefined {
+  rewritePolicy<T extends { workspaceRoot?: string; additionalWritableRoots?: readonly string[] }>(policy: T | undefined, route: WorldRoute): T | undefined {
     if (policy === undefined || route.kind !== 'remote') return policy
-    const root = policy.workspaceRoot
-    if (typeof root !== 'string' || root === '') return policy
+    const rewrittenRoot = this.rewriteWorkspaceRootValue(policy.workspaceRoot, route)
+    if (rewrittenRoot === undefined && policy.additionalWritableRoots === undefined) return policy
+    return {
+      ...policy,
+      ...(rewrittenRoot === undefined ? {} : { workspaceRoot: rewrittenRoot }),
+      ...(policy.additionalWritableRoots === undefined
+        ? {}
+        : { additionalWritableRoots: this.rewriteAdditionalRoots(policy.additionalWritableRoots, route, rewrittenRoot) }),
+    } as T
+  }
+
+  /** The pre-multi-root workspaceRoot rewrite, verbatim (undefined = no root to rewrite). */
+  private rewriteWorkspaceRootValue(root: string | undefined, route: Extract<WorldRoute, { kind: 'remote' }>): string | undefined {
+    if (typeof root !== 'string' || root === '') return undefined
     const base = route.remotePath.endsWith('/') && route.remotePath !== '/'
       ? route.remotePath.slice(0, -1)
       : route.remotePath
     if (this.containsOrIs(route.aliasPath, root) || this.containsRemote(base, root)) {
-      return { ...policy, workspaceRoot: this.toRemotePath(route, root) }
+      return this.toRemotePath(route, root)
     }
     // Named once so the next occurrence is diagnosable from the host log instead
     // of needing another round of guessing.
@@ -715,7 +727,49 @@ export class RemoteWorlds {
     } catch {
       // Logging must never break a write.
     }
-    return { ...policy, workspaceRoot: base }
+    return base
+  }
+
+  /**
+   * Spell `additionalWritableRoots` in REMOTE paths, one entry at a time:
+   * an alias-dir spelling maps through its OWNING root (multi-root
+   * bindings carry several alias dirs; the route only names one of them),
+   * an already-POSIX spelling passes through, and a local spelling under
+   * no root alias dir is dropped with a once-per-entry warning — the
+   * helper rejects non-POSIX entries outright, so passing one through
+   * would fail the whole confinement (the reported multi-root breakage:
+   * the host lists every workspace folder here, alias dirs included).
+   */
+  private rewriteAdditionalRoots(
+    entries: readonly string[],
+    route: Extract<WorldRoute, { kind: 'remote' }>,
+    rewrittenRoot: string | undefined,
+  ): string[] {
+    const binding = this.deps.store.listWorkspaces().find(candidate => candidate.id === route.id)
+    const roots = binding !== undefined
+      ? this.rootsOf(binding)
+      : [{ id: route.rootId, path: route.remotePath, aliasPath: route.aliasPath }]
+    const out: string[] = []
+    const push = (value: string): void => {
+      const normalized = value.length > 1 ? value.replace(/\/+$/, '') : value
+      if (normalized === '') return
+      if (rewrittenRoot !== undefined && this.samePath(normalized, rewrittenRoot)) return
+      if (!out.some(existing => this.samePath(existing, normalized))) out.push(normalized)
+    }
+    for (const entry of entries) {
+      if (typeof entry !== 'string' || entry === '') continue
+      const aliasOwner = roots.find(root => this.containsOrIs(root.aliasPath, entry))
+      if (aliasOwner !== undefined) {
+        push(this.toRemotePath({ ...route, id: route.id, aliasPath: aliasOwner.aliasPath, remotePath: aliasOwner.path, rootId: aliasOwner.id }, entry))
+        continue
+      }
+      if (entry.startsWith('/') && !entry.startsWith('//')) {
+        push(entry)
+        continue
+      }
+      this.warnAdoptionOnce(`addroot:${entry}`, `[remote-vs] additionalWritableRoots entry "${entry}" is a local spelling outside every root alias dir; dropping it from the remote policy`)
+    }
+    return out
   }
 
   /**
@@ -758,12 +812,10 @@ export class RemoteWorlds {
     // The helper's schema is strict and path-typed: send exactly the fields it
     // names, with the policy's own optional entries only when present.
     //
-    // KNOWN LIMIT: `additionalWritableRoots` pass through UNREWRITTEN. The
-    // helper rejects a non-POSIX spelling there, so a composition that ever
-    // configures one must spell it in remote paths — the same contract
-    // `dsh-fs-ssh` already imposes on the per-call policy it sends for file
-    // effects. Nothing in this deployment sets the field; rewriting it belongs
-    // with `rewritePolicy`, which both paths share.
+    // `additionalWritableRoots` are rewritten per root by `rewritePolicy`
+    // (alias spellings map through their owning root; unmappable local
+    // spellings are dropped) — the helper rejects non-POSIX entries, and
+    // multi-root host policies list every workspace folder here.
     const params = {
       argv: [...argv],
       policy: {

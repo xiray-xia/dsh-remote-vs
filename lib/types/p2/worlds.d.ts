@@ -320,7 +320,21 @@ export declare class RemoteWorlds {
      */
     rewritePolicy<T extends {
         workspaceRoot?: string;
+        additionalWritableRoots?: readonly string[];
     }>(policy: T | undefined, route: WorldRoute): T | undefined;
+    /** The pre-multi-root workspaceRoot rewrite, verbatim (undefined = no root to rewrite). */
+    private rewriteWorkspaceRootValue;
+    /**
+     * Spell `additionalWritableRoots` in REMOTE paths, one entry at a time:
+     * an alias-dir spelling maps through its OWNING root (multi-root
+     * bindings carry several alias dirs; the route only names one of them),
+     * an already-POSIX spelling passes through, and a local spelling under
+     * no root alias dir is dropped with a once-per-entry warning — the
+     * helper rejects non-POSIX entries outright, so passing one through
+     * would fail the whole confinement (the reported multi-root breakage:
+     * the host lists every workspace folder here, alias dirs included).
+     */
+    private rewriteAdditionalRoots;
     /**
      * Wrap one command for a binding's host under the call's resolved policy.
      *
