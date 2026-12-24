@@ -19,6 +19,7 @@
  * the stock picker renders (graceful fallback, no dead surface).
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import type { DirectoryFlowOwnerProps } from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { DirectoryListing } from '@deepseek-ai/dsh-host-directory-picker/types'
 import type { RemoteHostSummary } from '../protocol.ts'
@@ -472,9 +473,13 @@ function DirectoryFlowShell(props: DirectoryFlowOwnerProps & DirectoryFlowInject
     pickDirectory: props.pickDirectory,
   }
 
-  return (
+  // Portal to <body> above the host overlay layer: this flow also opens
+  // FROM host dialogs (the native Edit-workspace dialog directory hole),
+  // and inline at zIndex 1000 it rendered UNDER that dialog, unusable.
+  if (typeof document === 'undefined') return null
+  return createPortal(
     <div
-      style={{ position: 'fixed', inset: 0, zIndex: 1000, display: 'grid', placeItems: 'center', background: 'rgba(0,0,0,.45)' }}
+      style={{ position: 'fixed', inset: 0, zIndex: 100000, display: 'grid', placeItems: 'center', background: 'rgba(0,0,0,.45)' }}
       role="dialog"
       aria-modal="true"
       aria-label={t('flow.title')}
@@ -543,7 +548,8 @@ function DirectoryFlowShell(props: DirectoryFlowOwnerProps & DirectoryFlowInject
           <Btn onClick={props.onCancel} disabled={props.busy}>{t('hosts.cancel')}</Btn>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 

@@ -4,7 +4,7 @@
   "note": "Written by `pnpm run build`; `node build-manifest.mjs --check` verifies src/ and lib/ still match.",
   "inputs": {
     "algorithm": "sha256",
-    "digest": "b2d369c9278f257a459342e796b2d7f52a8a806d09f5b4bb6aa7713f6c09ba81",
+    "digest": "d4b2874c681f3863d7e1156ea77f0c6d05f2d9758c2a1d7e711043b160666f06",
     "count": 204,
     "files": {
       "build-manifest.mjs": "2735166590ef7d4de5c35fc0b2d678413d7c0294f080c2107776207d63ee7382",
@@ -17,7 +17,7 @@
       "src/client/CodeEditor.tsx": "cd08d6d20c2b9cd0dbf947a0905755c1b1b64a62f3880d5d8faf22ca17444d15",
       "src/client/ConnectionStatus.tsx": "0c4ee1aee476208f35e299a0e12e6409160535eaad3ea32d18a633657013e7c6",
       "src/client/ConnectionsSection.tsx": "fde5887d17d247f177666a7fa180e4f3ec21b050862e09b14d95a9dee4d2f37a",
-      "src/client/DirectoryFlow.tsx": "12cc83f5b05655493fef08c7260e7d5b50b3d11d03ff601270f5ca8d79669222",
+      "src/client/DirectoryFlow.tsx": "10f4fe9823d143493401b4a6daee318b48ba28690e58b4c6c0a57de40bbe7ade",
       "src/client/DoctorPanel.tsx": "c46d7ca09a3fb24afc1611247bf0165d32645563492cf881ea872e85081b61cd",
       "src/client/DownloadDock.tsx": "ae02c7324642d3f00123032a0a78317dfc4ca49d42e393fed5b708735200a5e7",
       "src/client/EditorPane.tsx": "e2aff6327e0eefe57e12989ca63dadf7054a7a7d75582336cb6a0286e3c6be7e",
@@ -215,14 +215,14 @@
   },
   "outputs": {
     "algorithm": "sha256",
-    "digest": "dae200d4ea0ee3ec7cad82f2aece8a2ace08f493c98b39f1c7489a28bb6f144f",
+    "digest": "d0cbba4c02014609f2bdff818f0dd83a0e4124986f320b79ebe63871a5c7a004",
     "count": 206,
     "excluded": [
       "lib/build-manifest.json",
       "lib/**/*.map"
     ],
     "files": {
-      "lib/client.js": "69ae9ef8925ece6b9be538e8a38384f82ad63d32c02f9169e09d7847ceb9406d",
+      "lib/client.js": "337dccfe8def5223dfb8222e1196c089049cae5b92448260b198b9d2d70714c3",
       "lib/index.js": "d9e4bdb4581bf1bdd5050778cb799e0a363d5848ef4fece048a8d018035097ea",
       "lib/p2-bridge-refs.js": "ad22b8c37cf801d7a4383047892eb494d15c95b3085b1c46dbafec03a0c54283",
       "lib/p2-bridge.js": "e110694b662fcf8e0440b95823db8f3470f6e048e331b3c6f9bfb8bdc8902bc6",
