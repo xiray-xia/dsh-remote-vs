@@ -750,24 +750,34 @@ export class RemoteWorlds {
       ? this.rootsOf(binding)
       : [{ id: route.rootId, path: route.remotePath, aliasPath: route.aliasPath }]
     const out: string[] = []
+    // Remote spellings compare EXACTLY (POSIX is case-sensitive; samePath
+    // would collapse /srv/App and /srv/app, two distinct remote roots, on
+    // a Windows host). Every value pushed here is a remote spelling.
     const push = (value: string): void => {
       const normalized = value.length > 1 ? value.replace(/\/+$/, '') : value
       if (normalized === '') return
-      if (rewrittenRoot !== undefined && this.samePath(normalized, rewrittenRoot)) return
-      if (!out.some(existing => this.samePath(existing, normalized))) out.push(normalized)
+      if (rewrittenRoot !== undefined && normalized === rewrittenRoot) return
+      if (!out.includes(normalized)) out.push(normalized)
     }
     for (const entry of entries) {
       if (typeof entry !== 'string' || entry === '') continue
+      // Alias containment first: a genuine remote path literally under a
+      // local alias dir would remap here — accepted rarity (alias dirs are
+      // rendered paths no remote tree shares). Host policies are LOCAL by
+      // contract, so a POSIX entry is a local folder until proven under one
+      // of THIS binding's remote roots: on a POSIX host a preserved user
+      // folder or another binding's alias dir would otherwise pass through
+      // verbatim and widen (or break) confinement on the remote host.
       const aliasOwner = roots.find(root => this.containsOrIs(root.aliasPath, entry))
       if (aliasOwner !== undefined) {
         push(this.toRemotePath({ ...route, id: route.id, aliasPath: aliasOwner.aliasPath, remotePath: aliasOwner.path, rootId: aliasOwner.id }, entry))
         continue
       }
-      if (entry.startsWith('/') && !entry.startsWith('//')) {
+      if (entry.startsWith('/') && !entry.startsWith('//') && roots.some(root => this.underRemoteRoot(root.path, entry))) {
         push(entry)
         continue
       }
-      this.warnAdoptionOnce(`addroot:${entry}`, `[remote-vs] additionalWritableRoots entry "${entry}" is a local spelling outside every root alias dir; dropping it from the remote policy`)
+      this.warnAdoptionOnce(`addroot:${entry}`, `[remote-vs] additionalWritableRoots entry "${entry}" is not under any root of this binding; dropping it from the remote policy`)
     }
     return out
   }
