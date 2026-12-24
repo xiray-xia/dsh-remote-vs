@@ -4,7 +4,7 @@
   "note": "Written by `pnpm run build`; `node build-manifest.mjs --check` verifies src/ and lib/ still match.",
   "inputs": {
     "algorithm": "sha256",
-    "digest": "1b8508b1e64d890f1a371b11ae57ba9c385cf6b4b00c23eb1efa8678e08a5194",
+    "digest": "8a77b10a197a72ce492097a6e377f5042bca638f18e95781639ec06047dd23b9",
     "count": 204,
     "files": {
       "build-manifest.mjs": "2735166590ef7d4de5c35fc0b2d678413d7c0294f080c2107776207d63ee7382",
@@ -187,7 +187,7 @@
       "src/p2/shell-bash.ts": "c9b59672b5e2f4f9acdfe46bc9139bcfce7e9e6998f9711a497acddee2156996",
       "src/p2/spill-retention.ts": "f970c08ec893d42aba0dc2206e0f6dde3a4be98fe308a7e64cbb3e8c079aaacb",
       "src/p2/ssh-proc.ts": "d38c411f357802c503ff37ecaf021e0534bd4acd36e1929bed20d25d4adf4398",
-      "src/p2/worlds.ts": "7162a174d3097bf606ee5bf58858023da3588a4798eea8015840b18d3121e3f7",
+      "src/p2/worlds.ts": "dc451501c45751366356b1e193215f094c3f493939b14379936f5154358e14c0",
       "src/paths.ts": "90aa4d6e81a8881d3898b36eaea1a16b0463c83cbe7e581afb4a5d81e402500f",
       "src/pool.ts": "c0490115ef585092405f8173055da17c26ab0671ec8c8fa43dfcdf51d8ebd03c",
       "src/preset-switch.ts": "a35839dfdd4248273579a93e1bbf54dd0ef6a226a7a3b909d4d903ff16d42e1c",
@@ -215,23 +215,23 @@
   },
   "outputs": {
     "algorithm": "sha256",
-    "digest": "84c41c80526722df18189d0b87b93a4e5bb61d19d0152e42cc2850c4e634ed71",
+    "digest": "bdb859192bf0da28c2bd5106501c1a6695e7b75617c467cf5f93a74232cce928",
     "count": 206,
     "excluded": [
       "lib/build-manifest.json",
       "lib/**/*.map"
     ],
     "files": {
-      "lib/client.js": "7ad46b677cb795f98cd2544b7164907b40fd43e5a64e133c526d387f855fb300",
-      "lib/index.js": "17ec05fa8b7d0f8692242b47118dd2e85d69b9c32708e0832824968a402b56ea",
+      "lib/client.js": "acf8d5d6230dd3922efda6724400639d4c8d01e94a1c994eac61014c3d3e5584",
+      "lib/index.js": "8ddf474997a3b3384b4b6145774e33ff3c6658d9ec226c8824ebad1560f9856d",
       "lib/p2-bridge-refs.js": "ad22b8c37cf801d7a4383047892eb494d15c95b3085b1c46dbafec03a0c54283",
       "lib/p2-bridge.js": "e110694b662fcf8e0440b95823db8f3470f6e048e331b3c6f9bfb8bdc8902bc6",
-      "lib/p2-router-fs.js": "a36702b2de003a5d43033b9329a0e23e20dc4aee4520d919ca556168499d0b2f",
-      "lib/p2-router-refs.js": "e22416eab2dd4c61ecf98187c1f8b937be5c94595b63fde5a8c087969ed7c6cb",
-      "lib/p2-router-spill.js": "27c025eef6f211a33a39591c3d8eac526a9577c8821f63a99b3d591e2b0fe1a6",
-      "lib/p2-router-subprocess.js": "01e7c45652c55f395815b5b98bc3251e83fa706fe338867e74b523b91e8cbe38",
-      "lib/p2-shell-bash.js": "8ec33eac59270c896119ae890ab1aeab98cf65b64d0c384c6b7987992ad71fa5",
-      "lib/ptc-runtime.js": "931f09e11011d97239672eedc9f43a92dc7e3559498ca8af5ba965a91332dfc2",
+      "lib/p2-router-fs.js": "6baefb05bd7ccbaaddae2cf4eb11c5921edf724aa6f679cac3b9093cddcae0e8",
+      "lib/p2-router-refs.js": "37f3a2490fc6a4b96a4ff3bd8831af19672aead2e538d3f38eb3160ef3996057",
+      "lib/p2-router-spill.js": "5ab40f0b0fff2e53edb109bb5db4165b78b87286c26cdf8ddb3c1a68593cb441",
+      "lib/p2-router-subprocess.js": "6abae3f7f45ac82ade23f1a327dc66d08f6413c097e6d6d0df2d76c7cb1234e9",
+      "lib/p2-shell-bash.js": "6717180e68d17432dc76fe4d0263e344e0f6624da9d7c45e632e76fd2e3f3fdd",
+      "lib/ptc-runtime.js": "76609a9a21041fe16b29bf457266ebf7cf3393bbe40d555c7375e8287b2b2d76",
       "lib/register-router-WyhnbwqA.js": "60bdc3da3457fb2d93a840a90ce028ce93dcdd9a8e15cc519f1bdb1d62707e2c",
       "lib/types/archive.d.ts": "92365ed58b6d5eaec842eaa1616d90930633e3f321ce0ca78cbdb78aeb79eb1a",
       "lib/types/changes/recorder.d.ts": "10ba2682389f76f715880a0610d337722ac8fd3c83fff01be62ef29a59ca553d",
@@ -406,7 +406,7 @@
       "lib/types/p2/shell-bash.d.ts": "8836e9c4421a9cc164568fa48bf5bfcd5b68000c24dfa48a0a013e3ef3f9fbdd",
       "lib/types/p2/spill-retention.d.ts": "6795fc6f53bf0fc66d5a7c3d663eed59a4236302029f0fd74af8cee25290c689",
       "lib/types/p2/ssh-proc.d.ts": "0235ee2dcf573fd3b4d1708c9d8aecbc0c48723724fe6c7f2d15f138c7645726",
-      "lib/types/p2/worlds.d.ts": "7ab0379114164ea1f7b9800fba81e06868790fc1bd0349652347cf38f4bc1d08",
+      "lib/types/p2/worlds.d.ts": "17756ab706c06646dd329fffc3042f0812cc282f581aef813c156645b19a22f9",
       "lib/types/paths.d.ts": "8bd9756406dfe6589db14b5d92cd9812cd18d18c6a128872f7b6880cc498e418",
       "lib/types/pool.d.ts": "eb7e8f84a7a28c7b800509d22dbceb5939c59c257540905eb722cc1660631369",
       "lib/types/preset-switch.d.ts": "48f1bf25d04d714570b0b50ff6c397dc0961d5103c0d8fa0885c2d6d739e20f5",
@@ -427,7 +427,7 @@
       "lib/types/workbench/fleet.d.ts": "b8e142bf58b7bc1bd20b5608e4a071ccd53f80925d1f62c7ab9d3439d5ba44ec",
       "lib/types/workbench/tasks.d.ts": "d50dbd718b698d7eb6e8e1f4b33330aa9d3644102ac49dc85026493efbb5a4cc",
       "lib/types/workspace-title.d.ts": "e8535af7169800fc39d4628ca9dd93554183d3a1241481d2845dd7f26f2b19f8",
-      "lib/worlds-B5EBZjXR.js": "42d53eca14eebfc6de6815844e52297fa7a89033027a19e0ba8f707e235c6da0"
+      "lib/worlds-BOcBOynj.js": "c4ef0733c80f03a6e389d60ec56fa1c7ac2d0d5785c2d106259a714745da55e7"
     }
   }
 }

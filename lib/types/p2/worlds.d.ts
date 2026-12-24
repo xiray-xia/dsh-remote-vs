@@ -173,6 +173,8 @@ export declare class RemoteWorlds {
     }[];
     /** Compare paths with platform semantics (case-insensitive on Windows). */
     private same;
+    /** Path equality up to host spelling: resolved, then platform-semantic. */
+    private samePath;
     /** True when child is at/inside parent (boundary-aware). */
     private contains;
     /** Public containment check for routers (alias mapping without decisions). */
@@ -352,7 +354,13 @@ export declare class RemoteWorlds {
     syncWorkspaces(): Promise<void>;
     /** Main folder of a native record: default environment on 0.4.0+, legacy `path` before. */
     private workspaceMainPath;
-    /** The record whose default environment lists `aliasPath` among its folders, if any. */
+    /**
+     * The record whose default environment lists `aliasPath` among its folders.
+     * Ownership-checked: a record counts as this binding's own only when its
+     * main folder is one of the binding's root alias dirs, or when no other
+     * binding claims that main folder (a foreign workspace that merely lists
+     * our alias dir as an extra folder must never be reconciled as ours).
+     */
     private findRecordByFolder;
     /**
      * Align a native workspace's folder list with the binding's roots. Managed
