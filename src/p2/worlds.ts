@@ -18,7 +18,7 @@ import type { ConfinedArgv, SandboxExecutionPolicy } from '@deepseek-ai/dsh-sand
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import type {} from '@deepseek-ai/dsh-workspace'
-import { validateRootPaths, type RemoteStore } from '../store.ts'
+import { normalizeRootPath, validateRootPaths, type RemoteStore } from '../store.ts'
 import type { RemotePool } from '../pool.ts'
 import { EXPECTED_HELPER_PROTOCOL, HELPER_PLATFORMS, HELPER_VERSION_RE, deployFailure, listPtcHelpers, probe, protocolOfStoredHelper, pushPipeline, type PushReport } from '../deploy.ts'
 import { pushHostNotice } from '../notices.ts'
@@ -773,9 +773,15 @@ export class RemoteWorlds {
         push(this.toRemotePath({ ...route, id: route.id, aliasPath: aliasOwner.aliasPath, remotePath: aliasOwner.path, rootId: aliasOwner.id }, entry))
         continue
       }
-      if (entry.startsWith('/') && !entry.startsWith('//') && roots.some(root => this.underRemoteRoot(root.path, entry))) {
-        push(entry)
-        continue
+      if (entry.startsWith('/')) {
+        // Normalize dot segments BEFORE the containment test: lexical
+        // containment alone lets /srv/main/../outside through, and the
+        // helper's realpath would then resolve it outside the root.
+        const normalized = normalizeRootPath(entry)
+        if (!entry.startsWith('//') && roots.some(root => this.underRemoteRoot(root.path, normalized))) {
+          push(normalized)
+          continue
+        }
       }
       this.warnAdoptionOnce(`addroot:${entry}`, `[remote-vs] additionalWritableRoots entry "${entry}" is not under any root of this binding; dropping it from the remote policy`)
     }
