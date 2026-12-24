@@ -298,7 +298,15 @@ export interface RemoteHostSummary {
   updatedAt: number
 }
 
-/** One remote workspace binding: a host plus a remote directory. */
+/** One remote directory bound into a workspace. `roots[0]` is the primary. */
+export interface RemoteRootRef {
+  /** Stable id within the binding (`main` for the primary root). */
+  id: string
+  /** Absolute POSIX path on the remote host. */
+  path: string
+}
+
+/** One remote workspace binding: a host plus one or more remote directories. */
 export interface RemoteWorkspaceBinding {
   /** Stable id ( cuid-ish ). */
   id: string
@@ -306,8 +314,14 @@ export interface RemoteWorkspaceBinding {
   name: string
   /** Host alias this workspace lives on. */
   alias: string
-  /** Absolute POSIX path on the remote host. */
+  /**
+   * Mirror of `roots[0].path` (the primary root), kept so a 0.44.x binary
+   * reading this store still routes the primary root. Never set it
+   * independently of `roots`.
+   */
   remotePath: string
+  /** Ordered remote roots; the first is the primary and cannot change. */
+  roots: RemoteRootRef[]
   createdAt: number
 }
 
@@ -315,8 +329,10 @@ export interface RemoteWorkspaceBinding {
 export interface RemoteRoutingStatus {
   /** Live kill-switch position. */
   mode: 'off' | 'shadow' | 'enforce'
-  /** Binding id -> materialized local alias dir. */
+  /** Binding id -> materialized local alias dir of the primary root. */
   aliasPaths: Record<string, string>
+  /** Binding id -> root id -> materialized local alias dir. */
+  aliasRoots: Record<string, Record<string, string>>
   /** Removed alias dirs that fail closed (history kept). */
   tombstones: string[]
 }

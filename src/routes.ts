@@ -2271,7 +2271,11 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           try {
             const bindings = store.listWorkspaces()
             const aliasPaths: Record<string, string> = {}
-            for (const b of bindings) aliasPaths[b.id] = worlds.aliasPathFor(b.id)
+            const aliasRoots: Record<string, Record<string, string>> = {}
+            for (const b of bindings) {
+              aliasPaths[b.id] = worlds.aliasPathFor(b.id)
+              aliasRoots[b.id] = Object.fromEntries(worlds.rootsOf(b).map(root => [root.id, root.aliasPath]))
+            }
             // Lazy registry ensure: a boot-time sync may have run before the
             // workspace registry was ready (soft-skipped); the GUI always GETs
             // on load, long after readiness, so re-sync here best-effort.
@@ -2280,6 +2284,7 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
               workspaces: bindings,
               mode: worlds.mode,
               aliasPaths,
+              aliasRoots,
               tombstones: store.listTombstones(),
               version: pluginVersion(),
               // The client's own deadlines must match what this Host would allow,
@@ -2302,7 +2307,7 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           }
           try {
             const binding = store.createWorkspace(
-              body as unknown as { name: string; alias: string; remotePath: string },
+              body as unknown as { name: string; alias: string; remotePath: string; roots?: string[] },
             )
             // Phase 4: the native directory-flow occupant needs the alias path
             // synchronously (it hands it to onPicked for Host adoption), so
@@ -2313,12 +2318,47 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
             // ENOENT again (2026-10-13 post-restart incident).
             const aliasPath = worlds.aliasPathFor(binding.id)
             try {
-              mkdirSync(aliasPath, { recursive: true })
+              for (const root of worlds.rootsOf(binding)) mkdirSync(root.aliasPath, { recursive: true })
             } catch (error) {
               throw new Error(`cannot materialize alias dir ${aliasPath}: ${error instanceof Error ? error.message : String(error)}`)
             }
             await worlds.syncWorkspaces().catch(() => undefined)
-            writeJson(res, 201, { workspace: binding, aliasPath })
+            writeJson(res, 201, {
+              workspace: binding,
+              aliasPath,
+              aliasRoots: Object.fromEntries(worlds.rootsOf(binding).map(root => [root.id, root.aliasPath])),
+            })
+          } catch (error) {
+            if (isStoreError(error)) writeStoreError(res, error)
+            else writeJson(res, 400, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (method === 'PATCH') {
+          // Replace a binding's root list (primary immutable, enforced in the
+          // store). New roots' alias dirs materialize before the sync, same
+          // loud-in-try rule as POST create.
+          const read = await readBodyOrError<Record<string, unknown>>(req, res, { objectOnly: true })
+          if (!read.ok) return
+          const body = read.body
+          const id = typeof body?.id === 'string' ? body.id : ''
+          const roots = Array.isArray(body?.roots) ? body.roots.filter((r): r is string => typeof r === 'string') : []
+          if (id === '' || roots.length === 0) {
+            writeJson(res, 400, { error: 'PATCH workspaces requires { id, roots: string[] }' })
+            return
+          }
+          try {
+            const binding = store.setWorkspaceRoots(id, roots)
+            try {
+              for (const root of worlds.rootsOf(binding)) mkdirSync(root.aliasPath, { recursive: true })
+            } catch (error) {
+              throw new Error(`cannot materialize alias dir for workspace ${id}: ${error instanceof Error ? error.message : String(error)}`)
+            }
+            await worlds.syncWorkspaces().catch(() => undefined)
+            writeJson(res, 200, {
+              workspace: binding,
+              aliasRoots: Object.fromEntries(worlds.rootsOf(binding).map(root => [root.id, root.aliasPath])),
+            })
           } catch (error) {
             if (isStoreError(error)) writeStoreError(res, error)
             else writeJson(res, 400, { error: error instanceof Error ? error.message : String(error) })

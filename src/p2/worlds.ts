@@ -276,8 +276,16 @@ export class RemoteWorlds {
     }
   }
 
-  aliasPathFor(bindingId: string): string {
-    return join(aliasRoot(), bindingId)
+  aliasPathFor(bindingId: string, rootId?: string): string {
+    return rootId === undefined || rootId === 'main'
+      ? join(aliasRoot(), bindingId)
+      : join(aliasRoot(), `${bindingId}~${rootId}`)
+  }
+
+  /** Every root of one binding with its alias dir (primary first). */
+  rootsOf(binding: RemoteWorkspaceBinding): { id: string; path: string; aliasPath: string }[] {
+    const roots = binding.roots?.length ? binding.roots : [{ id: 'main', path: binding.remotePath }]
+    return roots.map(root => ({ id: root.id, path: root.path, aliasPath: this.aliasPathFor(binding.id, root.id) }))
   }
 
   // ------------------------------------------------------------ decisions

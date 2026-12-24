@@ -1289,8 +1289,11 @@ export const api = {
   },
   // -- workspaces
   getWorkspaces: () => call<{ workspaces: RemoteWorkspaceBinding[] } & RemoteRoutingStatus & RemotePluginMeta>(REMOTE_API.workspaces),
-  createWorkspace: (payload: { name: string; alias: string; remotePath: string }) =>
-    call<{ workspace: RemoteWorkspaceBinding; aliasPath: string }>(REMOTE_API.workspaces, { method: 'POST', body: JSON.stringify(payload) }),
+  createWorkspace: (payload: { name: string; alias: string; remotePath: string; roots?: string[] }) =>
+    call<{ workspace: RemoteWorkspaceBinding; aliasPath: string; aliasRoots?: Record<string, string> }>(REMOTE_API.workspaces, { method: 'POST', body: JSON.stringify(payload) }),
+  /** Replace a binding's root list (primary first and immutable). */
+  updateWorkspaceRoots: (id: string, roots: string[]) =>
+    call<{ workspace: RemoteWorkspaceBinding; aliasRoots?: Record<string, string> }>(REMOTE_API.workspaces, { method: 'PATCH', body: JSON.stringify({ id, roots }) }),
   deleteWorkspace: (id: string) =>
     call<{ ok: boolean }>(`${REMOTE_API.workspaces}?id=${encodeURIComponent(id)}`, { method: 'DELETE' }),
   /**

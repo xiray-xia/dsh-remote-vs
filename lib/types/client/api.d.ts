@@ -418,9 +418,16 @@ export declare const api: {
         name: string;
         alias: string;
         remotePath: string;
+        roots?: string[];
     }) => Promise<{
         workspace: RemoteWorkspaceBinding;
         aliasPath: string;
+        aliasRoots?: Record<string, string>;
+    }>;
+    /** Replace a binding's root list (primary first and immutable). */
+    updateWorkspaceRoots: (id: string, roots: string[]) => Promise<{
+        workspace: RemoteWorkspaceBinding;
+        aliasRoots?: Record<string, string>;
     }>;
     deleteWorkspace: (id: string) => Promise<{
         ok: boolean;

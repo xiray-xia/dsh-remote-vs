@@ -613,7 +613,7 @@ const state: State = {
   hosts: [],
   workspaces: [],
   // Pre-bootstrap placeholder: same default as the plugin config (nforce).
-  routing: { mode: 'enforce', aliasPaths: {}, tombstones: [] },
+  routing: { mode: 'enforce', aliasPaths: {}, aliasRoots: {}, tombstones: [] },
   workspaceId: readWorkspaceId(),
   status: undefined,
   head: undefined,
@@ -1283,7 +1283,7 @@ export function refreshAll(): Promise<void> {
       patch({
         hosts,
         workspaces: payload.workspaces,
-        routing: { mode: payload.mode, aliasPaths: payload.aliasPaths, tombstones: payload.tombstones },
+        routing: { mode: payload.mode, aliasPaths: payload.aliasPaths, aliasRoots: payload.aliasRoots ?? {}, tombstones: payload.tombstones },
         workspaceId: key,
         repoSubdir: readRepoSubdir(key),
         gitDeadlineMs: timeouts.gitMs,

@@ -5,6 +5,7 @@ import type { ConfinedArgv, SandboxExecutionPolicy } from '@deepseek-ai/dsh-sand
 import type { SessionId } from '@deepseek-ai/dsh-session';
 import type { RemoteStore } from '../store.ts';
 import type { RemotePool } from '../pool.ts';
+import type { RemoteWorkspaceBinding } from '../protocol.ts';
 import { RpcConnection, type RpcDialOpts } from './helper-rpc.ts';
 import { SshProcRuntime } from './ssh-proc.ts';
 export type RoutingMode = 'off' | 'shadow' | 'enforce';
@@ -148,7 +149,13 @@ export declare class RemoteWorlds {
     private readonly platform;
     constructor(ctx: Context, deps: WorldsDeps);
     get mode(): RoutingMode;
-    aliasPathFor(bindingId: string): string;
+    aliasPathFor(bindingId: string, rootId?: string): string;
+    /** Every root of one binding with its alias dir (primary first). */
+    rootsOf(binding: RemoteWorkspaceBinding): {
+        id: string;
+        path: string;
+        aliasPath: string;
+    }[];
     /** Compare paths with platform semantics (case-insensitive on Windows). */
     private same;
     /** True when child is at/inside parent (boundary-aware). */

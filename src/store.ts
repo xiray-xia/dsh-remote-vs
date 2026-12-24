@@ -51,6 +51,15 @@ interface StoreDoc {
    * alias seeds a fresh fingerprint instead of inheriting a stale pin.
    */
   hostFingerprints?: Record<string, string>
+  /**
+   * Materialized alias dirs not (yet) owned by a binding, keyed by alias-dir
+   * basename: the native Edit-workspace dialog flow picks a remote directory
+   * before any binding claims it, so the materialized dir waits here until
+   * syncWorkspaces adopts it into the binding whose native workspace lists
+   * it as a folder. Losing an entry only loses adoptability (the dir stays
+   * unmanaged), never routing safety, so load sanitizes tolerantly.
+   */
+  looseRoots?: Record<string, { alias: string; remotePath: string }>
 }
 
 /** Empty document. */
@@ -163,6 +172,76 @@ export interface WorkspacePayload {
   name: string
   alias: string
   remotePath: string
+  /** Ordered remote roots (paths); when present the first must equal `remotePath`. */
+  roots?: string[]
+}
+
+/** Hard cap on roots per binding: each root is a tree, a watcher set and a scan loop. */
+export const MAX_REMOTE_ROOTS = 8
+
+/** Trim trailing slashes (except the filesystem root itself) for root comparison/storage. */
+export function normalizeRootPath(path: string): string {
+  return path.length > 1 ? path.replace(/\/+$/, '') : path
+}
+
+/** Boundary-aware POSIX containment: true when `child` is strictly under `parent`. */
+function rootContains(parent: string, child: string): boolean {
+  if (parent === '/') return child !== '/'
+  return child.startsWith(`${parent}/`)
+}
+
+/**
+ * Validate a root path list for create/setRoots and return it normalized.
+ * Throws with the exact problem; callers surface it verbatim.
+ */
+export function validateRootPaths(paths: readonly string[]): string[] {
+  if (!Array.isArray(paths) || paths.length === 0) throw new Error('at least one remote root is required')
+  if (paths.length > MAX_REMOTE_ROOTS) throw new Error(`at most ${MAX_REMOTE_ROOTS} remote roots per workspace`)
+  const normalized = paths.map(path => {
+    if (typeof path !== 'string' || path.trim() === '') throw new Error('remote root must be a non-empty absolute POSIX path')
+    const trimmed = path.trim()
+    if (!trimmed.startsWith('/')) throw new Error(`remote root must be an absolute POSIX path: ${trimmed}`)
+    return normalizeRootPath(trimmed)
+  })
+  for (let i = 0; i < normalized.length; i += 1) {
+    for (let j = i + 1; j < normalized.length; j += 1) {
+      const a = normalized[i] as string
+      const b = normalized[j] as string
+      if (a === b) throw new Error(`duplicate remote root: ${a}`)
+      if (rootContains(a, b)) throw new Error(`remote roots must not nest: ${a} contains ${b}`)
+      if (rootContains(b, a)) throw new Error(`remote roots must not nest: ${b} contains ${a}`)
+    }
+  }
+  return normalized
+}
+
+/**
+ * Derive a binding's roots from its stored shape: a valid stored list wins;
+ * anything else falls back to the legacy single `remotePath` as the primary.
+ * Tolerant by design (load path): an unusable record keeps the legacy field
+ * untouched rather than failing the whole store.
+ */
+function sanitizeBindingRoots(binding: RemoteWorkspaceBinding): RemoteWorkspaceBinding {
+  const raw = (binding as { roots?: unknown }).roots
+  if (Array.isArray(raw) && raw.length > 0) {
+    const roots: { id: string; path: string }[] = []
+    const seen = new Set<string>()
+    for (const entry of raw) {
+      if (typeof entry !== 'object' || entry === null) continue
+      const { id, path } = entry as { id?: unknown; path?: unknown }
+      if (typeof id !== 'string' || id === '' || typeof path !== 'string' || !path.startsWith('/')) continue
+      const normalized = normalizeRootPath(path)
+      if (seen.has(normalized)) continue
+      seen.add(normalized)
+      roots.push({ id, path: normalized })
+    }
+    if (roots.length > 0) return { ...binding, roots, remotePath: (roots[0] as { path: string }).path }
+  }
+  if (typeof binding.remotePath === 'string' && binding.remotePath.startsWith('/')) {
+    const path = normalizeRootPath(binding.remotePath)
+    return { ...binding, remotePath: path, roots: [{ id: 'main', path }] }
+  }
+  return binding
 }
 
 /**
@@ -251,7 +330,7 @@ export class RemoteStore {
     return {
       version: 1,
       hosts: doc.hosts,
-      workspaces: doc.workspaces,
+      workspaces: doc.workspaces.map(binding => sanitizeBindingRoots(binding)),
       tombstones: Array.isArray(doc.tombstones) ? doc.tombstones.filter(t => typeof t === 'string') : [],
       ...(() => {
         const defaultProxy = sanitizeDefaultProxy((doc as { defaultProxy?: unknown }).defaultProxy)
@@ -277,6 +356,18 @@ export class RemoteStore {
           clean[alias] = isValidHostFingerprint(fingerprint) ? fingerprint : CORRUPT_HOST_FINGERPRINT
         }
         return Object.keys(clean).length > 0 ? { hostFingerprints: clean } : {}
+      })(),
+      ...(() => {
+        const raw = (doc as { looseRoots?: unknown }).looseRoots
+        if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {}
+        const clean: Record<string, { alias: string; remotePath: string }> = {}
+        for (const [dirName, entry] of Object.entries(raw)) {
+          if (typeof entry !== 'object' || entry === null) continue
+          const { alias, remotePath } = entry as { alias?: unknown; remotePath?: unknown }
+          if (typeof alias !== 'string' || alias === '' || typeof remotePath !== 'string' || !remotePath.startsWith('/')) continue
+          clean[dirName] = { alias, remotePath: normalizeRootPath(remotePath) }
+        }
+        return Object.keys(clean).length > 0 ? { looseRoots: clean } : {}
       })(),
     }
   }
@@ -894,18 +985,24 @@ export class RemoteStore {
 
   createWorkspace(payload: WorkspacePayload): RemoteWorkspaceBinding {
     if (typeof payload.name !== 'string' || payload.name.trim() === '') throw new Error('name must be a non-empty string')
-    if (typeof payload.remotePath !== 'string' || !payload.remotePath.startsWith('/')) {
-      throw new Error('remotePath must be an absolute POSIX path')
+    const paths = validateRootPaths(payload.roots ?? [payload.remotePath])
+    if (payload.roots !== undefined && payload.remotePath !== undefined
+      && typeof payload.remotePath === 'string' && payload.remotePath.startsWith('/')) {
+      if (normalizeRootPath(payload.remotePath) !== paths[0]) {
+        throw new Error('remotePath must equal the primary (first) root')
+      }
     }
     return this.mutate(() => {
       if (!this.doc.hosts.some(host => host.alias === payload.alias)) {
         throw new Error(`unknown host alias: ${payload.alias}`)
       }
+      const roots = paths.map((path, index) => ({ id: index === 0 ? 'main' : `r${index + 1}`, path }))
       const binding: RemoteWorkspaceBinding = {
         id: randomUUID().slice(0, 8),
         name: payload.name.trim(),
         alias: payload.alias,
-        remotePath: payload.remotePath,
+        remotePath: (roots[0] as { path: string }).path,
+        roots,
         createdAt: Date.now(),
       }
       this.doc.workspaces.push(binding)
@@ -913,13 +1010,79 @@ export class RemoteStore {
     })
   }
 
+  /**
+   * Replace a binding's root list. The primary root (first) is immutable —
+   * changing it would re-home the native workspace record and every session
+   * in it — but additional roots may be appended or removed. Existing paths
+   * keep their root ids; removed roots get a tombstone per alias dir so
+   * sessions parked in a removed root fail closed instead of going local.
+   */
+  setWorkspaceRoots(id: string, paths: readonly string[]): RemoteWorkspaceBinding {
+    const normalized = validateRootPaths(paths)
+    return this.mutate(() => {
+      const binding = this.doc.workspaces.find(w => w.id === id)
+      if (binding === undefined) throw new Error(`unknown workspace: ${id}`)
+      const current = sanitizeBindingRoots(binding)
+      if (normalized[0] !== (current.roots[0] as { path: string }).path) {
+        throw new Error('the primary root cannot change; create a new workspace to re-home it')
+      }
+      const kept = new Set(normalized)
+      for (const root of current.roots) {
+        if (root.id === 'main' || kept.has(root.path)) continue
+        this.recordTombstone(join(aliasRoot(), `${id}~${root.id}`))
+      }
+      const usedIds = new Set<string>()
+      const roots = normalized.map(path => {
+        const existing = current.roots.find(root => root.path === path)
+        if (existing !== undefined) {
+          usedIds.add(existing.id)
+          return { id: existing.id, path }
+        }
+        // Never reuse an id a removed root had: its alias dir was just
+        // tombstoned under that name, and a live root must not inherit it.
+        let n = 2
+        while (usedIds.has(`r${n}`) || current.roots.some(root => root.id === `r${n}`)) n += 1
+        usedIds.add(`r${n}`)
+        return { id: `r${n}`, path }
+      })
+      binding.roots = roots
+      binding.remotePath = (roots[0] as { path: string }).path
+      return binding
+    })
+  }
+
+  /** Alias-dir basename -> the remote root it was materialized for (adoption sidecar). */
+  listLooseRoots(): Record<string, { alias: string; remotePath: string }> {
+    this.reload()
+    return { ...this.doc.looseRoots }
+  }
+
+  recordLooseRoot(dirName: string, alias: string, remotePath: string): void {
+    this.mutate(() => {
+      this.doc.looseRoots = { ...this.doc.looseRoots, [dirName]: { alias, remotePath: normalizeRootPath(remotePath) } }
+    })
+  }
+
+  dropLooseRoot(dirName: string): void {
+    this.mutate(() => {
+      if (this.doc.looseRoots?.[dirName] === undefined) return
+      const next = { ...this.doc.looseRoots }
+      delete next[dirName]
+      this.doc.looseRoots = next
+    })
+  }
+
   removeWorkspace(id: string): boolean {
     return this.mutate(() => {
       const victim = this.doc.workspaces.find(w => w.id === id)
       if (victim === undefined) return false
-      // Tombstone the alias BEFORE dropping the binding (history stays readable,
-      // new tool calls fail closed instead of silently running locally).
+      // Tombstone every root alias BEFORE dropping the binding (history stays
+      // readable, new tool calls fail closed instead of silently running locally).
+      const current = sanitizeBindingRoots(victim)
       this.recordTombstone(join(aliasRoot(), id))
+      for (const root of current.roots) {
+        if (root.id !== 'main') this.recordTombstone(join(aliasRoot(), `${id}~${root.id}`))
+      }
       this.doc.workspaces = this.doc.workspaces.filter(w => w.id !== id)
       return true
     })

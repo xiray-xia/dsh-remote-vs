@@ -32,7 +32,18 @@ export interface WorkspacePayload {
     name: string;
     alias: string;
     remotePath: string;
+    /** Ordered remote roots (paths); when present the first must equal `remotePath`. */
+    roots?: string[];
 }
+/** Hard cap on roots per binding: each root is a tree, a watcher set and a scan loop. */
+export declare const MAX_REMOTE_ROOTS = 8;
+/** Trim trailing slashes (except the filesystem root itself) for root comparison/storage. */
+export declare function normalizeRootPath(path: string): string;
+/**
+ * Validate a root path list for create/setRoots and return it normalized.
+ * Throws with the exact problem; callers surface it verbatim.
+ */
+export declare function validateRootPaths(paths: readonly string[]): string[];
 /**
  * The effective network route one dial must take (see `resolveProxy`).
  *
@@ -203,6 +214,21 @@ export declare class RemoteStore {
     clearHostFingerprint(alias: string): void;
     listWorkspaces(): RemoteWorkspaceBinding[];
     createWorkspace(payload: WorkspacePayload): RemoteWorkspaceBinding;
+    /**
+     * Replace a binding's root list. The primary root (first) is immutable —
+     * changing it would re-home the native workspace record and every session
+     * in it — but additional roots may be appended or removed. Existing paths
+     * keep their root ids; removed roots get a tombstone per alias dir so
+     * sessions parked in a removed root fail closed instead of going local.
+     */
+    setWorkspaceRoots(id: string, paths: readonly string[]): RemoteWorkspaceBinding;
+    /** Alias-dir basename -> the remote root it was materialized for (adoption sidecar). */
+    listLooseRoots(): Record<string, {
+        alias: string;
+        remotePath: string;
+    }>;
+    recordLooseRoot(dirName: string, alias: string, remotePath: string): void;
+    dropLooseRoot(dirName: string): void;
     removeWorkspace(id: string): boolean;
     /**
      * Record one tombstone without writing (idempotent).
