@@ -4,7 +4,7 @@
   "note": "Written by `pnpm run build`; `node build-manifest.mjs --check` verifies src/ and lib/ still match.",
   "inputs": {
     "algorithm": "sha256",
-    "digest": "61a5d3a2a16b4dd5fed6859f6440aac0620d8323d53710f13d4a06531b817b73",
+    "digest": "26376dfffee7a073bb38487e2e2947eb5abde597cb88900561d3ff29a5f2a5b5",
     "count": 204,
     "files": {
       "build-manifest.mjs": "2735166590ef7d4de5c35fc0b2d678413d7c0294f080c2107776207d63ee7382",
@@ -32,7 +32,7 @@
       "src/client/QuickOpen.tsx": "1bcca87a3e1883c86a950b29d71b5d316aeb894a18953d75f6b5c9ff09bb674f",
       "src/client/RemoteDirectoryPicker.tsx": "7de6ed407918749fe4bc14cc504e77aa847ac9167fc9f9f15dd0fbd386488f11",
       "src/client/RemoteEditorView.tsx": "f5b9b09ef667cb0cd03f9693251fb8fceab1de76d3e9bc5f9fd41c409ceb2ae6",
-      "src/client/RemoteExplorer.tsx": "bcfad26d35d2b4d205a3e06e974adbc3a58ab0bd554fbc8d242e3fb01743b112",
+      "src/client/RemoteExplorer.tsx": "92f45c485c5bd65f6fc587842dc479087bde290424e8e33b10436bf5a794c15f",
       "src/client/RemoteRoot.tsx": "026286f745059e837d4ab8f29440e0d9bab59a78347857648b8e7d5d72e2f8af",
       "src/client/RemoteTransferDialog.tsx": "a6fce7cb9bed63a8bd78ecedef6f89ece036dcff30132e05c170e55d4412d5a1",
       "src/client/SearchView.tsx": "6841be0aac9e599846ac04cd5911efe30927b57b1e7edd893815e122c5a409f5",
@@ -144,7 +144,7 @@
       "src/client/vsc/terminal-theme.ts": "4ba6160a12421bc3ed7cfd589fcbe4d92916c704e80488d4a7ab425282041cce",
       "src/client/vsc/terminal-writer.ts": "959ed23413c7966afea036a30fb2b172f1468915b583a679a1b9129114b20de1",
       "src/client/vsc/tokenize.ts": "82f0f4f0a8fd460b82f0a3a8e6de08834b3b0f0e91275e6c82ffb440d06ada13",
-      "src/client/vsc/vsc.css": "3aecc160453c9d524db00d4bd894ea1eaa0db9fa3606295761dfe44048797504",
+      "src/client/vsc/vsc.css": "3a85e35d78f1b5f41a83ac07f8aada129983e4a13ddd2760b9a2651ca5edf444",
       "src/client/wb/WorkbenchPage.tsx": "1cbdc2f780b6169185dd3abd130b5abc89ccf0f8943629012aa303c6d407ed53",
       "src/client/wb/data.ts": "871cf3d907dd23e007b980b2bf0f0bf208d91b185828ffd88996e321a521cf4b",
       "src/client/wb/events.tsx": "2bddd1f7b86647a65c9b05d555b463027463f13640dceec6ab9636cdb4473f22",
@@ -215,14 +215,14 @@
   },
   "outputs": {
     "algorithm": "sha256",
-    "digest": "225aed48bf9dd7ed56d24ca74dfa7ecd7da5c6a001545ec05e13e2c2c7384e89",
+    "digest": "7bc2b834f977d78514a40f63c22440864d56fa3bdc4d083deab30f9e0cd25bd1",
     "count": 206,
     "excluded": [
       "lib/build-manifest.json",
       "lib/**/*.map"
     ],
     "files": {
-      "lib/client.js": "eb3f9ba27d5403b0686fb9bd14e94bc9a9af1b88966711a0014683becbcc1bfb",
+      "lib/client.js": "8f339eaa495834f7d147d41826ca77bb981b8624ee42f944a5519c6657b0723a",
       "lib/index.js": "64c617961f08e99fe569e618a1e82d2aaab0c06053c731e478ea0a37138aaad4",
       "lib/p2-bridge-refs.js": "ad22b8c37cf801d7a4383047892eb494d15c95b3085b1c46dbafec03a0c54283",
       "lib/p2-bridge.js": "e110694b662fcf8e0440b95823db8f3470f6e048e331b3c6f9bfb8bdc8902bc6",
@@ -255,7 +255,7 @@
       "lib/types/client/QuickOpen.d.ts": "4805715579b8e8f379501abbc58b5a79ec42c14fb3f9f2c89dc33d7ce39e3ea3",
       "lib/types/client/RemoteDirectoryPicker.d.ts": "67b92aec648e622abac55c8d15e6f7de2fe7cf775d3652190f6c247427501d8a",
       "lib/types/client/RemoteEditorView.d.ts": "c279d4542341edc3bc68f345db15aa618ec7e79bac6e7a7197549aa14aced409",
-      "lib/types/client/RemoteExplorer.d.ts": "a87ff54b5acf65bf88749e4ce5dec1f826c9cdc1d8cf5a6cd987398551911ba7",
+      "lib/types/client/RemoteExplorer.d.ts": "51e30e4d0d7d84f3fd11c758439e09129e071e6a398e77bfa0cb3c59fb79f112",
       "lib/types/client/RemoteRoot.d.ts": "7a117a20355e2545b87dd2a1f90b1dae5f1039765a32d9a2b08583174b009fd5",
       "lib/types/client/RemoteTransferDialog.d.ts": "00d4d741d290811b432a0c93d617813989218dbf6c086eae1008c0409ed5f4cd",
       "lib/types/client/SearchView.d.ts": "8efc82ac4594ea2e30674177a1aef37e8bcb4b120c56ae5c95516cee2bfa05a6",

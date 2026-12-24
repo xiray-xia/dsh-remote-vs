@@ -110,6 +110,16 @@ export declare function isMissingExtractDestination(error: unknown): boolean;
  */
 export declare function relativeToRoot(root: string, path: string): string;
 /**
+ * Drop-hint label for one landing directory: relative to its OWNING root,
+ * prefixed with that root's name for non-primary roots — the primary-only
+ * spelling collapsed every other root's targets to a bare last segment,
+ * which read as "uploads only land at the root".
+ */
+export declare function dropHintLabel(roots: readonly {
+    id: string;
+    path: string;
+}[], primaryRoot: string, path: string): string;
+/**
  * Where a copy/cut/move of `sourcePath` into `intoDir` lands.
  *
  * `fs-ops`' commands copy/move the entry KEEPING its basename, so the new path

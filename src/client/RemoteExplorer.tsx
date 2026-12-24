@@ -252,6 +252,30 @@ export function relativeToRoot(root: string, path: string): string {
 }
 
 /**
+ * Drop-hint label for one landing directory: relative to its OWNING root,
+ * prefixed with that root's name for non-primary roots — the primary-only
+ * spelling collapsed every other root's targets to a bare last segment,
+ * which read as "uploads only land at the root".
+ */
+export function dropHintLabel(
+  roots: readonly { id: string; path: string }[],
+  primaryRoot: string,
+  path: string,
+): string {
+  for (const root of roots) {
+    const base = root.path.replace(/\/+$/, '')
+    if (path === base) {
+      return roots.length > 1 && root.id !== 'main' ? base.split('/').pop() ?? base : relativeToRoot(primaryRoot, path)
+    }
+    if (path.startsWith(`${base}/`)) {
+      const rel = path.slice(base.length + 1)
+      return roots.length > 1 && root.id !== 'main' ? `${base.split('/').pop() ?? base}/${rel}` : rel
+    }
+  }
+  return relativeToRoot(primaryRoot, path)
+}
+
+/**
  * Where a copy/cut/move of `sourcePath` into `intoDir` lands.
  *
  * `fs-ops`' commands copy/move the entry KEEPING its basename, so the new path
@@ -4396,7 +4420,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
           resolution) — the visible flicker while dragging files in. */}
       {dropTarget !== undefined && dropHint !== undefined && (
         <div className="rvs-drop-hint" title={dropTarget}>
-          {`${t('files.dropToUpload')} → ${relativeToRoot(root, dropHint)}`}
+          {`${t('files.dropToUpload')} → ${dropHintLabel(roots, root, dropHint)}`}
         </div>
       )}
       {menu.menu !== undefined && (
