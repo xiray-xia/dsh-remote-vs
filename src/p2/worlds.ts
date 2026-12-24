@@ -1074,10 +1074,18 @@ export class RemoteWorlds {
       return false
     }
     try {
-      await environments.setResources(envId, resources.map(resource =>
+      // Dedupe after mapping: on a retry sync, reconcile may already have
+      // appended the adopted alias dir alongside the still-present loose
+      // one — mapping loose->alias then would duplicate the alias entry,
+      // which the host rejects, wedging the retry forever. Keep the first
+      // occurrence of each folder; the loose entry's removal is the point.
+      const mapped = resources.map(resource =>
         resource.path !== undefined && this.samePath(resource.path, loosePath)
           ? { ...resource, path: aliasPath }
-          : resource) as { kind: 'dir'; path: string }[])
+          : resource)
+      const deduped = mapped.filter((resource, index) => resource.path === undefined
+        || mapped.findIndex(other => other.path !== undefined && this.samePath(other.path, resource.path as string)) === index)
+      await environments.setResources(envId, deduped as { kind: 'dir'; path: string }[])
       return true
     } catch (error) {
       this.warnAdoptionOnce(`rewrite:${dirName}`, `[remote-vs] loose root ${dirName} adopted but its environment folder could not be rewritten: ${error instanceof Error ? error.message : String(error)}`)
