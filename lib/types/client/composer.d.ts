@@ -247,7 +247,10 @@ export declare function sameLocalDir(left: string, right: string): boolean;
  * the viewed binding — see `use-remote-chat-target.ts`); an unrepresentable
  * path is a logged no-op, never an absolute mention.
  */
-export declare function insertRemoteReference(ctx: Context | undefined, sessionId: string, remoteRoot: string, absPath: string, isDir: boolean): boolean;
+export declare function insertRemoteReference(ctx: Context | undefined, sessionId: string, remoteRoot: string, absPath: string, isDir: boolean, roots?: readonly {
+    id: string;
+    path: string;
+}[]): boolean;
 /** Max inserted selection length (UTF-16 code units, i.e. JS `.length`). */
 export declare const SELECTION_LIMIT = 500;
 /** The source line span a selection maps to (1-based, inclusive). */

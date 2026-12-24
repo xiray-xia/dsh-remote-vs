@@ -505,17 +505,43 @@ export function insertRemoteReference(
   remoteRoot: string,
   absPath: string,
   isDir: boolean,
+  roots?: readonly { id: string; path: string }[],
 ): boolean {
   // The shared explorer store boots asynchronously: before its context lands
   // the insertion is a no-op rather than a crash.
   if (ctx === undefined) return false
   try {
-    const relative = remoteRelativePath(remoteRoot, absPath)
+    // Multi-root (or root-aware callers): the mention uses the ABSOLUTE
+    // remote spelling for every root — the same form the host picker
+    // inserts for remote candidates, so the agent resolves it against the
+    // exact root the file lives under instead of guessing from a bare
+    // relative token. Containment is still proven first: we only reach the
+    // absolute token when some root actually contains the path.
+    let relative: string | undefined
+    let absoluteToken = false
+    if (roots !== undefined && roots.length > 0) {
+      let best: { root: { id: string; path: string }; relative: string } | undefined
+      for (const candidate of roots) {
+        const rel = remoteRelativePath(candidate.path, absPath)
+        if (rel !== undefined && (best === undefined || candidate.path.length > best.root.path.length)) {
+          best = { root: candidate, relative: rel }
+        }
+      }
+      if (best === undefined) {
+        console.warn('[dsh-remote-vs] reference insert skipped: path outside the remote workspace roots')
+        return false
+      }
+      relative = best.relative
+      absoluteToken = true
+    } else {
+      relative = remoteRelativePath(remoteRoot, absPath)
+    }
     if (relative === undefined) {
       console.warn('[dsh-remote-vs] reference insert skipped: path outside the remote workspace root')
       return false
     }
-    const token = isDir ? directoryMention(relative) : mentionFor(relative, 'file')?.mention
+    const mentionPath = absoluteToken ? absPath : relative
+    const token = isDir ? directoryMention(mentionPath) : mentionFor(mentionPath, 'file')?.mention
     if (token === undefined) {
       console.warn('[dsh-remote-vs] reference insert skipped: path cannot be represented as a mention')
       return false
@@ -525,7 +551,7 @@ export function insertRemoteReference(
       // click; the host adds space after a chip but not before it.
       return appendToDraft(ctx, sessionId, `${token} `)
     }
-    const label = mentionFor(relative, 'file')?.label ?? token
+    const label = mentionFor(mentionPath, 'file')?.label ?? token
     return insertReferenceOrText(ctx, sessionId, {
       label,
       text: token,

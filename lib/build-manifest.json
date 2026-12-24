@@ -4,7 +4,7 @@
   "note": "Written by `pnpm run build`; `node build-manifest.mjs --check` verifies src/ and lib/ still match.",
   "inputs": {
     "algorithm": "sha256",
-    "digest": "0979537151693ef82fbcdfc0c3b930638046fd2fafd01a3e1fc3c4d4827a0ca1",
+    "digest": "b2d369c9278f257a459342e796b2d7f52a8a806d09f5b4bb6aa7713f6c09ba81",
     "count": 204,
     "files": {
       "build-manifest.mjs": "2735166590ef7d4de5c35fc0b2d678413d7c0294f080c2107776207d63ee7382",
@@ -32,7 +32,7 @@
       "src/client/QuickOpen.tsx": "eb1a04504e57ed7c39394db7093e3c58b3c589a5d3d23a40abd7c313af4624c4",
       "src/client/RemoteDirectoryPicker.tsx": "7de6ed407918749fe4bc14cc504e77aa847ac9167fc9f9f15dd0fbd386488f11",
       "src/client/RemoteEditorView.tsx": "f5b9b09ef667cb0cd03f9693251fb8fceab1de76d3e9bc5f9fd41c409ceb2ae6",
-      "src/client/RemoteExplorer.tsx": "761c09c4d95e82154dcafe47319613aa665f911ffe5d5fcbe51cbcd274fd0df2",
+      "src/client/RemoteExplorer.tsx": "ee0f08a8d31d2c7e13dcbacd458a988668cf4dbbdb387699ec2f296c299ea2ac",
       "src/client/RemoteRoot.tsx": "026286f745059e837d4ab8f29440e0d9bab59a78347857648b8e7d5d72e2f8af",
       "src/client/RemoteTransferDialog.tsx": "a6fce7cb9bed63a8bd78ecedef6f89ece036dcff30132e05c170e55d4412d5a1",
       "src/client/SearchView.tsx": "6841be0aac9e599846ac04cd5911efe30927b57b1e7edd893815e122c5a409f5",
@@ -62,7 +62,7 @@
       "src/client/changes/undo-affordance.ts": "a8fcd19c45e3820cbae2c3d4ebab6226d14e8c35c569ab8b5b0143f21deb783b",
       "src/client/changes/undo-context.ts": "554fa26211a6160de62409727ee03e1674022e19adf0aaa3655b38dd8ebb5366",
       "src/client/changes/undo-target.ts": "672ffe8e2ac5ed8b4d3be5c0c43957eeefdc2089be8c3c13dc8cc42f4dccb0d6",
-      "src/client/composer.ts": "4bb602ad1378eb805f86a8e900a624fa701ace3604e3c39a8397947ffa890bbc",
+      "src/client/composer.ts": "5f6b6b4ebbac06d4b536bd3d983f4d6256311474e2e8dcc4bf1a336c96d8bf25",
       "src/client/connection.ts": "cd2cd3fea99fc5c1eb8faa4bbe510cef575952159255c30cf9eb1f4a0bf90556",
       "src/client/css.d.ts": "72d9c74aacaec7e323b66ef159a8e3435d3b31a5d5afc726056bd9d9c3dc777e",
       "src/client/ctx-soft-get.ts": "3418ddf513964ebecd8e88fbbdeec23f477c90b87f8b5a4790d5c8b1f9eab325",
@@ -215,14 +215,14 @@
   },
   "outputs": {
     "algorithm": "sha256",
-    "digest": "85658e30cb7c60c74add6281a92a12930e51d2ea1a1502bc700db0c72a1c8a4d",
+    "digest": "dae200d4ea0ee3ec7cad82f2aece8a2ace08f493c98b39f1c7489a28bb6f144f",
     "count": 206,
     "excluded": [
       "lib/build-manifest.json",
       "lib/**/*.map"
     ],
     "files": {
-      "lib/client.js": "5dfb1fe5065b4a0a0479b1fa4a427e723a8877aa3689bab2bccf68cb7031d814",
+      "lib/client.js": "69ae9ef8925ece6b9be538e8a38384f82ad63d32c02f9169e09d7847ceb9406d",
       "lib/index.js": "d9e4bdb4581bf1bdd5050778cb799e0a363d5848ef4fece048a8d018035097ea",
       "lib/p2-bridge-refs.js": "ad22b8c37cf801d7a4383047892eb494d15c95b3085b1c46dbafec03a0c54283",
       "lib/p2-bridge.js": "e110694b662fcf8e0440b95823db8f3470f6e048e331b3c6f9bfb8bdc8902bc6",
@@ -284,7 +284,7 @@
       "lib/types/client/changes/undo-affordance.d.ts": "7a47c4d5d528bd36fbea31fd21af4fcce712c8217d86ca9c0194066d95132835",
       "lib/types/client/changes/undo-context.d.ts": "23fadb7987d38830311d5a3e1ea979b9c23ae64e89af6f86930bfc29400228f6",
       "lib/types/client/changes/undo-target.d.ts": "ca6e08600a330425921880a12c0f1a3d139231704a3fdbd6e1c53fba6aefec56",
-      "lib/types/client/composer.d.ts": "1b18d2a3f173638241e1bb59dd85c21a6621aaf645bc61b89d104d88148a44db",
+      "lib/types/client/composer.d.ts": "1ed3d9a146d6985447237f324c09990156a89eade6156809a96ae476c772c525",
       "lib/types/client/connection.d.ts": "49529deb812ebb563475e4d189d1b2491411ba75f2369a2119a74367a43e0b29",
       "lib/types/client/ctx-soft-get.d.ts": "977565bef579f700802bf044e87e75503f5d1460a4a90869a352e3069e8a59d4",
       "lib/types/client/doctor.d.ts": "58f1a2698fcc8df8fa5fdd4de29dbf98b5fff771b6c30895352f05ccf80a983f",

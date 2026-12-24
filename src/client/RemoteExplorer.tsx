@@ -3545,7 +3545,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
             // file outside that repository unrepresentable and every file inside
             // it off by the repository prefix. See the reference-root rule in
             // composer.ts's `remoteRelativePath`.
-            if (!insertRemoteReference(ctx, chatTarget.sessionId, root, item.path, item.isDir)) insertFailed = true
+            if (!insertRemoteReference(ctx, chatTarget.sessionId, root, item.path, item.isDir, roots)) insertFailed = true
           }
           if (insertFailed) toast(t('files.referenceFailed'), true)
         },
@@ -3804,7 +3804,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       if (chatTarget.sessionId === undefined) return
       // Workspace-rooted, never `repoRoot`: see the rule at the context-menu
       // call site above (the selected repository may be a workspace subdir).
-      if (!insertRemoteReference(ctx, chatTarget.sessionId, root, entry.path, entry.isDir)) toast(t('files.referenceFailed'), true)
+      if (!insertRemoteReference(ctx, chatTarget.sessionId, root, entry.path, entry.isDir, roots)) toast(t('files.referenceFailed'), true)
     },
     keyDown: onRowKeyDown,
     focusPath: (path) => { setFocusedPath(path) },
