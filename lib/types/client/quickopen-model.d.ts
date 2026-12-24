@@ -123,7 +123,14 @@ export interface QuickOpenEntry {
     kind: 'file' | 'dir';
     /** Workspace-relative path, no trailing slash. */
     path: string;
+    /** Owning root id in a multi-root workspace (absent = primary/single-root). */
+    rootId?: string;
 }
+/** A rank candidate: a bare relative path, or one tagged with its root. */
+export type RankCandidate = string | {
+    path: string;
+    rootId?: string;
+};
 /**
  * Every directory implied by the file listing, sorted and capped.
  *
@@ -149,7 +156,7 @@ export declare function directoriesOf(paths: readonly string[], limit?: number):
  * the scarce, deliberate answer (there is one folder per many files).
  * Equal kind still breaks by path, keeping the list stable between keystrokes.
  */
-export declare function rankEntries(query: string, files: readonly string[], directories: readonly string[], limit: number): {
+export declare function rankEntries(query: string, files: readonly RankCandidate[], directories: readonly RankCandidate[], limit: number): {
     hits: QuickOpenEntry[];
     truncated: boolean;
 };
@@ -196,10 +203,14 @@ export type IndexPhase = 'idle' | 'loading' | 'ready' | 'error';
 export interface FileIndex {
     alias: string;
     root: string;
+    /** Root-list signature this index was built for (multi-root builds only). */
+    rootsKey?: string;
     /** Remote-write counter observed when the listing was requested. */
     writeSeq: number;
     /** Workspace-relative paths, sorted (deterministic order for equal scores). */
     paths: readonly string[];
+    /** Per-entry owning root id, aligned with `paths` (multi-root builds only). */
+    pathRoots?: readonly (string | undefined)[];
     /** This is a bounded PREFIX in the entry/byte dimension: more files exist. */
     truncated: boolean;
     /**
@@ -219,7 +230,14 @@ export interface FileIndex {
 export interface IndexTarget {
     alias: string;
     root: string;
+    /** Root-list signature (multi-root workspaces); absent for single-root. */
+    rootsKey?: string;
 }
+/** Stable signature of a binding's root list, part of the index cache identity. */
+export declare function indexRootsKey(roots: readonly {
+    id: string;
+    path: string;
+}[]): string;
 export interface IndexState {
     phase: IndexPhase;
     /**
@@ -237,8 +255,8 @@ export interface IndexState {
     error: string | undefined;
 }
 export declare function createIndexState(): IndexState;
-/** Cache identity: an index is only valid for the alias + root it came from. */
-export declare function indexTargetKey(alias: string, root: string): string;
+/** Cache identity: an index is only valid for the alias + root(s) it came from. */
+export declare function indexTargetKey(alias: string, root: string, rootsKey?: string): string;
 /** Is `left` the same workspace as `right`? A trailing slash is not another tree. */
 export declare function isSameIndexTarget(left: IndexTarget | undefined, right: IndexTarget): boolean;
 /**
@@ -254,7 +272,7 @@ export declare function isSameIndexTarget(left: IndexTarget | undefined, right: 
  * - a remote WRITE happened since the build (see `api.ts`), which is exactly
  *   when the path set can change.
  */
-export declare function indexNeedsRebuild(state: IndexState, alias: string, root: string, writeSeq: number): boolean;
+export declare function indexNeedsRebuild(state: IndexState, alias: string, root: string, writeSeq: number, rootsKey?: string): boolean;
 /**
  * Enter the loading phase for `alias` + `root`.
  *
@@ -263,7 +281,7 @@ export declare function indexNeedsRebuild(state: IndexState, alias: string, root
  * blanking on every reopen. A different target's index is dropped: its paths
  * are wrong for the new workspace.
  */
-export declare function beginIndexBuild(state: IndexState, alias: string, root: string): IndexState;
+export declare function beginIndexBuild(state: IndexState, alias: string, root: string, rootsKey?: string): IndexState;
 /**
  * Publish one finished build — but only for the workspace that is current NOW.
  *
@@ -374,6 +392,10 @@ export declare function parseFileIndexOutput(stdout: string, options?: {
 export declare function buildFileIndex(deps: FileIndexDeps, target: {
     alias: string;
     root: string;
+    roots?: readonly {
+        id: string;
+        path: string;
+    }[];
 }, options?: {
     entries?: number;
     bytes?: number;

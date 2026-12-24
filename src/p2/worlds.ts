@@ -332,6 +332,12 @@ export class RemoteWorlds {
     throw new Error('cannot allocate a loose alias dir name')
   }
 
+  /** Roots of one binding by id (empty when the binding is gone). */
+  bindingRootsById(bindingId: string): { id: string; path: string; aliasPath: string }[] {
+    const binding = this.deps.store.listWorkspaces().find(candidate => candidate.id === bindingId)
+    return binding === undefined ? [] : this.rootsOf(binding)
+  }
+
   /** Every root of one binding with its alias dir (primary first). */
   rootsOf(binding: RemoteWorkspaceBinding): { id: string; path: string; aliasPath: string }[] {
     // Legacy in-memory bindings (fakes, pre-roots records) synthesize the

@@ -97,7 +97,7 @@ export function resolveUndoTarget(input: {
   // Same id but different coordinates = the binding was edited/moved; the patch
   // was computed against the old tree.
   if (binding.alias !== origin.alias) return { ok: false, reason: 'binding-changed' }
-  if (!underRoot(binding.remotePath, origin.root)) return { ok: false, reason: 'binding-changed' }
+  if (!binding.roots?.some(root => underRoot(root.path, origin.root)) && !(binding.roots?.length ? false : underRoot(binding.remotePath, origin.root))) return { ok: false, reason: 'binding-changed' }
   if (tabPath === '' || !underRoot(origin.root, tabPath)) return { ok: false, reason: 'path-outside' }
   return { ok: true, origin }
 }

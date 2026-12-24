@@ -13,10 +13,15 @@
  *    the tree is deep.
  */
 import { type ReactNode } from 'react';
+import type { RemoteRootRef } from '../../protocol.ts';
 export declare function RepoPicker(props: {
     alias: string;
     /** Absolute workspace root (the tree the picker may browse). */
     root: string;
+    /** All roots of the binding (multi-root switcher); absent = single root. */
+    roots?: RemoteRootRef[];
+    activeRootId?: string;
+    onRootChange?: (rootId: string) => void;
     /** Currently selected workspace-relative directory ('' = the root). */
     current: string;
     onPick: (subdir: string) => void;

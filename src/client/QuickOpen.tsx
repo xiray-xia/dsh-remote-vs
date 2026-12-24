@@ -24,6 +24,7 @@ import {
   errorText,
   failIndexNow,
   indexNeedsRebuild,
+  indexRootsKey,
   loadRecentFiles,
   matchPositions,
   quickOpenIndexState,
@@ -47,6 +48,8 @@ import { MiniSpinner } from './vsc/kit.tsx'
  */
 function Row(props: {
   path: string
+  /** Owning-root label for multi-root workspaces (non-primary roots only). */
+  rootLabel?: string
   query: string
   dir: boolean
   /** Tooltip for a folder row: what Enter does (the tree, not the editor). */
@@ -82,6 +85,7 @@ function Row(props: {
       onMouseEnter={props.onHover}
     >
       {props.dir && <span className="rvs-qo-kind" aria-hidden="true">▸</span>}
+      {props.rootLabel !== undefined && <span className="rvs-qo-dir" title={props.rootLabel}>{props.rootLabel}/</span>}
       {parent !== '' && <span className="rvs-qo-dir" title={parent}>{parent}</span>}
       <span className="rvs-qo-name">
         {/* `split('')` keeps the indices code-unit aligned with the offsets
@@ -103,6 +107,8 @@ export function QuickOpen(props: { onClose: () => void }): ReactNode {
   const t = store.t
   const alias = store.alias
   const root = store.root
+  const roots = store.roots
+  const rootsKey = indexRootsKey(roots)
   /**
    * The index is a MODULE cache, not component state.
    *
@@ -203,8 +209,8 @@ export function QuickOpen(props: { onClose: () => void }): ReactNode {
       return
     }
     const writeSeq = remoteWriteSequence()
-    if (!indexNeedsRebuild(quickOpenIndexState(), alias, root, writeSeq)) return
-    replaceQuickOpenIndexState(beginIndexBuild(quickOpenIndexState(), alias, root))
+    if (!indexNeedsRebuild(quickOpenIndexState(), alias, root, writeSeq, rootsKey)) return
+    replaceQuickOpenIndexState(beginIndexBuild(quickOpenIndexState(), alias, root, rootsKey))
     // The answer is published to the cache whether or not this mount still
     // exists: the next open must see it (and an in-flight build must not leave
     // the footer saying "building…" for a modal that re-opened mid-flight).
@@ -213,13 +219,13 @@ export function QuickOpen(props: { onClose: () => void }): ReactNode {
     // captured: the settle helpers drop a result whose workspace is no longer
     // the one on screen (the user switched while the listing was in flight), and
     // `target` is what they compare against.
-    const target = { alias, root }
+    const target = { alias, root, roots }
     void buildFileIndex({ exec: api.exec, writeSequence: remoteWriteSequence }, target)
       .then(
         index => replaceQuickOpenIndexState(applyIndexResult(quickOpenIndexState(), index)),
         (error: unknown) => replaceQuickOpenIndexState(applyIndexFailure(quickOpenIndexState(), errorText(error), target)),
       )
-  }, [alias, root, t])
+  }, [alias, root, rootsKey, t])
 
   /**
    * Recent files, as workspace-relative paths.
@@ -230,16 +236,27 @@ export function QuickOpen(props: { onClose: () => void }): ReactNode {
    */
   const recent = useMemo(() => {
     if (alias === '' || root === '') return []
-    const list: string[] = []
+    const list: { path: string; rootId?: string }[] = []
     for (const absolute of loadRecentFiles(alias)) {
-      const relative = relativeToRoot(root, absolute)
-      if (relative !== undefined && relative !== '') list.push(relative)
+      for (const r of roots) {
+        const relative = relativeToRoot(r.path, absolute)
+        if (relative !== undefined && relative !== '') {
+          list.push(r.id === 'main' ? { path: relative } : { path: relative, rootId: r.id })
+          break
+        }
+      }
     }
     return list
-  }, [alias, root])
+  }, [alias, root, rootsKey])
 
   const showingRecent = query.trim() === ''
-  const candidates = showingRecent ? recent : (state.index?.paths ?? [])
+  const indexCandidates = useMemo(() => {
+    const index = state.index
+    if (index === undefined) return []
+    if (index.pathRoots === undefined) return index.paths
+    return index.paths.map((path, i) => ({ path, rootId: index.pathRoots?.[i] }))
+  }, [state.index])
+  const candidates = showingRecent ? recent : indexCandidates
   /**
    * Folders the user can jump to: the parents of the indexed files.
    *
@@ -250,10 +267,21 @@ export function QuickOpen(props: { onClose: () => void }): ReactNode {
    * Only when a query can use them: the empty query shows recent FILES, so
    * deriving ~25 000 directories there was pure cost paid on every open.
    */
-  const directories = useMemo(
-    () => (showingRecent ? [] : directoriesOf(state.index?.paths ?? [])),
-    [state.index, showingRecent],
-  )
+  const directories = useMemo(() => {
+    if (showingRecent) return []
+    const index = state.index
+    if (index === undefined) return []
+    if (index.pathRoots === undefined) return directoriesOf(index.paths)
+    const byRoot = new Map<string, string[]>()
+    index.paths.forEach((path, i) => {
+      const rootId = index.pathRoots?.[i] ?? 'main'
+      const bucket = byRoot.get(rootId) ?? []
+      bucket.push(path)
+      byRoot.set(rootId, bucket)
+    })
+    return [...byRoot.entries()].flatMap(([rootId, paths]) =>
+      directoriesOf(paths).map(path => ({ path, rootId })))
+  }, [state.index, showingRecent])
   const ranked = useMemo(
     () => rankEntries(query, candidates, showingRecent ? [] : directories, QUICKOPEN_RESULT_LIMIT),
     [query, candidates, directories, showingRecent],
@@ -281,7 +309,8 @@ export function QuickOpen(props: { onClose: () => void }): ReactNode {
    */
   const pick = (entry: QuickOpenEntry): void => {
     if (alias === '' || root === '') return
-    const absolute = absoluteFromRoot(root, entry.path)
+    const entryRoot = roots.find(r => r.id === entry.rootId)?.path ?? root
+    const absolute = absoluteFromRoot(entryRoot, entry.path)
     if (entry.kind === 'dir') {
       store.revealInExplorer(absolute)
       props.onClose()
@@ -381,8 +410,11 @@ export function QuickOpen(props: { onClose: () => void }): ReactNode {
           <div className="rvs-qo-list" id="rvs-qo-list" role="listbox" ref={listRef}>
             {ranked.hits.map((entry, index) => (
               <Row
-                key={`${entry.kind}:${entry.path}`}
+                key={`${entry.kind}:${entry.rootId ?? ''}:${entry.path}`}
                 path={entry.path}
+                rootLabel={entry.rootId !== undefined && entry.rootId !== 'main'
+                  ? (roots.find(r => r.id === entry.rootId)?.path.split('/').filter(Boolean).pop() ?? entry.rootId)
+                  : undefined}
                 dir={entry.kind === 'dir'}
                 dirHint={t('quickopen.dirHint')}
                 query={query}

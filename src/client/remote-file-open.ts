@@ -83,11 +83,19 @@ function lineOf(options: unknown): number | undefined {
  * an unknown verdict never pays for this 7s search.
  */
 async function searchSuffix(binding: RemoteOpenBinding, relative: string): Promise<string | undefined> {
-  const command = suffixFindCommand(binding.remotePath, relative)
-  if (command === undefined) return undefined
-  const result = await withDeadline(api.exec(binding.alias, command, 6_000), 7_000).catch(() => undefined)
-  if (result === undefined) return undefined
-  return uniqueSuffixMatch(binding.remotePath, relative, result.stdout)
+  const roots = binding.roots?.length ? binding.roots : [{ id: 'main', path: binding.remotePath }]
+  const hits: string[] = []
+  for (const root of roots) {
+    const command = suffixFindCommand(root.path, relative)
+    if (command === undefined) return undefined
+    const result = await withDeadline(api.exec(binding.alias, command, 6_000), 7_000).catch(() => undefined)
+    if (result === undefined) continue
+    const hit = uniqueSuffixMatch(root.path, relative, result.stdout)
+    if (hit !== undefined) hits.push(hit)
+  }
+  // Unique across ALL roots or nothing: two roots each holding the suffix
+  // spelling is ambiguity the click cannot arbitrate.
+  return hits.length === 1 ? hits[0] : undefined
 }
 
 /** Open one resolved click; returns false when it must stay native. */

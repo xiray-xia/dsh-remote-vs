@@ -1186,10 +1186,14 @@ export function decodeRepoChoice(
   return { root: primary, subdir: normalizeRepoSubdir(encoded) }
 }
 
-/** Canonical encoded repo choice ('' = legacy primary-root default). */
+/**
+ * Canonical encoded repo choice. The primary root keeps the legacy bare
+ * subdir spelling (so single-root bindings store byte-identical values to
+ * before multi-root existed); only non-primary roots carry the prefix.
+ */
 export function encodeRepoChoice(rootId: string, subdir: string): string {
   const clean = normalizeRepoSubdir(subdir)
-  return rootId === 'main' && clean === '' ? '' : `${rootId}:${clean}`
+  return rootId === 'main' ? clean : `${rootId}:${clean}`
 }
 
 /**
@@ -1669,7 +1673,7 @@ export async function jumpToTerminalPath(
   if (alias === '' || token === '') return 'missing'
   const bindings = state.workspaces.filter(item => item.alias === alias)
   const roots = bindings
-    .map(item => item.remotePath)
+    .flatMap(item => bindingRoots(item).map(root => root.path))
     .sort((left, right) => right.length - left.length)
   const candidates = resolutionCandidates(token, {
     ...(hints.home === undefined ? {} : { home: hints.home }),
@@ -1696,7 +1700,7 @@ export async function jumpToTerminalPath(
       continue
     }
     const dir = entry.isDir ? normalizeRemotePath(candidate) : parentDirectoryOf(candidate)
-    const binding = bindings.find(item => isWithinRoot(dir, item.remotePath))
+    const binding = bindings.find(item => bindingRoots(item).some(root => isWithinRoot(dir, root.path)))
     if (binding === undefined) {
       // The path exists but no workspace covers it: the tree has nowhere to show
       // it, and moving the panel somewhere unrelated would be a lie.
@@ -2496,7 +2500,8 @@ async function readGit(bindingId: string, subdir: string, cacheKey: string): Pro
   // its answer: remember where the local timeline stood when it started.
   const stageAt = stageSeq
   try {
-    const workdir = repoWorkdir(workspace.remotePath, subdir)
+    const choice = decodeRepoChoice(workspace, subdir)
+    const workdir = repoWorkdir(choice.root.path, choice.subdir)
     // The strict probe (see `probeRepoRoot`): "not a repository" is a fact,
     // while a failed probe must NOT be mistaken for one — writing an empty
     // snapshot there would destroy the cached list and show the "no repository"
@@ -2533,7 +2538,16 @@ async function readGit(bindingId: string, subdir: string, cacheKey: string): Pro
     // superseded by a repo-picker switch must not put the OLD directory back
     // (its answer is still cached under the key it started with, which is what a
     // later switch to that directory needs).
-    const settled = repoSubdirOf(workspace.remotePath, root) ?? subdir
+    const settled = ((): string => {
+      let best: { root: RemoteRootRef; subdir: string } | undefined
+      for (const candidate of bindingRoots(workspace)) {
+        const relative = repoSubdirOf(candidate.path, root)
+        if (relative !== undefined && (best === undefined || candidate.path.length > best.root.path.length)) {
+          best = { root: candidate, subdir: relative }
+        }
+      }
+      return best !== undefined ? encodeRepoChoice(best.root.id, best.subdir) : subdir
+    })()
     if (settled !== readRepoSubdir(bindingId) && latestGitRead.get(bindingId) === ticket) {
       writeRepoSubdir(bindingId, settled)
     }
@@ -2827,8 +2841,11 @@ const dirProbes = new Set<string>()
 
 function computeRel(fullPath: string): string {
   const workspace = currentWorkspace()
-  const root = workspace?.remotePath ?? ''
-  if (root !== '' && fullPath.startsWith(`${root}/`)) return fullPath.slice(root.length + 1)
+  if (workspace !== undefined) {
+    for (const root of bindingRoots(workspace)) {
+      if (root.path !== '' && fullPath.startsWith(`${root.path}/`)) return fullPath.slice(root.path.length + 1)
+    }
+  }
   return repoRelative(state.repoRoot, fullPath) || fullPath
 }
 
@@ -3144,8 +3161,9 @@ export async function reloadOpenedTab(id: string): Promise<'reloaded' | 'unchang
 export function remoteOpenBindings(): {
   bindings: RemoteWorkspaceBinding[]
   aliasPaths: Record<string, string>
+  aliasRoots: Record<string, Record<string, string>>
 } {
-  return { bindings: state.workspaces, aliasPaths: state.routing.aliasPaths }
+  return { bindings: state.workspaces, aliasPaths: state.routing.aliasPaths, aliasRoots: state.routing.aliasRoots }
 }
 
 /**

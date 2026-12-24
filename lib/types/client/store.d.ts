@@ -481,7 +481,11 @@ export declare function decodeRepoChoice(binding: RemoteWorkspaceBinding | undef
     root: RemoteRootRef;
     subdir: string;
 };
-/** Canonical encoded repo choice ('' = legacy primary-root default). */
+/**
+ * Canonical encoded repo choice. The primary root keeps the legacy bare
+ * subdir spelling (so single-root bindings store byte-identical values to
+ * before multi-root existed); only non-primary roots carry the prefix.
+ */
 export declare function encodeRepoChoice(rootId: string, subdir: string): string;
 /**
  * The root a session alias path belongs to: the root whose materialized
@@ -869,6 +873,7 @@ export declare function reloadOpenedTab(id: string): Promise<'reloaded' | 'uncha
 export declare function remoteOpenBindings(): {
     bindings: RemoteWorkspaceBinding[];
     aliasPaths: Record<string, string>;
+    aliasRoots: Record<string, Record<string, string>>;
 };
 /**
  * Open one file that belongs to a SPECIFIC remote binding (the click

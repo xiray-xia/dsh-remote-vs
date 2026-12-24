@@ -122,7 +122,7 @@ export function installAutoOpenRemote(ctx: Context): () => void {
     }
     try {
       const answer = await api.getWorkspaces()
-      bindings = { bindings: answer.workspaces, aliasPaths: answer.aliasPaths }
+      bindings = { bindings: answer.workspaces, aliasPaths: answer.aliasPaths, aliasRoots: answer.aliasRoots }
       bindingsAt = Date.now()
       return bindings
     } catch {

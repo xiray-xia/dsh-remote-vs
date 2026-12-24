@@ -26,15 +26,19 @@ import { shellQuote } from './shell.ts'
 export interface RemoteOpenBinding {
   id: string
   alias: string
-  /** Absolute POSIX workspace root on the remote host. */
+  /** Absolute POSIX workspace root on the remote host (primary root mirror). */
   remotePath: string
+  /** Ordered roots when known (multi-root bindings); absent = primary only. */
+  roots?: readonly { id: string; path: string }[]
 }
 
 /** Client-side binding table (store snapshot projection). */
 export interface RemoteOpenBindings {
   bindings: readonly RemoteOpenBinding[]
-  /** Binding id -> materialized local alias directory. */
+  /** Binding id -> materialized local alias directory (primary root). */
   aliasPaths: Readonly<Record<string, string>>
+  /** Binding id -> root id -> materialized local alias directory. */
+  aliasRoots?: Readonly<Record<string, Readonly<Record<string, string>>>>
 }
 
 /** One click resolved to a binding plus the remote paths to try, in order. */
@@ -154,6 +158,31 @@ function aliasDirOf(table: RemoteOpenBindings, binding: RemoteOpenBinding): stri
   return aliasDirById(table, binding.id)
 }
 
+/** Roots of one binding (legacy single-path fallback when `roots` is absent). */
+function rootsOfBinding(binding: RemoteOpenBinding): { id: string; path: string }[] {
+  return binding.roots?.length
+    ? binding.roots.filter(root => typeof root.id === 'string' && root.id !== '' && typeof root.path === 'string' && root.path !== '')
+    : [{ id: 'main', path: binding.remotePath }]
+}
+
+/** Every (root, alias dir) pair of one binding, normalized for comparison. */
+function aliasDirsOf(
+  table: RemoteOpenBindings,
+  binding: RemoteOpenBinding,
+): { rootId: string; path: string; dir: string }[] {
+  const perRoot = table.aliasRoots?.[binding.id]
+  if (perRoot !== undefined) {
+    return rootsOfBinding(binding).flatMap(root => {
+      const dir = perRoot[root.id]
+      return typeof dir === 'string' && dir !== ''
+        ? [{ rootId: root.id, path: root.path, dir: trimTrailing(slashes(dir)) }]
+        : []
+    })
+  }
+  const dir = aliasDirOf(table, binding)
+  return dir === undefined ? [] : [{ rootId: 'main', path: binding.remotePath, dir }]
+}
+
 /**
  * Binding whose local alias directory IS the given workspace path.
  *
@@ -168,8 +197,7 @@ export function bindingForWorkspacePath(
   if (workspacePath === undefined || workspacePath === '') return undefined
   const target = trimTrailing(slashes(workspacePath))
   for (const binding of table.bindings) {
-    const dir = aliasDirOf(table, binding)
-    if (dir !== undefined && samePath(dir, target)) return binding
+    if (aliasDirsOf(table, binding).some(candidate => samePath(candidate.dir, target))) return binding
   }
   return undefined
 }
@@ -211,7 +239,7 @@ export function bindingForRemoteFile(
 
   const root = options.remoteRoot === undefined ? '' : trimTrailing(slashes(options.remoteRoot))
   if (root !== '') {
-    const exact = pool.find(binding => samePath(binding.remotePath, root))
+    const exact = pool.find(binding => rootsOfBinding(binding).some(candidate => samePath(candidate.path, root)))
     if (exact !== undefined) return exact
   }
 
@@ -221,9 +249,11 @@ export function bindingForRemoteFile(
   if (probe !== undefined) {
     let best: { binding: RemoteOpenBinding; length: number } | undefined
     for (const binding of pool) {
-      const candidate = trimTrailing(binding.remotePath)
-      if (!contains(candidate, probe)) continue
-      if (best === undefined || candidate.length > best.length) best = { binding, length: candidate.length }
+      for (const candidateRoot of rootsOfBinding(binding)) {
+        const candidate = trimTrailing(candidateRoot.path)
+        if (!contains(candidate, probe)) continue
+        if (best === undefined || candidate.length > best.length) best = { binding, length: candidate.length }
+      }
     }
     if (best !== undefined) return best.binding
   }
@@ -372,10 +402,13 @@ export function selectionIsSessionBinding(options: {
   const selectedId = options.selectedId
   if (selectedId === undefined || selectedId === '') return false
   if (selectedId === followedBindingId) return true
-  // A binding re-created under a new id still names the same alias directory.
-  const followed = aliasDirById(options.table, followedBindingId)
-  const selected = aliasDirById(options.table, selectedId)
-  return followed !== undefined && selected !== undefined && samePath(followed, selected)
+  // A binding re-created under a new id still names the same alias directory
+  // (any root's — a recreated binding keeps every root alias dir).
+  const followed = options.table.bindings.find(binding => binding.id === followedBindingId)
+  const selected = options.table.bindings.find(binding => binding.id === selectedId)
+  if (followed === undefined || selected === undefined) return false
+  return aliasDirsOf(options.table, followed).some(f =>
+    aliasDirsOf(options.table, selected).some(s => samePath(f.dir, s.dir)))
 }
 
 /** Binding whose local alias directory CONTAINS the given host path. */
@@ -386,9 +419,10 @@ function bindingForHostPath(
   const target = trimTrailing(slashes(hostPath))
   let best: { binding: RemoteOpenBinding; length: number } | undefined
   for (const binding of table.bindings) {
-    const dir = aliasDirOf(table, binding)
-    if (dir === undefined || !contains(dir, target)) continue
-    if (best === undefined || dir.length > best.length) best = { binding, length: dir.length }
+    for (const candidate of aliasDirsOf(table, binding)) {
+      if (!contains(candidate.dir, target)) continue
+      if (best === undefined || candidate.dir.length > best.length) best = { binding, length: candidate.dir.length }
+    }
   }
   return best?.binding
 }
@@ -422,9 +456,11 @@ export function bindingForSessionCwd(
     const target = trimTrailing(path)
     let best: { binding: RemoteOpenBinding; length: number } | undefined
     for (const binding of table.bindings) {
-      const root = trimTrailing(binding.remotePath)
-      if (!contains(root, target)) continue
-      if (best === undefined || root.length > best.length) best = { binding, length: root.length }
+      for (const candidateRoot of rootsOfBinding(binding)) {
+        const root = trimTrailing(candidateRoot.path)
+        if (!contains(root, target)) continue
+        if (best === undefined || root.length > best.length) best = { binding, length: root.length }
+      }
     }
     return best?.binding
   }
@@ -496,17 +532,21 @@ export function resolveRemoteOpenTarget(options: {
   if (parsed.scope === 'absolute') {
     const binding = bindingForHostPath(options.table, parsed.path)
     if (binding === undefined) return undefined
-    const dir = aliasDirOf(options.table, binding)
-    if (dir === undefined) return undefined
-    const rel = relativeTo(dir, parsed.path)
-    if (rel === '' || !contains(dir, parsed.path)) return undefined
-    return { binding, candidates: [remoteJoin(binding.remotePath, rel)] }
+    const owning = aliasDirsOf(options.table, binding)
+      .filter(candidate => contains(candidate.dir, parsed.path))
+      .sort((a, b) => b.dir.length - a.dir.length)[0]
+    if (owning === undefined) return undefined
+    const rel = relativeTo(owning.dir, parsed.path)
+    if (rel === '' || !contains(owning.dir, parsed.path)) return undefined
+    return { binding, candidates: [remoteJoin(owning.path, rel)] }
   }
 
   const binding = bindingForWorkspacePath(options.table, options.sessionWorkspacePath)
   if (binding === undefined) return undefined
   const aliasDir = aliasDirOf(options.table, binding)
   if (aliasDir === undefined) return undefined
+  const bindingRoots = rootsOfBinding(binding)
+  const bindingAliasDirs = aliasDirsOf(options.table, binding)
 
   const candidates: string[] = []
   const push = (value: string | undefined): void => {
@@ -517,35 +557,51 @@ export function resolveRemoteOpenTarget(options: {
   const path = slashes(parsed.path)
 
   if (path.startsWith('/')) {
-    // POSIX absolute: either the remote spelling itself, or an alias spelling
-    // that happens to be POSIX-rooted on another host (not meaningful here).
-    if (contains(binding.remotePath, path)) push(path)
+    // POSIX absolute: either a remote spelling under any of the binding's
+    // roots itself, or an alias spelling that happens to be POSIX-rooted on
+    // another host (not meaningful here).
+    if (bindingRoots.some(root => contains(root.path, path))) push(path)
     return candidates.length === 0 ? undefined : { binding, candidates }
   }
   if (isWindowsAbsolute(path)) {
-    if (!contains(aliasDir, path)) return undefined
-    const rel = relativeTo(aliasDir, path)
+    const owningPath = bindingAliasDirs
+      .filter(candidate => contains(candidate.dir, path))
+      .sort((a, b) => b.dir.length - a.dir.length)[0]
+    if (owningPath === undefined) return undefined
+    const rel = relativeTo(owningPath.dir, path)
     if (rel === '') return undefined
-    return { binding, candidates: [remoteJoin(binding.remotePath, rel)] }
+    return { binding, candidates: [remoteJoin(owningPath.path, rel)] }
   }
 
-  // Relative path: workspace-root-relative first, then the session's current
-  // directory (the model usually quotes relative to where it actually worked).
+  // Relative path: every root-relative spelling first (primary first, the
+  // order the roots were bound in), then the session's current directory
+  // (the model usually quotes relative to where it actually worked).
   // The current directory may arrive in EITHER spelling — the host commits a
   // remote path when the session cd'ed, while a GUI-born session carries the
   // local alias — so both are folded onto the binding.
   const relative = path.replace(/^(?:\.\/)+/, '')
   if (relative === '') return undefined
-  push(remoteJoin(binding.remotePath, relative))
+  for (const root of bindingRoots) push(remoteJoin(root.path, relative))
   const cwd = options.sessionCwd
   if (cwd !== undefined) {
     const current = trimTrailing(slashes(cwd))
     const workspace = options.sessionWorkspacePath
-    let relCwd: string | undefined
-    if (workspace !== undefined && contains(workspace, current)) relCwd = relativeTo(workspace, current)
-    else if (contains(binding.remotePath, current)) relCwd = relativeTo(binding.remotePath, current)
-    else if (contains(aliasDir, current)) relCwd = relativeTo(aliasDir, current)
-    if (relCwd !== undefined && relCwd !== '') push(remoteJoin(remoteJoin(binding.remotePath, relCwd), relative))
+    if (workspace !== undefined && contains(workspace, current)) {
+      // The cwd sits under the session's own alias dir: fold it through the
+      // root that owns that alias dir, not blindly the primary.
+      const relCwd = relativeTo(workspace, current)
+      const owning = bindingAliasDirs.find(candidate => samePath(candidate.dir, trimTrailing(slashes(workspace))))
+      if (relCwd !== '' && owning !== undefined) push(remoteJoin(remoteJoin(owning.path, relCwd), relative))
+    } else {
+      const remoteOwner = bindingRoots.find(root => contains(root.path, current))
+      if (remoteOwner !== undefined) push(remoteJoin(current, relative))
+      else {
+        const aliasOwner = bindingAliasDirs.find(candidate => contains(candidate.dir, current))
+        if (aliasOwner !== undefined) {
+          push(remoteJoin(remoteJoin(aliasOwner.path, relativeTo(aliasOwner.dir, current)), relative))
+        }
+      }
+    }
   }
   return candidates.length === 0 ? undefined : { binding, candidates }
 }

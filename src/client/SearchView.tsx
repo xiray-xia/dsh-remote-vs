@@ -249,7 +249,7 @@ export async function runContentSearch(alias: string, command: string, signal: A
 
 export function SearchView(): ReactNode {
   const store = useExplorer()
-  const { t, alias, root, repoRoot } = store
+  const { t, alias, root, roots, repoRoot } = store
   const [mode, setModeState] = useState<Mode>(readMode)
   const [query, setQuery] = useState('')
   /** Absolute remote directory the search runs in ('' = workspace root). */
@@ -303,6 +303,19 @@ export function SearchView(): ReactNode {
 
   /** Nothing may keep streaming after the panel is gone. */
   useEffect(() => () => { runAbort.current?.abort() }, [])
+
+  /** Directory label for a hit: relative to its owning root (prefixed outside the primary). */
+  const hitDirLabel = (path: string): string => {
+    for (const r of roots) {
+      const rel = relativeTo(r.path, path)
+      if (rel !== path) {
+        return roots.length > 1 && r.id !== 'main'
+          ? `${baseName(r.path)}${rel === '' ? '' : `/${rel}`}`
+          : rel
+      }
+    }
+    return relativeTo(root, path)
+  }
 
   const effectiveScope = scope === '' ? root : scope
   const scopeLabel = useMemo(() => {
@@ -417,25 +430,28 @@ export function SearchView(): ReactNode {
       setLinesClipped(false)
     }
     try {
+      // Multi-root fan-out only for the unscoped (whole-workspace) case: an
+      // explicit scope already names exactly one tree.
+      const fanOut = scope === '' && roots.length > 1
       if (activeMode === 'name') {
-        const result = await searchFiles(alias, dir, trimmed)
-        if (seq.current !== ticket) return
-        setNameHits(result.hits)
-        setNameTruncated(result.truncated)
+        if (fanOut) {
+          const results = await Promise.all(roots.map(r => searchFiles(alias, r.path, trimmed)))
+          if (seq.current !== ticket) return
+          setNameHits(results.flatMap((result, index) => {
+            const r = roots[index] as (typeof roots)[number]
+            return result.hits.map(hit => r.id === 'main'
+              ? hit
+              : { ...hit, dir: hit.dir === '' ? baseName(r.path) : `${baseName(r.path)}/${hit.dir}` })
+          }))
+          setNameTruncated(results.some(result => result.truncated))
+        } else {
+          const result = await searchFiles(alias, dir, trimmed)
+          if (seq.current !== ticket) return
+          setNameHits(result.hits)
+          setNameTruncated(result.truncated)
+        }
         setContentHits([])
       } else {
-        const command = contentSearchCommand(dir, trimmed, {
-          ...DEFAULT_CONTENT_OPTIONS,
-          caseSensitive: opts.caseSensitive,
-          wholeWord: opts.wholeWord,
-          regex: opts.regex,
-          respectGitignore: opts.respectGitignore,
-          excludes: opts.excludes,
-          // The builder turns each pattern into the glob `rg` can actually match
-          // (a leading double-star anchor for a relative path — see `excludeGlobFor`), and needs
-          // the workspace root to fold an absolute pattern first.
-          workspaceRoot: root,
-        })
         // Replace (not just ignore) the previous search: abort first so the
         // remote process group stops, then run this one with its own controller.
         // (Explicit ref type: flow narrowing above has already seen
@@ -444,38 +460,76 @@ export function SearchView(): ReactNode {
         ;(runAbort as { current: AbortController | undefined }).current?.abort()
         const controller = new AbortController()
         runAbort.current = controller
-        const result = await runContentSearch(alias, command, controller.signal)
-        if (seq.current !== ticket) return
-        // The tool that ran decides whether path-shaped exclusions applied at
-        // all, so record it (and keep the marker out of the prose below).
-        setSearchTool(searchToolFromStderr(result.stderr))
-        const cleanStderr = stripSearchToolMarker(result.stderr)
-        const failure = contentSearchError(result)
-        if (failure !== undefined) {
-          // grep/rg exit 1 when nothing matched — that is a result, not a
-          // failure, so only a non-empty stderr with no output counts as an
-          // error. The command wrapper exits with the tool's real status.
+        // Unscoped multi-root searches fan out per root (sequentially, one
+        // remote grep at a time); a scoped or single-root search is the
+        // original one-shot path through the same loop with one target.
+        const targets = fanOut ? roots.map(r => ({ path: r.path, workspaceRoot: r.path })) : [{ path: dir, workspaceRoot: root }]
+        const mergedHits: ContentHit[] = []
+        const failures: string[] = []
+        const warnings: string[] = []
+        let anyTruncated = false
+        let anyClipped = false
+        let tool: 'rg' | 'grep' | undefined
+        for (const target of targets) {
+          if (seq.current !== ticket || controller.signal.aborted) return
+          const command = contentSearchCommand(target.path, trimmed, {
+            ...DEFAULT_CONTENT_OPTIONS,
+            caseSensitive: opts.caseSensitive,
+            wholeWord: opts.wholeWord,
+            regex: opts.regex,
+            respectGitignore: opts.respectGitignore,
+            excludes: opts.excludes,
+            // The builder turns each pattern into the glob `rg` can actually match
+            // (a leading double-star anchor for a relative path — see `excludeGlobFor`), and needs
+            // the workspace root to fold an absolute pattern first.
+            workspaceRoot: target.workspaceRoot,
+          })
+          const result = await runContentSearch(alias, command, controller.signal)
+          if (seq.current !== ticket) return
+          // The tool that ran decides whether path-shaped exclusions applied at
+          // all, so record it (and keep the marker out of the prose below).
+          tool ??= searchToolFromStderr(result.stderr)
+          const cleanStderr = stripSearchToolMarker(result.stderr)
+          const failure = contentSearchError(result)
+          if (failure !== undefined) {
+            // grep/rg exit 1 when nothing matched — that is a result, not a
+            // failure, so only a non-empty stderr with no output counts as an
+            // error. The command wrapper exits with the tool's real status.
+            // One root failing does not blank the others' hits (see below).
+            failures.push(failure)
+            continue
+          }
+          // Pass the same caps the command above was built with, so the
+          // "line clipped" flag reflects the real `cut` width.
+          // Fan-out merges under the same total cap.
+          const remaining = DEFAULT_CONTENT_OPTIONS.maxResults - mergedHits.length
+          const parsed = remaining > 0
+            ? parseContentHits(result.stdout, remaining, DEFAULT_CONTENT_OPTIONS.maxLineChars)
+            : { hits: [] as ContentHit[], truncated: true, linesClipped: false }
+          mergedHits.push(...parsed.hits)
+          if (parsed.truncated) anyTruncated = true
+          if (parsed.linesClipped) anyClipped = true
+          // Warnings with hits used to be dropped on the floor by the `else`
+          // branch: keep them visible above the results.
+          const warningText = stderrWarning(cleanStderr)
+          if (warningText !== undefined) warnings.push(warningText)
+        }
+        if (runAbort.current === controller) runAbort.current = undefined
+        setSearchTool(tool)
+        if (failures.length === targets.length) {
+          // Every target failed: the original error surface, unchanged.
           setContentHits([])
           setContentTruncated(false)
           setLinesClipped(false)
-          setError(failure)
+          setError(failures[0] as string)
         } else {
-          // Pass the same caps the command above was built with, so the
-          // "line clipped" flag reflects the real `cut` width.
-          const parsed = parseContentHits(
-            result.stdout,
-            DEFAULT_CONTENT_OPTIONS.maxResults,
-            DEFAULT_CONTENT_OPTIONS.maxLineChars,
-          )
-          setContentHits(parsed.hits)
-          setContentTruncated(parsed.truncated)
-          setLinesClipped(parsed.linesClipped)
+          setContentHits(mergedHits)
+          setContentTruncated(anyTruncated || mergedHits.length >= DEFAULT_CONTENT_OPTIONS.maxResults)
+          setLinesClipped(anyClipped)
           setNameHits([])
-          // Warnings with hits used to be dropped on the floor by the `else`
-          // branch: keep them visible above the results.
-          setWarning(stderrWarning(cleanStderr))
+          const notes = [...warnings, ...failures]
+          setWarning(notes.length > 0 ? notes.join(' ') : undefined)
         }
-        if (runAbort.current === controller) runAbort.current = undefined
       }
       setRan(true)
     } catch (caught) {
@@ -494,8 +548,9 @@ export function SearchView(): ReactNode {
     }
   // `root` is a dependency because the exclusion patterns are normalized against
   // it; leaving it out of the array would let a workspace switch keep running
-  // with the previous root's prefix stripping.
-  }, [alias, root])
+  // with the previous root's prefix stripping. `roots`/`scope` join it for
+  // the multi-root fan-out decision.
+  }, [alias, root, roots, scope])
 
   // Debounced run on every input change (query, mode, scope, toggles).
   useEffect(() => {
@@ -524,8 +579,8 @@ export function SearchView(): ReactNode {
    * to the new root is left alone.
    */
   useEffect(() => {
-    if (scope !== '' && !scopeBelongsToRoot(scope, root)) setScope('')
-  }, [scope, root, alias])
+    if (scope !== '' && !roots.some(r => scopeBelongsToRoot(scope, r.path))) setScope('')
+  }, [scope, root, roots, alias])
 
   /**
    * A hit ALWAYS opens the file.
@@ -870,7 +925,7 @@ export function SearchView(): ReactNode {
                 >
                   <span className="rvs-node-icon"><FileIcon path={group.path} size={14} /></span>
                   <span className="rvs-hit-name">{baseName(group.path)}</span>
-                  <span className="rvs-hit-dir">{relativeTo(root, group.path)}</span>
+                  <span className="rvs-hit-dir">{hitDirLabel(group.path)}</span>
                   <span className="rvs-hit-count">{group.hits.length}</span>
                 </button>
                 {group.hits.map(hit => (

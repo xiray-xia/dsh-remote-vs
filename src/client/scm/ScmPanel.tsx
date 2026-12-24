@@ -372,6 +372,9 @@ const selectScmStore = (snapshot: ExplorerValue) => ({
   root: snapshot.root,
   repoRoot: snapshot.repoRoot,
   repoSubdir: snapshot.repoSubdir,
+  repoRootId: snapshot.repoRootId,
+  scmRoot: snapshot.scmRoot,
+  roots: snapshot.roots,
   repoWorkdir: snapshot.repoWorkdir,
   repoMissing: snapshot.repoMissing,
   gitBusy: snapshot.gitBusy,
@@ -382,6 +385,7 @@ const selectScmStore = (snapshot: ExplorerValue) => ({
   floatAvailable: snapshot.floatAvailable,
   afterWrite: snapshot.afterWrite,
   setRepoSubdir: snapshot.setRepoSubdir,
+  setScmRoot: snapshot.setScmRoot,
   stageOptimistic: snapshot.stageOptimistic,
   toggleUntrackedDir: snapshot.toggleUntrackedDir,
   openFile: snapshot.openFile,
@@ -1429,8 +1433,11 @@ export function ScmPanel(props: { onOpenHistory: () => void; visible: boolean })
       {picker && (
         <RepoPicker
           alias={alias}
-          root={store.root}
-          current={store.repoSubdir}
+          root={store.scmRoot.path}
+          current={store.repoRootId === store.scmRoot.id ? store.repoSubdir : ''}
+          roots={store.roots}
+          activeRootId={store.scmRoot.id}
+          onRootChange={(rootId) => store.setScmRoot(rootId)}
           onClose={() => setPicker(false)}
           onPick={(subdir) => {
             setPicker(false)

@@ -165,6 +165,12 @@ export declare class RemoteWorlds {
         dirName: string;
         aliasPath: string;
     };
+    /** Roots of one binding by id (empty when the binding is gone). */
+    bindingRootsById(bindingId: string): {
+        id: string;
+        path: string;
+        aliasPath: string;
+    }[];
     /** Every root of one binding with its alias dir (primary first). */
     rootsOf(binding: RemoteWorkspaceBinding): {
         id: string;

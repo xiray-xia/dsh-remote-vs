@@ -252,7 +252,12 @@ export interface QuickOpenEntry {
   kind: 'file' | 'dir'
   /** Workspace-relative path, no trailing slash. */
   path: string
+  /** Owning root id in a multi-root workspace (absent = primary/single-root). */
+  rootId?: string
 }
+
+/** A rank candidate: a bare relative path, or one tagged with its root. */
+export type RankCandidate = string | { path: string; rootId?: string }
 
 /**
  * Every directory implied by the file listing, sorted and capped.
@@ -300,30 +305,38 @@ export function directoriesOf(paths: readonly string[], limit: number = Number.P
  */
 export function rankEntries(
   query: string,
-  files: readonly string[],
-  directories: readonly string[],
+  files: readonly RankCandidate[],
+  directories: readonly RankCandidate[],
   limit: number,
 ): { hits: QuickOpenEntry[]; truncated: boolean } {
   const cap = Math.max(0, Math.floor(limit))
   const needle = query.trim()
+  const unpack = (candidate: RankCandidate): { path: string; rootId: string | undefined } =>
+    typeof candidate === 'string' ? { path: candidate, rootId: undefined } : { path: candidate.path, rootId: candidate.rootId }
   if (needle === '') {
     return {
-      hits: files.slice(0, cap).map(path => ({ kind: 'file', path })),
+      hits: files.slice(0, cap).map(candidate => {
+        const { path, rootId } = unpack(candidate)
+        return rootId === undefined ? { kind: 'file' as const, path } : { kind: 'file' as const, path, rootId }
+      }),
       truncated: files.length > cap,
     }
   }
   const scored: { entry: QuickOpenEntry; score: number }[] = []
-  for (const path of files) {
+  for (const candidate of files) {
+    const { path, rootId } = unpack(candidate)
     const score = fuzzyScore(needle, path)
-    if (score !== undefined) scored.push({ entry: { kind: 'file', path }, score })
+    if (score !== undefined) scored.push({ entry: rootId === undefined ? { kind: 'file', path } : { kind: 'file', path, rootId }, score })
   }
-  for (const path of directories) {
+  for (const candidate of directories) {
+    const { path, rootId } = unpack(candidate)
     const score = fuzzyScore(needle, path)
-    if (score !== undefined) scored.push({ entry: { kind: 'dir', path }, score })
+    if (score !== undefined) scored.push({ entry: rootId === undefined ? { kind: 'dir', path } : { kind: 'dir', path, rootId }, score })
   }
   scored.sort((left, right) => (right.score - left.score)
     || (left.entry.kind === right.entry.kind ? 0 : left.entry.kind === 'dir' ? -1 : 1)
-    || comparePaths(left.entry.path, right.entry.path))
+    || comparePaths(left.entry.path, right.entry.path)
+    || comparePaths(left.entry.rootId ?? '', right.entry.rootId ?? ''))
   return { hits: scored.slice(0, cap).map(item => item.entry), truncated: scored.length > cap }
 }
 
@@ -455,10 +468,14 @@ export type IndexPhase = 'idle' | 'loading' | 'ready' | 'error'
 export interface FileIndex {
   alias: string
   root: string
+  /** Root-list signature this index was built for (multi-root builds only). */
+  rootsKey?: string
   /** Remote-write counter observed when the listing was requested. */
   writeSeq: number
   /** Workspace-relative paths, sorted (deterministic order for equal scores). */
   paths: readonly string[]
+  /** Per-entry owning root id, aligned with `paths` (multi-root builds only). */
+  pathRoots?: readonly (string | undefined)[]
   /** This is a bounded PREFIX in the entry/byte dimension: more files exist. */
   truncated: boolean
   /**
@@ -479,6 +496,13 @@ export interface FileIndex {
 export interface IndexTarget {
   alias: string
   root: string
+  /** Root-list signature (multi-root workspaces); absent for single-root. */
+  rootsKey?: string
+}
+
+/** Stable signature of a binding's root list, part of the index cache identity. */
+export function indexRootsKey(roots: readonly { id: string; path: string }[]): string {
+  return roots.map(root => `${root.id}:${root.path}`).join('\n')
 }
 
 export interface IndexState {
@@ -502,15 +526,15 @@ export function createIndexState(): IndexState {
   return { phase: 'idle', target: undefined, index: undefined, error: undefined }
 }
 
-/** Cache identity: an index is only valid for the alias + root it came from. */
-export function indexTargetKey(alias: string, root: string): string {
-  return `${alias}\u0000${root.replace(/\/+$/, '')}`
+/** Cache identity: an index is only valid for the alias + root(s) it came from. */
+export function indexTargetKey(alias: string, root: string, rootsKey?: string): string {
+  return `${alias}\u0000${root.replace(/\/+$/, '')}\u0000${rootsKey ?? ''}`
 }
 
 /** Is `left` the same workspace as `right`? A trailing slash is not another tree. */
 export function isSameIndexTarget(left: IndexTarget | undefined, right: IndexTarget): boolean {
   if (left === undefined) return false
-  return indexTargetKey(left.alias, left.root) === indexTargetKey(right.alias, right.root)
+  return indexTargetKey(left.alias, left.root, left.rootsKey) === indexTargetKey(right.alias, right.root, right.rootsKey)
 }
 
 /**
@@ -526,8 +550,8 @@ export function isSameIndexTarget(left: IndexTarget | undefined, right: IndexTar
  * - a remote WRITE happened since the build (see `api.ts`), which is exactly
  *   when the path set can change.
  */
-export function indexNeedsRebuild(state: IndexState, alias: string, root: string, writeSeq: number): boolean {
-  if (!isSameIndexTarget(state.target, { alias, root })) return true
+export function indexNeedsRebuild(state: IndexState, alias: string, root: string, writeSeq: number, rootsKey?: string): boolean {
+  if (!isSameIndexTarget(state.target, { alias, root, rootsKey })) return true
   if (state.phase === 'loading') return false
   if (state.phase === 'error') return true
   const index = state.index
@@ -543,8 +567,8 @@ export function indexNeedsRebuild(state: IndexState, alias: string, root: string
  * blanking on every reopen. A different target's index is dropped: its paths
  * are wrong for the new workspace.
  */
-export function beginIndexBuild(state: IndexState, alias: string, root: string): IndexState {
-  const target = { alias, root }
+export function beginIndexBuild(state: IndexState, alias: string, root: string, rootsKey?: string): IndexState {
+  const target: IndexTarget = rootsKey === undefined ? { alias, root } : { alias, root, rootsKey }
   const keep = isSameIndexTarget(state.target, target) ? state.index : undefined
   return { phase: 'loading', target, index: keep, error: undefined }
 }
@@ -560,7 +584,10 @@ export function beginIndexBuild(state: IndexState, alias: string, root: string):
  */
 export function applyIndexResult(state: IndexState, index: FileIndex): IndexState {
   if (!isSameIndexTarget(state.target, index)) return state
-  return { phase: 'ready', target: { alias: index.alias, root: index.root }, index, error: undefined }
+  const target: IndexTarget = index.rootsKey === undefined
+    ? { alias: index.alias, root: index.root }
+    : { alias: index.alias, root: index.root, rootsKey: index.rootsKey }
+  return { phase: 'ready', target, index, error: undefined }
 }
 
 /**
@@ -830,11 +857,48 @@ function warningOf(stderr: string, toolStatus: number | undefined): string | und
  */
 export async function buildFileIndex(
   deps: FileIndexDeps,
-  target: { alias: string; root: string },
+  target: { alias: string; root: string; roots?: readonly { id: string; path: string }[] },
   options: { entries?: number; bytes?: number; timeoutMs?: number } = {},
 ): Promise<FileIndex> {
-  const alias = target.alias
-  const root = target.root.replace(/\/+$/, '')
+  const roots = target.roots?.filter(root => root.path !== '') ?? []
+  if (roots.length <= 1) return buildFileIndexForRoot(deps, target.alias, target.root, options)
+  // Multi-root: build each root's listing in order and merge. The primary
+  // root failing rejects the whole build (same trust rule as single-root);
+  // an additional root failing degrades to a reported incomplete index
+  // (truncated + warning) instead of blanking the roots that did answer.
+  const partials: { rootId: string; index: FileIndex }[] = []
+  const failures: string[] = []
+  for (const root of roots) {
+    try {
+      partials.push({ rootId: root.id, index: await buildFileIndexForRoot(deps, target.alias, root.path, options) })
+    } catch (error) {
+      if (partials.length === 0 && failures.length === 0) throw error
+      failures.push(`${root.path}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  const first = (partials[0] as { index: FileIndex }).index
+  const warnings = [...partials.map(p => p.index.warning).filter((w): w is string => w !== undefined), ...failures]
+  return {
+    alias: target.alias,
+    root: (roots[0] as { path: string }).path.replace(/\/+$/, ''),
+    rootsKey: indexRootsKey(roots),
+    writeSeq: first.writeSeq,
+    paths: partials.flatMap(p => p.index.paths),
+    pathRoots: partials.flatMap(p => p.index.paths.map(() => p.rootId)),
+    truncated: failures.length > 0 || partials.some(p => p.index.truncated),
+    depthCapped: partials.reduce<number | undefined>((best, p) => p.index.depthCapped === undefined ? best : Math.max(best ?? 0, p.index.depthCapped), undefined),
+    toolStatus: partials.map(p => p.index.toolStatus).find(status => status !== undefined),
+    warning: warnings.length > 0 ? warnings.join(' ') : undefined,
+  }
+}
+
+async function buildFileIndexForRoot(
+  deps: FileIndexDeps,
+  alias: string,
+  rootInput: string,
+  options: { entries?: number; bytes?: number; timeoutMs?: number } = {},
+): Promise<FileIndex> {
+  const root = rootInput.replace(/\/+$/, '')
   const entries = options.entries ?? QUICKOPEN_MAX_ENTRIES
   const bytes = options.bytes ?? QUICKOPEN_MAX_BYTES
   const timeoutMs = options.timeoutMs ?? QUICKOPEN_INDEX_TIMEOUT_MS

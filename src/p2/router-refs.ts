@@ -16,7 +16,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-session'
 import { serviceOf, type RemoteWorlds, type WorldRoute } from './worlds.ts'
-import { RemoteFileSearch } from './file-refs.ts'
+import { REMOTE_FILE_SEARCH_MAX_RESULTS, RemoteFileSearch } from './file-refs.ts'
 import { registerRouterService } from './register-router.ts'
 
 /**
@@ -35,6 +35,48 @@ const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
 /** Ceiling for in-flight call bookkeeping; a settled call releases its slot. */
 const PENDING_CALL_CAP = 256
 
+/**
+ * One searcher per root of a multi-root binding, merged at the router: each
+ * searcher ranks against its own root-relative spelling (the scoring the
+ * stock provider expects), and the merge dedupes by absolute path in root
+ * order under the same result cap. Absolute paths in candidates keep the
+ * roots distinguishable to the picker without extra metadata.
+ */
+class MultiRootFileSearch {
+  private readonly searches: RemoteFileSearch[]
+
+  constructor(searches: RemoteFileSearch[]) {
+    this.searches = searches
+  }
+
+  invalidate(): void {
+    for (const search of this.searches) search.invalidate()
+  }
+
+  dispose(): void {
+    for (const search of this.searches) search.dispose()
+  }
+
+  async list(query: string, signal: AbortSignal): Promise<FileReferenceCandidate[]> {
+    const first = this.searches[0]
+    if (first === undefined) return []
+    if (this.searches.length === 1) return first.list(query, signal)
+    const lists = await Promise.all(this.searches.map(search => search.list(query, signal)))
+    const seen = new Set<string>()
+    const out: FileReferenceCandidate[] = []
+    for (const list of lists) {
+      for (const candidate of list) {
+        const key = `${candidate.kind}:${candidate.path}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        out.push(candidate)
+        if (out.length >= REMOTE_FILE_SEARCH_MAX_RESULTS) return out
+      }
+    }
+    return out
+  }
+}
+
 export class TransparentFileReferences extends FileReferenceService {
   static inject = ['localFileReferences', 'remoteWorlds']
 
@@ -45,7 +87,7 @@ export class TransparentFileReferences extends FileReferenceService {
    * view here replaces the searcher whose captured view died instead of
    * letting its directory listings fail into an empty answer forever.
    */
-  private readonly remoteSearches = new WeakMap<object, { routeId: string; fs: FileSystem; search: RemoteFileSearch }>()
+  private readonly remoteSearches = new WeakMap<object, { routeId: string; rootsKey: string; fs: FileSystem; search: MultiRootFileSearch }>()
   /** `session + call id` -> tool name, for calls whose result is still to come. */
   private readonly pendingCalls = new Map<string, string>()
 
@@ -164,20 +206,23 @@ export class TransparentFileReferences extends FileReferenceService {
     agent: Agent,
     route: Extract<WorldRoute, { kind: 'remote' }>,
     needsFs: boolean,
-  ): Promise<RemoteFileSearch> {
+  ): Promise<MultiRootFileSearch> {
+    const roots = this.remote.bindingRootsById(route.id)
+    const effectiveRoots = roots.length > 0 ? roots : [{ id: route.rootId, path: route.remotePath }]
+    const rootsKey = effectiveRoots.map(root => `${root.id}:${root.path}`).join('\n')
     const cached = this.remoteSearches.get(agent)
-    if (!needsFs && cached !== undefined && cached.routeId === route.id) return cached.search
+    if (!needsFs && cached !== undefined && cached.routeId === route.id && cached.rootsKey === rootsKey) return cached.search
     const fs = await this.remote.fsFor(route.alias)
     // Re-read after the await: two directory queries resuming from the same
     // reconnect must share the first rebuild rather than each build a searcher.
     const current = this.remoteSearches.get(agent)
-    if (current !== undefined && current.routeId === route.id && current.fs === fs) return current.search
+    if (current !== undefined && current.routeId === route.id && current.rootsKey === rootsKey && current.fs === fs) return current.search
     current?.search.dispose()
     const runtime = this.remote.procFor(route.alias)
-    const search = new RemoteFileSearch({
+    const search = new MultiRootFileSearch(effectiveRoots.map(root => new RemoteFileSearch({
       fs,
       spawn: (spec) => runtime.spawn(spec),
-      remoteRoot: route.remotePath,
+      remoteRoot: root.path,
       warn: (message: string) => {
         try {
           this.ctx.logger.warn(message)
@@ -185,8 +230,8 @@ export class TransparentFileReferences extends FileReferenceService {
           // Logging must never break completion.
         }
       },
-    })
-    this.remoteSearches.set(agent, { routeId: route.id, fs, search })
+    })))
+    this.remoteSearches.set(agent, { routeId: route.id, rootsKey, fs, search })
     return search
   }
 }

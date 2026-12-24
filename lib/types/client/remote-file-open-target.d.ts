@@ -2,14 +2,21 @@
 export interface RemoteOpenBinding {
     id: string;
     alias: string;
-    /** Absolute POSIX workspace root on the remote host. */
+    /** Absolute POSIX workspace root on the remote host (primary root mirror). */
     remotePath: string;
+    /** Ordered roots when known (multi-root bindings); absent = primary only. */
+    roots?: readonly {
+        id: string;
+        path: string;
+    }[];
 }
 /** Client-side binding table (store snapshot projection). */
 export interface RemoteOpenBindings {
     bindings: readonly RemoteOpenBinding[];
-    /** Binding id -> materialized local alias directory. */
+    /** Binding id -> materialized local alias directory (primary root). */
     aliasPaths: Readonly<Record<string, string>>;
+    /** Binding id -> root id -> materialized local alias directory. */
+    aliasRoots?: Readonly<Record<string, Readonly<Record<string, string>>>>;
 }
 /** One click resolved to a binding plus the remote paths to try, in order. */
 export interface RemoteOpenTarget {

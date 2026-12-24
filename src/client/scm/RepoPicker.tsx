@@ -13,6 +13,7 @@
  *    the tree is deep.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { RemoteRootRef } from '../../protocol.ts'
 import { api } from '../api.ts'
 import { normalizeRepoSubdir, repoSubdirOf, repoWorkdir } from '../../git-ops.ts'
 import { probeRepoRoot } from './actions.ts'
@@ -31,6 +32,10 @@ export function RepoPicker(props: {
   alias: string
   /** Absolute workspace root (the tree the picker may browse). */
   root: string
+  /** All roots of the binding (multi-root switcher); absent = single root. */
+  roots?: RemoteRootRef[]
+  activeRootId?: string
+  onRootChange?: (rootId: string) => void
   /** Currently selected workspace-relative directory ('' = the root). */
   current: string
   onPick: (subdir: string) => void
@@ -124,6 +129,22 @@ export function RepoPicker(props: {
   // It does not depend on `cwd`: the scan starts at the workspace root.
   useEffect(() => { void find() }, [find, props.alias, props.root])
 
+  // A root switch re-points the browser at the new root's selection.
+  const rootRef = useRef(props.root)
+  useEffect(() => {
+    if (rootRef.current !== props.root) {
+      rootRef.current = props.root
+      setCwd(repoWorkdir(props.root, props.current))
+    }
+  }, [props.root, props.current])
+
+  const decodeCandidate = (dir: string): { rootId: string; subdir: string; rootPath: string } => {
+    const match = /^([A-Za-z0-9_-]+):([\s\S]*)$/.exec(dir)
+    const found = match ? props.roots?.find(r => r.id === match[1]) : undefined
+    if (found !== undefined && match) return { rootId: found.id, subdir: match[2] ?? '', rootPath: found.path }
+    return { rootId: props.activeRootId ?? 'main', subdir: dir, rootPath: props.root }
+  }
+
   const parent = useMemo(() => {
     if (!insideRoot) return undefined
     if (rel === '') return undefined
@@ -161,6 +182,16 @@ export function RepoPicker(props: {
         </div>
 
         <div className="rvs-repopick-bar">
+          {props.roots !== undefined && props.roots.length > 1 && props.onRootChange !== undefined && (
+            <select
+              className="rvs-dropdown"
+              value={props.activeRootId ?? 'main'}
+              onChange={e => props.onRootChange?.(e.target.value)}
+              style={{ padding: '2px 6px', fontSize: 12, width: 'auto' }}
+            >
+              {props.roots.map(r => <option key={r.id} value={r.id}>{r.path}</option>)}
+            </select>
+          )}
           <button type="button" className="rvs-crumb" onClick={() => setCwd(props.root)}>{t('scm.repoDirRoot')}</button>
           {crumbs.map((part, index) => (
             <span key={`${part}-${index}`} className="rvs-crumb-wrap">
@@ -190,17 +221,29 @@ export function RepoPicker(props: {
             <span className="rvs-repopick-found-label">{t('scm.discoverFound')}</span>
             {candidates.length === 0
               ? <span className="rvs-repopick-dim">{t('scm.discoverEmpty')}</span>
-              : candidates.map(dir => (
-                <button
-                  key={dir === '' ? '.' : dir}
-                  type="button"
-                  className="rvs-chip"
-                  title={repoWorkdir(props.root, dir)}
-                  onClick={() => setCwd(repoWorkdir(props.root, dir))}
-                >
-                  {dir === '' ? t('scm.repoDirRoot') : dir}
-                </button>
-              ))}
+              : candidates.map(dir => {
+                const decoded = decodeCandidate(dir)
+                const foreign = decoded.rootId !== (props.activeRootId ?? 'main')
+                const label = !foreign && decoded.subdir === ''
+                  ? t('scm.repoDirRoot')
+                  : foreign
+                    ? (decoded.subdir === '' ? decoded.rootPath : `${decoded.rootPath}/${decoded.subdir}`)
+                    : decoded.subdir
+                return (
+                  <button
+                    key={dir === '' ? '.' : dir}
+                    type="button"
+                    className="rvs-chip"
+                    title={repoWorkdir(decoded.rootPath, decoded.subdir)}
+                    onClick={() => {
+                      if (foreign) props.onRootChange?.(decoded.rootId)
+                      setCwd(repoWorkdir(decoded.rootPath, decoded.subdir))
+                    }}
+                  >
+                    {label}
+                  </button>
+                )
+              })}
             <IconButton title={t('scm.discover')} onClick={() => { void find() }} disabled={finding}>
               <IconRefresh size={12} />
             </IconButton>
