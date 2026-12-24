@@ -132,12 +132,6 @@ export interface DropPlanItem {
     dest: string;
 }
 /**
- * Classify a drop/paste batch before anything executes: clean targets run,
- * same-name targets need an overwrite decision, source==dest skips quietly
- * (same-folder copy/cut), and drops into a source's own subtree refuse.
- * `existingNames` is the set of names already present in `intoDir`.
- */
-/**
  * Apply a keep-first/keep-last verdict to same-destination collisions:
  * exactly one source per destination survives (the first or the last
  * claimant in batch order); every other colliding source is dropped
@@ -147,6 +141,15 @@ export declare function applyBatchWinner(toRun: readonly DropPlanItem[], batchCo
     toRun: DropPlanItem[];
     dropped: number;
 };
+/**
+ * Classify a drop/paste batch before anything executes: clean targets run,
+ * same-name targets need an overwrite decision, source==dest skips quietly
+ * (same-folder copy/cut), and drops into a source's own subtree refuse.
+ * `existingNames` is the set of names already present in `intoDir`.
+ * Same-destination collisions inside the batch are reported separately
+ * (`batchConflicts`): nothing exists there yet, so no overwrite question
+ * applies to them — {@link applyBatchWinner} resolves who survives.
+ */
 export declare function classifyDropTargets(sources: readonly string[], intoDir: string, existingNames: ReadonlySet<string>): {
     ready: DropPlanItem[];
     conflicts: DropPlanItem[];

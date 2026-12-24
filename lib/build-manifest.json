@@ -4,7 +4,7 @@
   "note": "Written by `pnpm run build`; `node build-manifest.mjs --check` verifies src/ and lib/ still match.",
   "inputs": {
     "algorithm": "sha256",
-    "digest": "0604566b41be2823da093dab0bbd6c1404cf08134e66284dad56c3452115c41a",
+    "digest": "ecf7b53ac9a52a1fd7fe793760bcd81ea87d8131d8a6072e8f5dcfca8017a432",
     "count": 204,
     "files": {
       "build-manifest.mjs": "2735166590ef7d4de5c35fc0b2d678413d7c0294f080c2107776207d63ee7382",
@@ -32,7 +32,7 @@
       "src/client/QuickOpen.tsx": "1bcca87a3e1883c86a950b29d71b5d316aeb894a18953d75f6b5c9ff09bb674f",
       "src/client/RemoteDirectoryPicker.tsx": "7de6ed407918749fe4bc14cc504e77aa847ac9167fc9f9f15dd0fbd386488f11",
       "src/client/RemoteEditorView.tsx": "f5b9b09ef667cb0cd03f9693251fb8fceab1de76d3e9bc5f9fd41c409ceb2ae6",
-      "src/client/RemoteExplorer.tsx": "9f972785db0541db2a9fccbc9f8f5355af32f0de14c5e1958664227c35eb1ade",
+      "src/client/RemoteExplorer.tsx": "8a6865cccc6b676063620cdcbd84f4b56fa8c2435b61f12f6a165c4eafd34b92",
       "src/client/RemoteRoot.tsx": "026286f745059e837d4ab8f29440e0d9bab59a78347857648b8e7d5d72e2f8af",
       "src/client/RemoteTransferDialog.tsx": "a6fce7cb9bed63a8bd78ecedef6f89ece036dcff30132e05c170e55d4412d5a1",
       "src/client/SearchView.tsx": "6841be0aac9e599846ac04cd5911efe30927b57b1e7edd893815e122c5a409f5",
@@ -215,14 +215,14 @@
   },
   "outputs": {
     "algorithm": "sha256",
-    "digest": "e57b1dc1734664da9ba6e15412496cfe5cfa88448f30930f5f1cf12c2a6743fc",
+    "digest": "3a5922636533d27612a4797b04445f578c85746e193d5f200961a4cc481ba33b",
     "count": 206,
     "excluded": [
       "lib/build-manifest.json",
       "lib/**/*.map"
     ],
     "files": {
-      "lib/client.js": "cbb412c5e9078d12af2bcc9e0c358cb43d1f72897f5d24afdfc5d5a14126530f",
+      "lib/client.js": "a286a2b3c1b27054c8f34422e4f8bbd25b20ed2fb79ff6c964c124a5442a425a",
       "lib/index.js": "64c617961f08e99fe569e618a1e82d2aaab0c06053c731e478ea0a37138aaad4",
       "lib/p2-bridge-refs.js": "ad22b8c37cf801d7a4383047892eb494d15c95b3085b1c46dbafec03a0c54283",
       "lib/p2-bridge.js": "e110694b662fcf8e0440b95823db8f3470f6e048e331b3c6f9bfb8bdc8902bc6",
@@ -255,7 +255,7 @@
       "lib/types/client/QuickOpen.d.ts": "4805715579b8e8f379501abbc58b5a79ec42c14fb3f9f2c89dc33d7ce39e3ea3",
       "lib/types/client/RemoteDirectoryPicker.d.ts": "67b92aec648e622abac55c8d15e6f7de2fe7cf775d3652190f6c247427501d8a",
       "lib/types/client/RemoteEditorView.d.ts": "c279d4542341edc3bc68f345db15aa618ec7e79bac6e7a7197549aa14aced409",
-      "lib/types/client/RemoteExplorer.d.ts": "c1fa0993f86a53f489ee2e4cc2d58ca720a19973da71add5a71848334d39c565",
+      "lib/types/client/RemoteExplorer.d.ts": "94d65871bdac2b46a968e4563d04ad16b36fc71476519605f004c2f4d131f4ff",
       "lib/types/client/RemoteRoot.d.ts": "7a117a20355e2545b87dd2a1f90b1dae5f1039765a32d9a2b08583174b009fd5",
       "lib/types/client/RemoteTransferDialog.d.ts": "00d4d741d290811b432a0c93d617813989218dbf6c086eae1008c0409ed5f4cd",
       "lib/types/client/SearchView.d.ts": "8efc82ac4594ea2e30674177a1aef37e8bcb4b120c56ae5c95516cee2bfa05a6",
