@@ -32,6 +32,7 @@ import {
   refreshAfterReconnect,
   selectWorkspace,
   setFollowSession,
+  setSessionAliasPath,
   setView,
   shallowEqual,
   useBootstrap,
@@ -494,6 +495,7 @@ function Shell(props: { ctx: Context; visible: boolean }): ReactNode {
    */
   const target = useRemoteChatTarget(props.ctx)
   useEffect(() => {
+    setSessionAliasPath(target.sessionWorkspacePath)
     if (target.sessionId === undefined) return
     setFollowSession(target.sessionId)
     void followSessionWorkspace({
