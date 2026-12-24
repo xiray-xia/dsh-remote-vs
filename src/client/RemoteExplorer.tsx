@@ -46,6 +46,7 @@ import {
   ExplorerFileIcon,
   ExplorerFolderIcon,
   baseName,
+  choiceDialog,
   confirmDialog,
   copyText,
   fullTime,
@@ -286,6 +287,45 @@ export function destinationOfMove(intoDir: string, sourcePath: string): string {
   const trimmed = sourcePath.replace(/\/+$/, '')
   const base = trimmed.slice(trimmed.lastIndexOf('/') + 1)
   return `${intoDir.replace(/\/+$/, '')}/${base}`
+}
+
+/** One planned copy/move: absolute source and destination. */
+export interface DropPlanItem {
+  source: string
+  dest: string
+}
+
+/**
+ * Classify a drop/paste batch before anything executes: clean targets run,
+ * same-name targets need an overwrite decision, source==dest skips quietly
+ * (same-folder copy/cut), and drops into a source's own subtree refuse.
+ * `existingNames` is the set of names already present in `intoDir`.
+ */
+export function classifyDropTargets(
+  sources: readonly string[],
+  intoDir: string,
+  existingNames: ReadonlySet<string>,
+): { ready: DropPlanItem[]; conflicts: DropPlanItem[]; selfSkipped: string[]; intoSelf: string[] } {
+  const into = intoDir.replace(/\/+$/, '') || '/'
+  const ready: DropPlanItem[] = []
+  const conflicts: DropPlanItem[] = []
+  const selfSkipped: string[] = []
+  const intoSelf: string[] = []
+  for (const source of sources) {
+    const src = source.replace(/\/+$/, '') || '/'
+    if (src === into || into.startsWith(`${src}/`)) {
+      intoSelf.push(src)
+      continue
+    }
+    const dest = destinationOfMove(into, src)
+    if (dest === src) {
+      selfSkipped.push(src)
+      continue
+    }
+    const name = dest.slice(dest.lastIndexOf('/') + 1)
+    ;(existingNames.has(name) ? conflicts : ready).push({ source: src, dest })
+  }
+  return { ready, conflicts, selfSkipped, intoSelf }
 }
 
 /**
@@ -1184,7 +1224,7 @@ export const ExplorerRowView = memo(function ExplorerRowView(props: ExplorerRowP
       onContextMenu={(e) => { actions.current.contextMenu(e, entry) }}
       onDragStart={(e) => {
         actions.current.startDrag(entry)
-        e.dataTransfer.effectAllowed = 'move'
+        e.dataTransfer.effectAllowed = 'copyMove'
         e.dataTransfer.setData('text/plain', entry.path)
       }}
       onDragOver={(e) => { actions.current.dragOver(entry, e) }}
@@ -1283,6 +1323,29 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
   /** Last section the user opened — the header actions' root (see headerRoot). */
   const [activeRootId, setActiveRootId] = useState<string | undefined>(undefined)
   const sectionOpen = (rootId: string): boolean => openRoots === undefined ? rootId === 'main' : openRoots.has(rootId)
+  /** Pending spring-open of a collapsed section under an internal drag. */
+  const sectionSpring = useRef<{ rootId: string; timer: ReturnType<typeof setTimeout> } | undefined>(undefined)
+  const cancelSectionSpring = (): void => {
+    if (sectionSpring.current !== undefined) {
+      clearTimeout(sectionSpring.current.timer)
+      sectionSpring.current = undefined
+    }
+  }
+  const springToSection = (rootId: string): void => {
+    if (sectionOpen(rootId) || sectionSpring.current?.rootId === rootId) return
+    cancelSectionSpring()
+    const timer = setTimeout(() => {
+      sectionSpring.current = undefined
+      setOpenRoots(prev => {
+        const next = new Set(prev ?? roots.filter(r => r.id === 'main').map(r => r.id))
+        next.add(rootId)
+        return next
+      })
+      setActiveRootId(rootId)
+    }, 600)
+    timer.unref?.()
+    sectionSpring.current = { rootId, timer }
+  }
   const toggleRootSection = (rootId: string): void => {
     if (!sectionOpen(rootId)) setActiveRootId(rootId)
     else if (activeRootId === rootId) setActiveRootId(undefined)
@@ -2445,11 +2508,71 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     else toast(t('files.deleted'))
   }
 
+  /**
+   * Classify a drop/paste batch, probing destinations the listing cache
+   * has not seen yet (stat per candidate; a failed probe reads as absent
+   * and the exec itself reports any real transport problem).
+   */
+  const planDropTargets = async (sources: readonly string[], intoDir: string) => {
+    const listed = rowsOf(intoDir)
+    if (listed !== undefined) {
+      return classifyDropTargets(sources, intoDir, new Set(listed.map(entry => entry.name)))
+    }
+    const into = intoDir.replace(/\/+$/, '') || '/'
+    const existing = new Set<string>()
+    await Promise.all(sources.map(async source => {
+      const src = source.replace(/\/+$/, '') || '/'
+      if (src === into || into.startsWith(`${src}/`)) return
+      const dest = destinationOfMove(into, src)
+      if (dest === src) return
+      try {
+        await api.fileOp.stat(alias, dest)
+        existing.add(dest.slice(dest.lastIndexOf('/') + 1))
+      } catch { /* absent — the exec will report anything real */ }
+    }))
+    return classifyDropTargets(sources, intoDir, existing)
+  }
+
+  /** Overwrite / skip / cancel for same-name targets; undefined = cancelled. */
+  const confirmDropConflicts = async (plan: { conflicts: DropPlanItem[] }): Promise<string | undefined> => {
+    const shown = plan.conflicts.slice(0, 5).map(item => baseName(item.dest))
+    const extra = plan.conflicts.length - shown.length
+    const names = shown.join(', ') + (extra > 0 ? ` +${extra}` : '')
+    return choiceDialog({
+      title: t('files.dropConflictTitle'),
+      text: t('files.dropConflictText').replace('{count}', String(plan.conflicts.length)).replace('{names}', names),
+      choices: [
+        { id: 'overwrite', label: t('files.overwrite'), danger: true },
+        { id: 'skip', label: t('files.skipConflicts') },
+      ],
+    })
+  }
   const doPaste = async (intoDir: string): Promise<void> => {
     const clip = clipboard
     if (clip === undefined || clip.paths.length === 0) return
     // Remote writes are serialized: an upload in flight owns the single
-    // abort slot, so no second write batch may start beside it.
+    // abort slot, so no second write batch may start beside it. The slot is
+    // only taken once the overwrite decision is in (reads/dialog first).
+    if (!writeAllowed(transferRef.current)) {
+      toast(t('files.transferBusy'), true)
+      return
+    }
+    const plan = await planDropTargets(clip.paths, intoDir)
+    const failed: string[] = plan.intoSelf.map(source => `${source}: ${t('files.pasteIntoSelf')}`)
+    let toRun = plan.ready
+    if (plan.conflicts.length > 0) {
+      const choice = await confirmDropConflicts(plan)
+      if (choice === undefined) return
+      if (choice === 'overwrite') toRun = [...plan.ready, ...plan.conflicts]
+    }
+    const skippedNote = plan.selfSkipped.length > 0
+      ? t('files.dropSelfSkipped').replace('{count}', String(plan.selfSkipped.length))
+      : undefined
+    if (toRun.length === 0) {
+      if (failed.length > 0) toast(failed.join('\n'), true)
+      else if (skippedNote !== undefined) toast(skippedNote, false)
+      return
+    }
     if (!writeAllowed(transferRef.current)) {
       toast(t('files.transferBusy'), true)
       return
@@ -2457,26 +2580,17 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     setBusy(true)
     // Hold the single write slot for the whole batch (see doCreate).
     transferRef.current = true
-    const failed: string[] = []
     /** Cut sources that really moved: their path-indexed state follows them. */
     const moved: Array<{ from: string; to: string }> = []
     try {
-      for (const source of clip.paths) {
-        if (source === intoDir || intoDir.startsWith(`${source}/`)) {
-          failed.push(`${source}: ${t('files.pasteIntoSelf')}`)
-          continue
-        }
-        if (source.split('/').slice(0, -1).join('/') === intoDir && clip.mode === 'cut') {
-          failed.push(`${source}: ${t('files.pasteSameDir')}`)
-          continue
-        }
-        const command = clip.mode === 'copy' ? copyIntoCommand(source, intoDir) : moveToCommand(source, intoDir)
+      for (const item of toRun) {
+        const command = clip.mode === 'copy' ? copyIntoCommand(item.source, intoDir) : moveToCommand(item.source, intoDir)
         try {
           const result = await api.exec(alias, command, 60_000)
-          if (!result.success) failed.push(`${baseName(source)}: ${result.stderr.trim() || t('files.pasteFailed')}`)
-          else if (clip.mode === 'cut') moved.push({ from: source, to: destinationOfMove(intoDir, source) })
+          if (!result.success) failed.push(`${baseName(item.source)}: ${result.stderr.trim() || t('files.pasteFailed')}`)
+          else if (clip.mode === 'cut') moved.push({ from: item.source, to: item.dest })
         } catch (error) {
-          failed.push(`${baseName(source)}: ${error instanceof Error ? error.message : String(error)}`)
+          failed.push(`${baseName(item.source)}: ${error instanceof Error ? error.message : String(error)}`)
         }
       }
     } finally {
@@ -2489,7 +2603,8 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     if (clip.mode === 'cut') setClipboard(undefined)
     await refreshDirs([intoDir, baseDirFor()])
     await store.afterWrite()
-    if (failed.length > 0) toast(failed.join('\n'), true)
+    const parts = [...failed, ...(skippedNote !== undefined ? [skippedNote] : [])]
+    if (parts.length > 0) toast(parts.join('\n'), failed.length > 0)
     else toast(clip.mode === 'copy' ? t('files.copied') : t('files.moved'))
   }
 
@@ -2502,27 +2617,45 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       return
     }
     setDropTarget(undefined)
+    setDropHint(undefined)
     const sources = dragPaths.current
     dragPaths.current = []
     if (sources.length === 0) return
+    // Ctrl/Cmd held at drop = copy; a plain drop moves (the historic gesture).
+    const mode = event.ctrlKey || event.metaKey ? 'copy' : 'move'
+    const plan = await planDropTargets(sources, intoDir)
+    const failed: string[] = plan.intoSelf.map(source => `${baseName(source)}: ${t('files.moveIntoSelf')}`)
+    let toRun = plan.ready
+    if (plan.conflicts.length > 0) {
+      const choice = await confirmDropConflicts(plan)
+      if (choice === undefined) return
+      if (choice === 'overwrite') toRun = [...plan.ready, ...plan.conflicts]
+    }
+    const skippedNote = plan.selfSkipped.length > 0
+      ? t('files.dropSelfSkipped').replace('{count}', String(plan.selfSkipped.length))
+      : undefined
+    if (toRun.length === 0) {
+      if (failed.length > 0) toast(failed.join('\n'), true)
+      else if (skippedNote !== undefined) toast(skippedNote, false)
+      return
+    }
+    if (!writeAllowed(transferRef.current)) {
+      toast(t('files.transferBusy'), true)
+      return
+    }
     setBusy(true)
     // Hold the single write slot for the whole batch (see doCreate).
     transferRef.current = true
-    const failed: string[] = []
     const moved: Array<{ from: string; to: string }> = []
     try {
-      for (const source of sources) {
-        if (source === intoDir || intoDir.startsWith(`${source}/`)) {
-          failed.push(`${baseName(source)}: ${t('files.moveIntoSelf')}`)
-          continue
-        }
-        if (source.split('/').slice(0, -1).join('/') === intoDir) continue
+      for (const item of toRun) {
+        const command = mode === 'copy' ? copyIntoCommand(item.source, intoDir) : moveToCommand(item.source, intoDir)
         try {
-          const result = await api.exec(alias, moveToCommand(source, intoDir), 60_000)
-          if (!result.success) failed.push(`${baseName(source)}: ${result.stderr.trim() || t('files.pasteFailed')}`)
-          else moved.push({ from: source, to: destinationOfMove(intoDir, source) })
+          const result = await api.exec(alias, command, 60_000)
+          if (!result.success) failed.push(`${baseName(item.source)}: ${result.stderr.trim() || t('files.pasteFailed')}`)
+          else if (mode === 'move') moved.push({ from: item.source, to: item.dest })
         } catch (error) {
-          failed.push(`${baseName(source)}: ${error instanceof Error ? error.message : String(error)}`)
+          failed.push(`${baseName(item.source)}: ${error instanceof Error ? error.message : String(error)}`)
         }
       }
     } finally {
@@ -2532,8 +2665,9 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     for (const source of moved) movePathIndex(source.from, source.to)
     await refreshDirs([intoDir, baseDirFor()])
     await store.afterWrite()
-    if (failed.length > 0) toast(failed.join('\n'), true)
-    else toast(t('files.moved'))
+    const parts = [...failed, ...(skippedNote !== undefined ? [skippedNote] : [])]
+    if (parts.length > 0) toast(parts.join('\n'), failed.length > 0)
+    else toast(mode === 'copy' ? t('files.copied') : t('files.moved'))
   }
 
   // --------------------------------------------------------------- upload
@@ -3351,6 +3485,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
      * then treat a stale row as its move source.
      */
     const onDragEnd = (): void => {
+      cancelSectionSpring()
       dragExpand.current?.reset()
       dragPaths.current = []
       setDropTarget(undefined)
@@ -3362,6 +3497,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     window.addEventListener('dragleave', onDragLeave, true)
     window.addEventListener('dragend', onDragEnd, true)
     return () => {
+      cancelSectionSpring()
       dragExpand.current?.reset()
       window.removeEventListener('dragenter', onDragEnter, true)
       window.removeEventListener('dragover', onDragOver, true)
@@ -3816,6 +3952,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
         && !entry.path.startsWith(`${source}/`)
       if (legalTarget) {
         e.preventDefault()
+        e.dataTransfer.dropEffect = e.ctrlKey || e.metaKey ? 'copy' : 'move'
         setDropTarget(entry.path)
         // Spring-loaded folders: a CLOSED directory under a resting drag opens
         // after the delay; an already-open one has nothing left to reveal.
@@ -4087,6 +4224,22 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
                 data-rvs-path={row.path}
                 data-rvs-dir="1"
                 onContextMenu={(e) => openMenu(e, undefined, { dirOverride: row.path })}
+                onDragOver={(e) => {
+                  if (dragPaths.current.length === 0 || e.dataTransfer === null || ![...e.dataTransfer.types].includes('text/plain')) return
+                  e.preventDefault()
+                  e.dataTransfer.dropEffect = e.ctrlKey || e.metaKey ? 'copy' : 'move'
+                  setDropTarget(row.path)
+                  setDropHint(row.path)
+                  springToSection(row.rootId)
+                }}
+                onDragLeave={(e) => { if (e.target !== e.currentTarget) return; cancelSectionSpring() }}
+                onDrop={(e) => {
+                  if (dragPaths.current.length === 0) return
+                  e.preventDefault()
+                  e.stopPropagation()
+                  cancelSectionSpring()
+                  void doDrop(row.path, e)
+                }}
                 style={{
                   ...TREE_ROW_BOX,
                   paddingLeft: 4,

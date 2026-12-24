@@ -126,6 +126,23 @@ export declare function dropHintLabel(roots: readonly {
  * is `intoDir/<basename>`; the explorer needs it to re-key its path indexes.
  */
 export declare function destinationOfMove(intoDir: string, sourcePath: string): string;
+/** One planned copy/move: absolute source and destination. */
+export interface DropPlanItem {
+    source: string;
+    dest: string;
+}
+/**
+ * Classify a drop/paste batch before anything executes: clean targets run,
+ * same-name targets need an overwrite decision, source==dest skips quietly
+ * (same-folder copy/cut), and drops into a source's own subtree refuse.
+ * `existingNames` is the set of names already present in `intoDir`.
+ */
+export declare function classifyDropTargets(sources: readonly string[], intoDir: string, existingNames: ReadonlySet<string>): {
+    ready: DropPlanItem[];
+    conflicts: DropPlanItem[];
+    selfSkipped: string[];
+    intoSelf: string[];
+};
 /**
  * Drop every path that is (or lives under) a removed path from a path-keyed set.
  *

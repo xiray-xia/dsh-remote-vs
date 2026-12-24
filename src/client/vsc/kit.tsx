@@ -507,7 +507,7 @@ export function fullTime(unixSeconds: number): string {
 
 interface ModalRequest {
   id: number
-  kind: 'confirm' | 'prompt'
+  kind: 'confirm' | 'prompt' | 'choice'
   title: string
   text: string
   danger: boolean
@@ -515,6 +515,8 @@ interface ModalRequest {
   cancelText: string | undefined
   initial: string
   placeholder: string | undefined
+  /** Choice buttons for kind 'choice'; resolving with a choice id or undefined (cancel/dismiss). */
+  choices?: readonly { id: string; label: string; danger?: boolean }[]
   resolve: (value: string | boolean | undefined) => void
 }
 
@@ -586,6 +588,37 @@ export function confirmDialog(opts: {
       initial: '',
       placeholder: undefined,
       resolve: (value) => resolve(value === true),
+    }
+    emit()
+  })
+}
+
+/**
+ * Themed multi-choice confirm; resolves the chosen choice id, or undefined
+ * when dismissed/cancelled. For decisions a boolean cannot express
+ * (overwrite vs skip vs cancel).
+ */
+export function choiceDialog(opts: {
+  title: string
+  text?: string
+  choices: readonly { id: string; label: string; danger?: boolean }[]
+  cancelText?: string
+}): Promise<string | undefined> {
+  dismissPendingModal()
+  return new Promise<string | undefined>((resolve) => {
+    modalSeq += 1
+    modalRequest = {
+      id: modalSeq,
+      kind: 'choice',
+      title: opts.title,
+      text: opts.text ?? '',
+      danger: false,
+      okText: undefined,
+      cancelText: opts.cancelText,
+      initial: '',
+      placeholder: undefined,
+      choices: opts.choices,
+      resolve: (value) => resolve(typeof value === 'string' ? value : undefined),
     }
     emit()
   })
@@ -881,13 +914,26 @@ function ModalCard(props: { request: ModalRequest }): ReactNode {
           <button ref={cancelRef} type="button" className="rvs-modal-btn" onClick={cancel}>
             {request.cancelText ?? t('common.cancel')}
           </button>
-          <button
-            type="button"
-            className={request.danger ? 'rvs-modal-btn danger' : 'rvs-modal-btn primary'}
-            onClick={ok}
-          >
-            {request.okText ?? t('common.ok')}
-          </button>
+          {request.kind === 'choice' && request.choices !== undefined
+            ? request.choices.map((choice, index) => (
+              <button
+                key={choice.id}
+                type="button"
+                className={choice.danger ? 'rvs-modal-btn danger' : index === 0 ? 'rvs-modal-btn primary' : 'rvs-modal-btn'}
+                onClick={(): void => { request.resolve(choice.id); closeModal() }}
+              >
+                {choice.label}
+              </button>
+            ))
+            : (
+              <button
+                type="button"
+                className={request.danger ? 'rvs-modal-btn danger' : 'rvs-modal-btn primary'}
+                onClick={ok}
+              >
+                {request.okText ?? t('common.ok')}
+              </button>
+            )}
         </div>
       </div>
     </div>

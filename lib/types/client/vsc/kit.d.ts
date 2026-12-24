@@ -164,6 +164,21 @@ export declare function confirmDialog(opts: {
     okText?: string;
     cancelText?: string;
 }): Promise<boolean>;
+/**
+ * Themed multi-choice confirm; resolves the chosen choice id, or undefined
+ * when dismissed/cancelled. For decisions a boolean cannot express
+ * (overwrite vs skip vs cancel).
+ */
+export declare function choiceDialog(opts: {
+    title: string;
+    text?: string;
+    choices: readonly {
+        id: string;
+        label: string;
+        danger?: boolean;
+    }[];
+    cancelText?: string;
+}): Promise<string | undefined>;
 /** Themed prompt; resolves undefined when dismissed. */
 export declare function promptDialog(opts: {
     title: string;
