@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis';
-import type { DiffModel, GitStatusDetail, RemoteChangedFile, RemoteChangesTurnView, SessionTurnSummary, RemoteHostSummary, RemoteRoutingStatus, RemoteWorkspaceBinding } from '../protocol.ts';
+import type { DiffModel, GitStatusDetail, RemoteChangedFile, RemoteChangesTurnView, SessionTurnSummary, RemoteHostSummary, RemoteRootRef, RemoteRoutingStatus, RemoteWorkspaceBinding } from '../protocol.ts';
 import type { ChangeMark, ChangeSet } from './vsc/change-marks.ts';
 import { type DiffNotice } from './changes/diff-outcome.ts';
 import { type UndoContext } from './changes/undo-context.ts';
@@ -230,8 +230,10 @@ export interface ExplorerValue {
     /** Binding id → materialized local alias dir (the session↔binding gate). */
     aliasPaths: Record<string, string>;
     alias: string;
-    /** Remote workspace root (absolute). */
+    /** Remote workspace root (absolute) — the primary root. */
     root: string;
+    /** All remote roots of the current binding, primary first. */
+    roots: RemoteRootRef[];
     /** Enclosing git repository root, when the binding is inside one. */
     repoRoot: string | undefined;
     /** Workspace-relative directory git runs in ('' = the workspace root). */
@@ -461,6 +463,8 @@ export declare function shallowEqual(a: unknown, b: unknown): boolean;
 export declare function useExplorerSelector<T>(selector: (snapshot: ExplorerValue) => T, equal?: (a: T, b: T) => boolean): T;
 /** The repo-relative path of an absolute remote path ('' when outside). */
 export declare function repoRelative(repoRoot: string | undefined, fullPath: string): string;
+/** A binding's roots with the legacy single-path fallback (pre-roots records and fakes). */
+export declare function bindingRoots(binding: RemoteWorkspaceBinding): RemoteRootRef[];
 /** Install the context and load hosts/workspaces once per page. */
 export declare function bootstrap(ctx: Context): void;
 export declare function refreshAll(): Promise<void>;

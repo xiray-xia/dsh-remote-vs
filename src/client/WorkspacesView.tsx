@@ -4,6 +4,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { RemoteHostSummary, RemoteRoutingStatus, RemoteWorkspaceBinding } from '../protocol.ts'
 import { RemoteApiError, api } from './api.ts'
+import { RemoteDirectoryPicker } from './RemoteDirectoryPicker.tsx'
+import { bindingRoots } from './store.tsx'
 import { WorkspaceWizard } from './WorkspaceWizard.tsx'
 import { Btn, Notice, Row, hairline } from './ui.tsx'
 import { confirmDialog } from './vsc/kit.tsx'
@@ -25,6 +27,7 @@ export function WorkspacesView(props: {
 }): ReactNode {
   const t = props.t
   const [wizard, setWizard] = useState(false)
+  const [managingId, setManagingId] = useState<string | undefined>(undefined)
   const [notice, setNotice] = useState<string | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState<string | undefined>(undefined)
@@ -113,7 +116,18 @@ export function WorkspacesView(props: {
           <Row>
             <strong>{w.name}</strong>
             <code style={{ fontSize: 12, opacity: 0.8 }}>{w.alias}:{w.remotePath}</code>
+            {bindingRoots(w).length > 1 && <span className="rvs-count">{bindingRoots(w).length}</span>}
           </Row>
+          {bindingRoots(w).length > 1 && (
+            <div style={{ marginTop: 2 }}>
+              {bindingRoots(w).map(root => (
+                <div key={root.id} style={{ fontSize: 12, opacity: 0.75 }}>
+                  <code>{w.alias}:{root.path}</code>
+                  {root.id === 'main' && <span className="rvs-count">{t('ws.primaryRoot')}</span>}
+                </div>
+              ))}
+            </div>
+          )}
           {props.routing.aliasPaths[w.id] !== undefined && (
             <div style={{ fontSize: 12, opacity: 0.6, marginTop: 2 }} title={t('route.aliasPath')}>
               → {props.routing.aliasPaths[w.id]}
@@ -124,9 +138,18 @@ export function WorkspacesView(props: {
               {props.onOpenFiles !== undefined && (
                 <Btn kind="primary" onClick={() => props.onOpenFiles?.(w.id)}>{t('ws.open')}</Btn>
               )}
+              <Btn onClick={() => setManagingId(managingId === w.id ? undefined : w.id)} disabled={busy !== undefined}>{t('ws.manageRoots')}</Btn>
               <Btn kind="danger" onClick={() => { void remove(w) }} disabled={busy !== undefined}>{t('ws.delete')}</Btn>
             </Row>
           </div>
+          {managingId === w.id && (
+            <RootsManager
+              t={t}
+              binding={w}
+              onClose={() => setManagingId(undefined)}
+              onSaved={() => { setManagingId(undefined); setNotice(t('ws.saved')); setError(undefined); props.onChanged() }}
+            />
+          )}
         </div>
       ))}
       {wizard && (
@@ -137,6 +160,110 @@ export function WorkspacesView(props: {
           onCancel={() => setWizard(false)}
         />
       )}
+    </div>
+  )
+}
+
+/**
+ * Add/remove a binding's non-primary roots. The primary row is locked: the
+ * store refuses to re-home it, so the editor never offers the gesture.
+ */
+function RootsManager(props: {
+  t: (k: string) => string
+  binding: RemoteWorkspaceBinding
+  onClose: () => void
+  onSaved: () => void
+}): ReactNode {
+  const { t, binding } = props
+  const [rows, setRows] = useState(() => bindingRoots(binding).map(root => ({ id: root.id, path: root.path, ok: true })))
+  const [pickerRow, setPickerRow] = useState<number | undefined>(undefined)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | undefined>(undefined)
+
+  const verify = (index: number, target?: string): void => {
+    const candidate = (target ?? rows[index]?.path ?? '').trim()
+    if (candidate === '') return
+    if (target !== undefined) {
+      setRows(prev => prev.map((row, i) => i === index ? { ...row, path: target, ok: false } : row))
+    }
+    setBusy(true)
+    api.fileOp.stat(binding.alias, candidate).then(
+      entry => {
+        setBusy(false)
+        setRows(prev => prev.map((row, i) => i === index ? { ...row, ok: entry.isDir } : row))
+        if (!entry.isDir) setError(t('ws.notDirectory').replace('{path}', candidate))
+      },
+      (e: unknown) => {
+        setBusy(false)
+        setRows(prev => prev.map((row, i) => i === index ? { ...row, ok: false } : row))
+        setError(err(e))
+      },
+    )
+  }
+
+  const save = (): void => {
+    if (rows.some(row => row.path.trim() === '' || !row.ok)) return
+    setBusy(true)
+    api.updateWorkspaceRoots(binding.id, rows.map(row => row.path.trim())).then(
+      () => { setBusy(false); props.onSaved() },
+      (e: unknown) => { setBusy(false); setError(err(e)) },
+    )
+  }
+
+  const inputStyle = { flex: 1, fontSize: 13 } as const
+  return (
+    <div style={{ ...hairline, marginTop: 8, paddingTop: 8 }}>
+      <strong style={{ fontSize: 13 }}>{t('ws.manageRoots')}</strong>
+      {error !== undefined && <Notice kind="error">{error}</Notice>}
+      {rows.map((row, index) => {
+        const primary = index === 0
+        return (
+          <Row key={row.id}>
+            <input
+              value={row.path}
+              disabled={primary || busy}
+              onChange={e => setRows(prev => prev.map((r, i) => i === index ? { ...r, path: e.target.value, ok: false } : r))}
+              style={inputStyle}
+            />
+            {primary
+              ? <span className="rvs-count">{t('ws.primaryRoot')}</span>
+              : (
+                <>
+                  <Btn onClick={() => setPickerRow(index)} disabled={busy}>{t('ws.browse')}</Btn>
+                  <Btn onClick={() => verify(index)} disabled={busy || row.path.trim() === ''}>
+                    {t('ws.verifyPath')} {row.ok ? '✓' : ''}
+                  </Btn>
+                  <Btn onClick={() => setRows(prev => prev.filter((_, i) => i !== index))} disabled={busy}>
+                    {t('ws.removeRoot')}
+                  </Btn>
+                </>
+              )}
+          </Row>
+        )
+      })}
+      <Row>
+        <Btn onClick={() => setRows(prev => [...prev, { id: `new-${prev.length}`, path: '', ok: false }])} disabled={busy || rows.length >= 8}>
+          {t('ws.addRoot')}
+        </Btn>
+        <span style={{ flex: 1 }} />
+        <Btn kind="primary" onClick={save} disabled={busy || rows.some(row => row.path.trim() === '' || !row.ok)}>
+          {t('ws.save')}
+        </Btn>
+        <Btn onClick={props.onClose} disabled={busy}>{t('hosts.cancel')}</Btn>
+      </Row>
+      <RemoteDirectoryPicker
+        t={t}
+        open={pickerRow !== undefined}
+        title={t('dirPicker.title')}
+        alias={binding.alias}
+        initialPath={pickerRow !== undefined ? rows[pickerRow]?.path ?? '' : ''}
+        onPick={picked => {
+          const index = pickerRow
+          setPickerRow(undefined)
+          if (index !== undefined) verify(index, picked)
+        }}
+        onCancel={() => setPickerRow(undefined)}
+      />
     </div>
   )
 }

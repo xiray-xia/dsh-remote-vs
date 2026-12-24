@@ -20,7 +20,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import './vsc/vsc.css'
 import { installAutoOpenRemote } from './auto-open-remote.ts'
-import { RemoteDirectoryFlow } from './DirectoryFlow.tsx'
+import { EditDirectoryFlow, RemoteDirectoryFlow } from './DirectoryFlow.tsx'
 import { noteEditorSeatAvailable, noteEditorSeatGone } from './editor-capability.ts'
 import { FloatingEditorWindow } from './FloatingEditorWindow.tsx'
 import { installFloatTabTrigger } from './float-tab-trigger.ts'
@@ -207,7 +207,7 @@ export function apply(ctx: Context): void {
           name: 'workspace.dialogs.directoryFlow',
           priority: -1,
           inject: () => injected,
-        }, RemoteDirectoryFlow)
+        }, EditDirectoryFlow)
       })),
   ), 'dsh-remote-vs: directory flow')
   // Session change panel: the full-width seat above the composer card (the one

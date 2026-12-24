@@ -29,4 +29,11 @@ export interface DirectoryFlowInjected {
 }
 /** True when the failure is "this backend serves no browse primitives". */
 export declare function isUnavailable(e: unknown): boolean;
+/** Create-mode occupant (hero/sidebar holes): the remote leg creates a binding. */
 export declare function RemoteDirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInjected): ReactNode;
+/**
+ * Edit-mode occupant (native Edit-workspace dialog hole): the remote leg
+ * only materializes a directory; the dialog adopts the returned path as a
+ * workspace folder and the next host sync claims it as a root.
+ */
+export declare function EditDirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInjected): ReactNode;

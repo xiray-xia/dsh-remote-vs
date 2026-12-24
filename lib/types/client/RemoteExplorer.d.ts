@@ -210,6 +210,13 @@ export type ExplorerRow = {
     kind: 'entry';
     entry: RemoteFileEntry;
     depth: number;
+}
+/** Multi-root section header: which remote root the following rows belong to. */
+ | {
+    kind: 'section';
+    rootId: string;
+    path: string;
+    depth: number;
 } | {
     kind: 'create';
     dir: string;

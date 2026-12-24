@@ -62,6 +62,9 @@ export function WorkspaceWizard(props: {
   /** Host the successful verify ran against; `pathOk` is meaningless without it. */
   const [verifiedAlias, setVerifiedAlias] = useState<string | undefined>(undefined)
   const [remotePath, setRemotePath] = useState('')
+  /** Optional additional roots (same host); each must verify before save. */
+  const [extraRoots, setExtraRoots] = useState<{ path: string; ok: boolean }[]>([])
+  const [pickerExtra, setPickerExtra] = useState<number | undefined>(undefined)
   const [name, setName] = useState('')
   const [busy, setBusy] = useState<string | undefined>(undefined)
   const [notice, setNotice] = useState<string | undefined>(undefined)
@@ -90,6 +93,7 @@ export function WorkspaceWizard(props: {
 
   const pick = (next: string): void => {
     setAlias(next)
+    setExtraRoots(prev => prev.map(row => ({ ...row, ok: false })))
     setTested(false)
     setPushed(false)
     // A path verified on the previous host proves nothing about this one.
@@ -190,13 +194,44 @@ export function WorkspaceWizard(props: {
       )
   }
 
+  const verifyExtra = (index: number, target?: string): void => {
+    const candidate = (target ?? extraRoots[index]?.path ?? '').trim()
+    if (alias === '' || candidate === '') return
+    if (target !== undefined) {
+      setExtraRoots(prev => prev.map((row, i) => i === index ? { ...row, path: target, ok: false } : row))
+    }
+    const request = beginAction()
+    setBusy('verify')
+    api.fileOp.stat(request.requestAlias, candidate).then(
+      (entry) => {
+        if (stale(request)) return
+        setBusy(undefined)
+        setExtraRoots(prev => prev.map((row, i) => i === index ? { ...row, ok: entry.isDir } : row))
+        if (!entry.isDir) setError(t('ws.notDirectory').replace('{path}', candidate))
+        else if (error !== undefined) setError(undefined)
+      },
+      (e: unknown) => {
+        if (stale(request)) return
+        setBusy(undefined)
+        setExtraRoots(prev => prev.map((row, i) => i === index ? { ...row, ok: false } : row))
+        setError(err(e))
+      },
+    )
+  }
+
   const save = (): void => {
     if (alias === '' || name.trim() === '' || remotePath.trim() === '') return
     // Last gate: never save a path that was not verified on THIS host.
     if (!wizardPathVerified(pathOk, verifiedAlias, alias)) return
+    if (extraRoots.some(row => row.path.trim() === '' || !row.ok)) return
     const request = beginAction()
     setBusy('save')
-    api.createWorkspace({ name: name.trim(), alias: request.requestAlias, remotePath: remotePath.trim() }).then(
+    api.createWorkspace({
+      name: name.trim(),
+      alias: request.requestAlias,
+      remotePath: remotePath.trim(),
+      roots: [remotePath.trim(), ...extraRoots.map(row => row.path.trim())],
+    }).then(
       (r) => {
         if (!alive.current) return
         setBusy(undefined)
@@ -259,6 +294,38 @@ export function WorkspaceWizard(props: {
           </Btn>
         </div>
       </Field>
+      <div style={{ marginTop: 8, fontWeight: 600 }}>{t('ws.moreRoots')}</div>
+      {extraRoots.map((row, index) => (
+        <Row key={index}>
+          <input
+            value={row.path}
+            disabled={disabled || !pushed}
+            onChange={(e) => setExtraRoots(prev => prev.map((r, i) => i === index ? { ...r, path: e.target.value, ok: false } : r))}
+            placeholder="/home/user/other"
+            style={inputStyle}
+          />
+          <Btn onClick={() => setPickerExtra(index)} disabled={disabled || !pushed}>
+            {t('ws.browse')}
+          </Btn>
+          <Btn onClick={() => verifyExtra(index)} disabled={disabled || !pushed || row.path.trim() === ''}>
+            {t('ws.verifyPath')} {row.ok ? '✓' : ''}
+          </Btn>
+          <Btn
+            onClick={() => setExtraRoots(prev => prev.filter((_, i) => i !== index))}
+            disabled={disabled}
+          >
+            {t('ws.removeRoot')}
+          </Btn>
+        </Row>
+      ))}
+      <Row>
+        <Btn
+          onClick={() => setExtraRoots(prev => [...prev, { path: '', ok: false }])}
+          disabled={disabled || !pushed || extraRoots.length >= 7}
+        >
+          {t('ws.addRoot')}
+        </Btn>
+      </Row>
       <Field label={t('ws.name')}>
         <input
           value={name}
@@ -270,7 +337,7 @@ export function WorkspaceWizard(props: {
       </Field>
       {!pushed && <div style={{ fontSize: 12, opacity: 0.6, marginBottom: 8 }}>{t('ws.pushFirst')}</div>}
       <Row>
-        <Btn kind="primary" onClick={save} disabled={disabled || !pushed || !wizardPathVerified(pathOk, verifiedAlias, alias) || name.trim() === ''}>
+        <Btn kind="primary" onClick={save} disabled={disabled || !pushed || !wizardPathVerified(pathOk, verifiedAlias, alias) || name.trim() === '' || extraRoots.some(row => row.path.trim() === '' || !row.ok)}>
           {busy === 'save' ? t('common.loading') : t('ws.save')}
         </Btn>
         <Btn onClick={props.onCancel} disabled={disabled}>{t('hosts.cancel')}</Btn>
@@ -288,6 +355,19 @@ export function WorkspaceWizard(props: {
           runVerify(picked)
         }}
         onCancel={() => setShowPicker(false)}
+      />
+      <RemoteDirectoryPicker
+        t={t}
+        open={pickerExtra !== undefined}
+        title={t('dirPicker.title')}
+        alias={alias}
+        initialPath={pickerExtra !== undefined ? extraRoots[pickerExtra]?.path ?? '' : ''}
+        onPick={(picked) => {
+          const index = pickerExtra
+          setPickerExtra(undefined)
+          if (index !== undefined) verifyExtra(index, picked)
+        }}
+        onCancel={() => setPickerExtra(undefined)}
       />
     </div>
   )

@@ -21,6 +21,7 @@ import type {
   RemoteChangesTurnView,
   SessionTurnSummary,
   RemoteHostSummary,
+  RemoteRootRef,
   RemoteRoutingStatus,
   RemoteWorkspaceBinding,
   RemoteFileEntry,
@@ -654,8 +655,10 @@ export interface ExplorerValue {
   /** Binding id → materialized local alias dir (the session↔binding gate). */
   aliasPaths: Record<string, string>
   alias: string
-  /** Remote workspace root (absolute). */
+  /** Remote workspace root (absolute) — the primary root. */
   root: string
+  /** All remote roots of the current binding, primary first. */
+  roots: RemoteRootRef[]
   /** Enclosing git repository root, when the binding is inside one. */
   repoRoot: string | undefined
   /** Workspace-relative directory git runs in ('' = the workspace root). */
@@ -874,6 +877,7 @@ function build(): ExplorerValue {
     aliasPaths: state.routing.aliasPaths,
     alias: workspace?.alias ?? '',
     root: workspace?.remotePath ?? '',
+    roots: workspace !== undefined ? bindingRoots(workspace) : [],
     repoRoot: state.repoRoot,
     repoSubdir: state.repoSubdir,
     repoWorkdir: repoWorkdir(workspace?.remotePath ?? '', state.repoSubdir),
@@ -1107,6 +1111,14 @@ export function repoRelative(repoRoot: string | undefined, fullPath: string): st
   if (fullPath === base) return ''
   if (fullPath.startsWith(`${base}/`)) return fullPath.slice(base.length + 1)
   return ''
+}
+
+/** A binding's roots with the legacy single-path fallback (pre-roots records and fakes). */
+export function bindingRoots(binding: RemoteWorkspaceBinding): RemoteRootRef[] {
+  if (binding.roots?.length) return binding.roots
+  return typeof binding.remotePath === 'string' && binding.remotePath.startsWith('/')
+    ? [{ id: 'main', path: binding.remotePath }]
+    : []
 }
 
 function currentWorkspace(): RemoteWorkspaceBinding | undefined {

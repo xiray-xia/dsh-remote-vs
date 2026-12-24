@@ -23,6 +23,7 @@ import type { DirectoryFlowOwnerProps } from '@deepseek-ai/dsh-client-ui-workspa
 import type { DirectoryListing } from '@deepseek-ai/dsh-host-directory-picker/types'
 import type { RemoteHostSummary } from '../protocol.ts'
 import { RemoteApiError, api } from './api.ts'
+import { RemoteDirectoryPicker } from './RemoteDirectoryPicker.tsx'
 import { WorkspaceWizard } from './WorkspaceWizard.tsx'
 import { detectLang, makeT } from './i18n.ts'
 import { refreshAll } from './store.tsx'
@@ -397,7 +398,9 @@ function RemoteLeg(props: {
   )
 }
 
-export function RemoteDirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInjected): ReactNode {
+function DirectoryFlowShell(props: DirectoryFlowOwnerProps & DirectoryFlowInjected & {
+  renderRemote: (finish: (path: string) => void, t: (k: string) => string) => ReactNode
+}): ReactNode {
   const [t] = useState(() => makeT(detectLang()))
   const [tab, setTab] = useState<'local' | 'remote'>('local')
   const [epoch, setEpoch] = useState(0)
@@ -534,12 +537,131 @@ export function RemoteDirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFl
         <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
           {tab === 'local'
             ? <LocalLeg key={`local-${epoch}`} t={t} busy={props.busy} injected={injected} flowEpoch={epochRef} onPicked={finish} />
-            : <RemoteLeg key={`remote-${epoch}`} t={t} busy={props.busy} onPicked={finish} onCancel={props.onCancel} />}
+            : props.renderRemote(finish, t)}
         </div>
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 12 }}>
           <Btn onClick={props.onCancel} disabled={props.busy}>{t('hosts.cancel')}</Btn>
         </div>
       </div>
     </div>
+  )
+}
+
+/**
+ * Edit-mode remote leg: pick a host + remote directory and materialize its
+ * alias dir WITHOUT creating a binding. The path goes back to the native
+ * Edit-workspace dialog, whose save adopts it into that workspace's
+ * environment; the next syncWorkspaces then adopts the loose dir as a root
+ * of the owning binding (see RemoteWorlds.adoptLooseRoots).
+ */
+function MaterializeLeg(props: {
+  t: (k: string) => string
+  busy: boolean
+  onPicked: (aliasPath: string) => void
+}): ReactNode {
+  const { t } = props
+  const [hosts, setHosts] = useState<RemoteHostSummary[] | undefined>(undefined)
+  const [alias, setAlias] = useState('')
+  const [path, setPath] = useState('')
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [busyLocal, setBusyLocal] = useState(false)
+  const [error, setError] = useState<string | undefined>(undefined)
+
+  useEffect(() => {
+    let live = true
+    api.getHosts().then(
+      rows => {
+        if (!live) return
+        setHosts(rows)
+        setAlias(prev => prev === '' ? rows[0]?.alias ?? '' : prev)
+      },
+      (e: unknown) => { if (live) setError(e instanceof RemoteApiError ? e.message : String(e)) },
+    )
+    return () => { live = false }
+  }, [])
+
+  const confirm = (): void => {
+    if (alias === '' || path.trim() === '') return
+    setBusyLocal(true)
+    setError(undefined)
+    api.materializeRoot(alias, path.trim()).then(
+      r => { setBusyLocal(false); props.onPicked(r.aliasPath) },
+      (e: unknown) => { setBusyLocal(false); setError(errText(e)) },
+    )
+  }
+
+  if (error !== undefined && hosts === undefined) {
+    return <div style={{ padding: '4px 0' }}><Notice kind="error">{error}</Notice></div>
+  }
+  if (hosts === undefined) {
+    return <div style={{ padding: 12, opacity: 0.6, fontSize: 12 }}>{t('common.loading')}</div>
+  }
+  if (hosts.length === 0) {
+    return <div style={{ padding: '4px 0' }}><Notice kind="info">{t('flow.noHosts')}</Notice></div>
+  }
+  const disabled = props.busy || busyLocal
+  return (
+    <div>
+      {error !== undefined && <Notice kind="error">{error}</Notice>}
+      <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+        <select
+          className="rvs-dropdown"
+          value={alias}
+          disabled={disabled}
+          onChange={e => setAlias(e.target.value)}
+          style={{ padding: '4px 8px', fontSize: 13, width: 'auto', flex: 1 }}
+        >
+          {hosts.map(h => <option key={h.alias} value={h.alias}>{h.alias} ({h.user}@{h.host})</option>)}
+        </select>
+      </div>
+      <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+        <input
+          value={path}
+          disabled={disabled}
+          onChange={e => setPath(e.target.value)}
+          placeholder="/home/user/project"
+          style={{ flex: 1, fontSize: 13 }}
+        />
+        <Btn onClick={() => setPickerOpen(true)} disabled={disabled}>{t('ws.browse')}</Btn>
+      </div>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 10 }}>
+        <Btn kind="primary" onClick={confirm} disabled={disabled || alias === '' || path.trim() === ''}>
+          {busyLocal ? t('common.loading') : t('flow.addToWorkspace')}
+        </Btn>
+      </div>
+      <RemoteDirectoryPicker
+        t={t}
+        open={pickerOpen}
+        title={t('dirPicker.title')}
+        alias={alias}
+        initialPath={path}
+        onPick={picked => { setPickerOpen(false); setPath(picked) }}
+        onCancel={() => setPickerOpen(false)}
+      />
+    </div>
+  )
+}
+
+/** Create-mode occupant (hero/sidebar holes): the remote leg creates a binding. */
+export function RemoteDirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInjected): ReactNode {
+  return (
+    <DirectoryFlowShell
+      {...props}
+      renderRemote={(finish, t) => <RemoteLeg t={t} busy={props.busy} onPicked={finish} onCancel={props.onCancel} />}
+    />
+  )
+}
+
+/**
+ * Edit-mode occupant (native Edit-workspace dialog hole): the remote leg
+ * only materializes a directory; the dialog adopts the returned path as a
+ * workspace folder and the next host sync claims it as a root.
+ */
+export function EditDirectoryFlow(props: DirectoryFlowOwnerProps & DirectoryFlowInjected): ReactNode {
+  return (
+    <DirectoryFlowShell
+      {...props}
+      renderRemote={(finish, t) => <MaterializeLeg t={t} busy={props.busy} onPicked={finish} />}
+    />
   )
 }

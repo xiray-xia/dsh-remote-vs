@@ -430,10 +430,11 @@ export function EditorPane(props: { visible: boolean }): ReactNode {
   ]
   const chat = useRemoteChatTarget(store.ctx)
   const viewedAliasPath = store.workspace !== undefined ? store.aliasPaths[store.workspace.id] : undefined
+  const viewedAliasRoots = store.workspace !== undefined ? Object.values(store.routing.aliasRoots[store.workspace.id] ?? {}) : []
   const chatEnabled = chat.sessionId !== undefined
     && chat.sessionWorkspacePath !== undefined
-    && viewedAliasPath !== undefined
-    && sameLocalDir(chat.sessionWorkspacePath, viewedAliasPath)
+    && (viewedAliasPath !== undefined && sameLocalDir(chat.sessionWorkspacePath, viewedAliasPath)
+      || viewedAliasRoots.some(aliasDir => sameLocalDir(chat.sessionWorkspacePath as string, aliasDir)))
   /**
    * The link to this workspace's host is down.
    *

@@ -849,6 +849,8 @@ function drawnDirKeys(input: {
  */
 export type ExplorerRow =
   | { kind: 'entry'; entry: RemoteFileEntry; depth: number }
+  /** Multi-root section header: which remote root the following rows belong to. */
+  | { kind: 'section'; rootId: string; path: string; depth: number }
   | { kind: 'create'; dir: string; createKind: 'file' | 'folder'; depth: number }
   /** An expanded directory whose listing is not available yet (loading/offline). */
   | { kind: 'pending'; dir: string; depth: number; reason: 'loading' | 'offline' }
@@ -1212,7 +1214,7 @@ export const ExplorerRowView = memo(function ExplorerRowView(props: ExplorerRowP
 
 export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () => void; visible: boolean }): ReactNode {
   const store = useExplorer()
-  const { t, lang, alias, root, repoRoot, marks } = store
+  const { t, lang, alias, root, roots, repoRoot, marks } = store
   /** The host link is down: cached rows stay, new listings cannot load. */
   const connection = useConnectionStatus()
   const offline = connection?.state === 'error'
@@ -1248,6 +1250,20 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
   const prefetchTimer = useRef<number | undefined>(undefined)
   const [loading, setLoading] = useState<Set<string>>(new Set())
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  /**
+   * Multi-root section open state. `undefined` = untouched: primary open,
+   * the rest collapsed. An explicit set replaces the default wholesale.
+   */
+  const [openRoots, setOpenRoots] = useState<ReadonlySet<string> | undefined>(undefined)
+  const sectionOpen = (rootId: string): boolean => openRoots === undefined ? rootId === 'main' : openRoots.has(rootId)
+  const toggleRootSection = (rootId: string): void => {
+    setOpenRoots(prev => {
+      const next = new Set(prev ?? roots.filter(root => root.id === 'main').map(root => root.id))
+      if (next.has(rootId)) next.delete(rootId)
+      else next.add(rootId)
+      return next
+    })
+  }
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [anchor, setAnchor] = useState<string | undefined>(undefined)
   const [renaming, setRenaming] = useState<string | undefined>(undefined)
@@ -1449,10 +1465,11 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
 
   const chatTarget = useRemoteChatTarget(store.ctx)
   const viewedAliasPath = store.workspace !== undefined ? store.aliasPaths[store.workspace.id] : undefined
+  const viewedAliasRoots = store.workspace !== undefined ? Object.values(store.routing.aliasRoots[store.workspace.id] ?? {}) : []
   const chatEnabled = chatTarget.sessionId !== undefined
     && chatTarget.sessionWorkspacePath !== undefined
-    && viewedAliasPath !== undefined
-    && sameLocalDir(chatTarget.sessionWorkspacePath, viewedAliasPath)
+    && (viewedAliasPath !== undefined && sameLocalDir(chatTarget.sessionWorkspacePath, viewedAliasPath)
+      || viewedAliasRoots.some(aliasDir => sameLocalDir(chatTarget.sessionWorkspacePath as string, aliasDir)))
 
   /**
    * The revision this component's listing traffic is labelled with.
@@ -1670,7 +1687,10 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     // previous workspace's directories. The old add-only form kept them, and
     // every later write listed those paths under the NEW alias — a failed
     // request each, plus the error toast that goes with it.
-    if (rebind) setExpanded(new Set([root]))
+    if (rebind) {
+      setExpanded(new Set([root]))
+      setOpenRoots(undefined)
+    }
     // Root plus every open directory, once each: `expanded` always holds the
     // root, and listing it separately on top of the loop listed it twice. They
     // are fired concurrently; Host side they share the alias's browse SFTP
@@ -1679,6 +1699,18 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     // `expanded` is deliberately not a dependency: opening a directory lists it
     // itself, so re-listing the whole tree per expand would put the bug back.
   }, [revision, root, alias, props.visible, loadDir])
+
+  // Multi-root: opening a section lists its root (the effect above only
+  // knows the primary). Keyed by the root list signature + open set, so a
+  // store refresh with identical roots does not re-list.
+  const rootsKey = roots.map(r => `${r.id}:${r.path}`).join('\n')
+  useEffect(() => {
+    if (alias === '' || props.visible === false) return
+    for (const sectionRoot of roots) {
+      if (sectionOpen(sectionRoot.id)) void loadDir(sectionRoot.path)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- rootsKey/openRoots are the projection of roots/section state
+  }, [rootsKey, openRoots, alias, props.visible, loadDir])
 
   /**
    * Keep the listing cache bounded. It holds one whole directory per path and
@@ -3789,16 +3821,26 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
    * expansion, the create row, a binding) — not on selection, upload progress or
    * a store publish. The memoized rows then skip the re-render themselves.
    */
-  const visibleRows = useMemo(() => buildVisibleRows({
-    root,
-    rowsOf,
-    isExpanded: path => expanded.has(path),
-    sortMode,
-    ...(creating === undefined ? {} : { creating }),
-    // A cold/or offline directory that was just expanded must say so IN PLACE
-    // (the root's own placeholder below only covers the workspace root).
-    placeholderOf: (dir) => (offline ? 'offline' : loading.has(dirKey(alias, dir)) ? 'loading' : undefined),
-  }), [root, rowsOf, expanded, creating, offline, loading, alias, sortMode])
+  const visibleRows = useMemo(() => {
+    const base = {
+      rowsOf,
+      isExpanded: (path: string) => expanded.has(path),
+      sortMode,
+      ...(creating === undefined ? {} : { creating }),
+      // A cold/or offline directory that was just expanded must say so IN PLACE
+      // (the root's own placeholder below only covers the workspace root).
+      placeholderOf: (dir: string) => (offline ? 'offline' : loading.has(dirKey(alias, dir)) ? 'loading' : undefined),
+    }
+    // Single-root bindings render exactly as before (no section headers).
+    if (roots.length <= 1) return buildVisibleRows({ root, ...base })
+    const out: ExplorerRow[] = []
+    for (const sectionRoot of roots) {
+      out.push({ kind: 'section', rootId: sectionRoot.id, path: sectionRoot.path, depth: 0 })
+      if (!sectionOpen(sectionRoot.id)) continue
+      out.push(...buildVisibleRows({ root: sectionRoot.path, ...base }))
+    }
+    return out
+  }, [root, roots, openRoots, rowsOf, expanded, creating, offline, loading, alias, sortMode])
   // Keyboard navigation reads the current flat list synchronously.
   visibleRowsRef.current = visibleRows
 
@@ -3970,6 +4012,37 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
                 folderIcon={<ExplorerFolderIcon path="name" open={false} size={16} />}
                 t={t}
               />
+            )
+          }
+          if (row.kind === 'section') {
+            const isOpen = sectionOpen(row.rootId)
+            const label = row.path.split('/').filter(Boolean).pop() ?? row.path
+            return (
+              <button
+                key={`section:${row.rootId}`}
+                type="button"
+                aria-expanded={isOpen}
+                title={row.path}
+                onClick={() => toggleRootSection(row.rootId)}
+                style={{
+                  ...TREE_ROW_BOX,
+                  paddingLeft: 4,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  width: '100%',
+                  border: 'none',
+                  background: 'transparent',
+                  color: 'inherit',
+                  font: 'inherit',
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                }}
+              >
+                {isOpen ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
+                {row.rootId === 'main' && <span className="rvs-count">{t('ws.primaryRoot')}</span>}
+              </button>
             )
           }
           if (row.kind === 'pending') {
@@ -4262,9 +4335,11 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
             if (menu.menu === undefined) openMenu(e, undefined)
           }}
         >
-          <div className="rvs-empty" style={{ textAlign: 'left', padding: '2px 8px', direction: 'rtl', unicodeBidi: 'plaintext' }} title={rootLabel}>
-            <code style={{ fontSize: 11 }}>{rootLabel}</code>
-          </div>
+          {roots.length <= 1 && (
+            <div className="rvs-empty" style={{ textAlign: 'left', padding: '2px 8px', direction: 'rtl', unicodeBidi: 'plaintext' }} title={rootLabel}>
+              <code style={{ fontSize: 11 }}>{rootLabel}</code>
+            </div>
+          )}
           {/* Sentinel: every node above this one inside the scroller is HEADER
               (root label, `.rvs-tree`'s top padding). `measureTreeRows`
               reads its offset, so the slice can never drift from the scrollbar
