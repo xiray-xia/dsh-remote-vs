@@ -150,6 +150,16 @@ export declare function applyBatchWinner(toRun: readonly DropPlanItem[], batchCo
  * (`batchConflicts`): nothing exists there yet, so no overwrite question
  * applies to them — {@link applyBatchWinner} resolves who survives.
  */
+/**
+ * Directories to re-list after a drop/paste: the destination plus the
+ * PARENT of every source that actually moved. Computing this from the
+ * moved list matters — after movePathIndex re-keys the selection to the
+ * new paths, any selection-derived dir (baseDirFor) resolves to the
+ * destination, leaving ghost rows in the source directory forever.
+ */
+export declare function dirsToRefreshAfterDrop(intoDir: string, moved: readonly {
+    from: string;
+}[]): string[];
 export declare function classifyDropTargets(sources: readonly string[], intoDir: string, existingNames: ReadonlySet<string>): {
     ready: DropPlanItem[];
     conflicts: DropPlanItem[];

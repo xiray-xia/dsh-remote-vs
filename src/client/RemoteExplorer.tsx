@@ -327,6 +327,29 @@ export function applyBatchWinner(
  * (`batchConflicts`): nothing exists there yet, so no overwrite question
  * applies to them — {@link applyBatchWinner} resolves who survives.
  */
+/**
+ * Directories to re-list after a drop/paste: the destination plus the
+ * PARENT of every source that actually moved. Computing this from the
+ * moved list matters — after movePathIndex re-keys the selection to the
+ * new paths, any selection-derived dir (baseDirFor) resolves to the
+ * destination, leaving ghost rows in the source directory forever.
+ */
+export function dirsToRefreshAfterDrop(
+  intoDir: string,
+  moved: readonly { from: string }[],
+): string[] {
+  const dirs = [intoDir]
+  const seen = new Set(dirs)
+  for (const item of moved) {
+    const parent = item.from.replace(/\/+$/, '').split('/').slice(0, -1).join('/') || '/'
+    if (!seen.has(parent)) {
+      seen.add(parent)
+      dirs.push(parent)
+    }
+  }
+  return dirs
+}
+
 export function classifyDropTargets(
   sources: readonly string[],
   intoDir: string,
@@ -2674,7 +2697,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     // its expanded/selected/listing state, exactly like a rename.
     for (const source of moved) movePathIndex(source.from, source.to)
     if (clip.mode === 'cut') setClipboard(undefined)
-    await refreshDirs([intoDir, baseDirFor()])
+    await refreshDirs(dirsToRefreshAfterDrop(intoDir, moved))
     await store.afterWrite()
     const parts = [...failed, ...(skippedNote !== undefined ? [skippedNote] : [])]
     if (parts.length > 0) toast(parts.join('\n'), failed.length > 0)
@@ -2735,7 +2758,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
       setBusy(false)
     }
     for (const source of moved) movePathIndex(source.from, source.to)
-    await refreshDirs([intoDir, baseDirFor()])
+    await refreshDirs(dirsToRefreshAfterDrop(intoDir, moved))
     await store.afterWrite()
     const parts = [...failed, ...(skippedNote !== undefined ? [skippedNote] : [])]
     if (parts.length > 0) toast(parts.join('\n'), failed.length > 0)
