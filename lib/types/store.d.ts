@@ -37,7 +37,12 @@ export interface WorkspacePayload {
 }
 /** Hard cap on roots per binding: each root is a tree, a watcher set and a scan loop. */
 export declare const MAX_REMOTE_ROOTS = 8;
-/** Trim trailing slashes (except the filesystem root itself) for root comparison/storage. */
+/**
+ * Canonicalize an absolute POSIX root path segment by segment: collapse
+ * redundant separators and `.` segments, resolve `..` without escaping the
+ * filesystem root, and drop trailing slashes. Never returns an empty string
+ * (`//` and `/` both become `/`, the catch-all root).
+ */
 export declare function normalizeRootPath(path: string): string;
 /**
  * Validate a root path list for create/setRoots and return it normalized.

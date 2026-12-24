@@ -2342,22 +2342,29 @@ export function makeRoutes(deps: RemoteRoutesDeps): {
           if (!read.ok) return
           const body = read.body
           const id = typeof body?.id === 'string' ? body.id : ''
-          const roots = Array.isArray(body?.roots) ? body.roots.filter((r): r is string => typeof r === 'string') : []
-          if (id === '' || roots.length === 0) {
+          const roots = Array.isArray(body?.roots) && body.roots.every((r): r is string => typeof r === 'string')
+            ? body.roots
+            : undefined
+          if (id === '' || roots === undefined || roots.length === 0) {
             writeJson(res, 400, { error: 'PATCH workspaces requires { id, roots: string[] }' })
             return
           }
           try {
             const binding = store.setWorkspaceRoots(id, roots)
+            // The store write already landed (roots + tombstones), so a mkdir
+            // failure here must not masquerade as a rejected request: the next
+            // syncWorkspaces retries materialization. Report it as a warning.
+            let warning: string | undefined
             try {
               for (const root of worlds.rootsOf(binding)) mkdirSync(root.aliasPath, { recursive: true })
             } catch (error) {
-              throw new Error(`cannot materialize alias dir for workspace ${id}: ${error instanceof Error ? error.message : String(error)}`)
+              warning = `roots saved but an alias dir could not be created yet: ${error instanceof Error ? error.message : String(error)}`
             }
             await worlds.syncWorkspaces().catch(() => undefined)
             writeJson(res, 200, {
               workspace: binding,
               aliasRoots: Object.fromEntries(worlds.rootsOf(binding).map(root => [root.id, root.aliasPath])),
+              ...(warning === undefined ? {} : { warning }),
             })
           } catch (error) {
             if (isStoreError(error)) writeStoreError(res, error)

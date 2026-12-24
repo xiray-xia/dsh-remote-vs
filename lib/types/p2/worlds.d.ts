@@ -17,6 +17,7 @@ export type WorldRoute = {
     alias: string;
     aliasPath: string;
     remotePath: string;
+    rootId: string;
 };
 /**
  * The binding a Remote-PTC run was resolved to, carried from resolve() to the
@@ -42,6 +43,7 @@ export declare const ptcBindingContext: AsyncLocalStorage<{
     alias: string;
     aliasPath: string;
     remotePath: string;
+    rootId: string;
 }>;
 export declare class TombstonedError extends Error {
     readonly aliasPath: string;
@@ -136,6 +138,7 @@ export declare class RemoteWorlds {
      * `syncWorkspaces()`. DSH reports a sidebar workspace deletion by its own id,
      * which carries no path, so this is the only way back to the binding.
      */
+    /** Native workspace id -> owning binding id (legacy builds stored the main path; forgetNativeWorkspace tolerates both). */
     private readonly nativeWorkspaces;
     private readonly fsReady;
     private readonly procs;
@@ -335,6 +338,28 @@ export declare class RemoteWorlds {
     note(route: WorldRoute, what: string): void;
     /** Ensure alias dirs + native registry entries for every binding. */
     syncWorkspaces(): Promise<void>;
+    /** Main folder of a native record: default environment on 0.4.0+, legacy `path` before. */
+    private workspaceMainPath;
+    /** The record whose default environment lists `aliasPath` among its folders, if any. */
+    private findRecordByFolder;
+    /**
+     * Align a native workspace's folder list with the binding's roots. Managed
+     * folders (under the alias root) are owned by the binding and rewritten to
+     * exactly its roots, primary first; folders outside the alias root are the
+     * user's own additions (native Edit dialog) and are preserved after them.
+     * A no-op when already aligned, and on hosts without the environments face.
+     */
+    private reconcileRootResources;
+    /**
+     * Adopt materialized-but-unowned alias dirs (looseRoots sidecar) into the
+     * binding whose native workspace now lists them as folders. This is how a
+     * folder picked through the native Edit dialog's directory flow becomes a
+     * binding root: the occupant materialized the dir and recorded the sidecar,
+     * the dialog saved it into the environment, and the next sync claims it.
+     * A sidecar whose alias differs from the owning binding's alias is refused
+     * (kept, with a warning) rather than adopted across hosts.
+     */
+    private adoptLooseRoots;
     /**
      * A native Workspace under the alias root was deleted by the user (DSH's own
      * sidebar): its binding follows — unbind + tombstone.
