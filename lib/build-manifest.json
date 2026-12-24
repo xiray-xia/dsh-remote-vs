@@ -4,7 +4,7 @@
   "note": "Written by `pnpm run build`; `node build-manifest.mjs --check` verifies src/ and lib/ still match.",
   "inputs": {
     "algorithm": "sha256",
-    "digest": "c145ee73be790f91d9959db241da3833a4c5d2bbd3d8310ed27597383570b68b",
+    "digest": "cea2544d7894def941e6532ecfc0ef08fec75427c6220a7a2950873d61c14160",
     "count": 204,
     "files": {
       "build-manifest.mjs": "2735166590ef7d4de5c35fc0b2d678413d7c0294f080c2107776207d63ee7382",
@@ -32,7 +32,7 @@
       "src/client/QuickOpen.tsx": "1bcca87a3e1883c86a950b29d71b5d316aeb894a18953d75f6b5c9ff09bb674f",
       "src/client/RemoteDirectoryPicker.tsx": "7de6ed407918749fe4bc14cc504e77aa847ac9167fc9f9f15dd0fbd386488f11",
       "src/client/RemoteEditorView.tsx": "f5b9b09ef667cb0cd03f9693251fb8fceab1de76d3e9bc5f9fd41c409ceb2ae6",
-      "src/client/RemoteExplorer.tsx": "83abd153db33664856168b7281c82bc9c37fcd7534793447bac73b0efec5f7cf",
+      "src/client/RemoteExplorer.tsx": "cb42a4c01cd58b109d96abdb2f0571fe949b7b4260580c333ea045611bcc4521",
       "src/client/RemoteRoot.tsx": "026286f745059e837d4ab8f29440e0d9bab59a78347857648b8e7d5d72e2f8af",
       "src/client/RemoteTransferDialog.tsx": "a6fce7cb9bed63a8bd78ecedef6f89ece036dcff30132e05c170e55d4412d5a1",
       "src/client/SearchView.tsx": "6841be0aac9e599846ac04cd5911efe30927b57b1e7edd893815e122c5a409f5",
@@ -187,7 +187,7 @@
       "src/p2/shell-bash.ts": "c9b59672b5e2f4f9acdfe46bc9139bcfce7e9e6998f9711a497acddee2156996",
       "src/p2/spill-retention.ts": "f970c08ec893d42aba0dc2206e0f6dde3a4be98fe308a7e64cbb3e8c079aaacb",
       "src/p2/ssh-proc.ts": "d38c411f357802c503ff37ecaf021e0534bd4acd36e1929bed20d25d4adf4398",
-      "src/p2/worlds.ts": "0071a9c1764c82ef10aeecb29766ac539ee903928e42008d360753b31c6816f1",
+      "src/p2/worlds.ts": "31cb547c71d4b56dbf5aba88d08d8a5a7df0e8311af665d3ca4ac13f446c2667",
       "src/paths.ts": "90aa4d6e81a8881d3898b36eaea1a16b0463c83cbe7e581afb4a5d81e402500f",
       "src/pool.ts": "c0490115ef585092405f8173055da17c26ab0671ec8c8fa43dfcdf51d8ebd03c",
       "src/preset-switch.ts": "a35839dfdd4248273579a93e1bbf54dd0ef6a226a7a3b909d4d903ff16d42e1c",
@@ -215,23 +215,23 @@
   },
   "outputs": {
     "algorithm": "sha256",
-    "digest": "b5f420348c0b4e8c7f12f15d98b885c4b029704f5b97c13f5862c2ddf7876ef9",
+    "digest": "39e4ce83b63e0267492e29288234b7cb7aba78fdb144ae7b5b38f32e3e7f27bd",
     "count": 206,
     "excluded": [
       "lib/build-manifest.json",
       "lib/**/*.map"
     ],
     "files": {
-      "lib/client.js": "716ec490b0516cdbc3b66c76a0eea0654bb037ddb432ac5db2ba2d468d1b1ee3",
-      "lib/index.js": "b2e841143dfab41e7bfacb8dbee49790d92d1ad1f3d5f3ee2060390112c67a5a",
+      "lib/client.js": "7b865d118f8be0aaec6cea466dd90ee2f0b6e552d3047cd3ea97b24637608fff",
+      "lib/index.js": "dfedfdd1251e88957500e1f710ffcb1d81cd60d60901aadeddf6cac31e56c412",
       "lib/p2-bridge-refs.js": "ad22b8c37cf801d7a4383047892eb494d15c95b3085b1c46dbafec03a0c54283",
       "lib/p2-bridge.js": "e110694b662fcf8e0440b95823db8f3470f6e048e331b3c6f9bfb8bdc8902bc6",
-      "lib/p2-router-fs.js": "c1c259bdbac5aca75ef5d3f606f0d053315044de854b7633fb1fd2f0a3831e9a",
-      "lib/p2-router-refs.js": "97a3d846f0f73b5d74668a4d58a475520c8a5306dabe328271f6ce25e15fc01b",
-      "lib/p2-router-spill.js": "3a139e28505edac9e6a4f36ea4c4c7a8b2f057420f2e088ebdd9930bb0a45c0e",
-      "lib/p2-router-subprocess.js": "aa03e6e7b202a66a028f71d309d86f035a7765bf324cd814a601a7e8a3a7a635",
-      "lib/p2-shell-bash.js": "5f9798f3ca41ba9f2264aca24d287b1a403f61d7a94fd0b1b652cb3e612f03bd",
-      "lib/ptc-runtime.js": "d43bd82282d74d813bed6fb6c9c99f30d9470d79d6d6c3485d021d9c2f050435",
+      "lib/p2-router-fs.js": "b6572afc1525c98dfe5b1c892444b137d62689a4531ba509743b9a63caa287ca",
+      "lib/p2-router-refs.js": "a41a5333209a89297803823caf5f87b50df1521778c32732a9b7e56e20cba134",
+      "lib/p2-router-spill.js": "4ae42c609a03d75987f19e001aa650a84b816dadf19c2009ebead0771e2196de",
+      "lib/p2-router-subprocess.js": "bb43ad0d1f21efe981fc2be7f5a7eba39d3d36680023843965ebc99aa2cdc6de",
+      "lib/p2-shell-bash.js": "37bc6a07102c177798ca3185e3144f843adef1f70ec7042ca5fa345bfb822214",
+      "lib/ptc-runtime.js": "d418295b245adbf70ea00ec2abf2fc09398b6d599adc816b7632fbfe547a3d2d",
       "lib/register-router-WyhnbwqA.js": "60bdc3da3457fb2d93a840a90ce028ce93dcdd9a8e15cc519f1bdb1d62707e2c",
       "lib/types/archive.d.ts": "92365ed58b6d5eaec842eaa1616d90930633e3f321ce0ca78cbdb78aeb79eb1a",
       "lib/types/changes/recorder.d.ts": "10ba2682389f76f715880a0610d337722ac8fd3c83fff01be62ef29a59ca553d",
@@ -427,7 +427,7 @@
       "lib/types/workbench/fleet.d.ts": "b8e142bf58b7bc1bd20b5608e4a071ccd53f80925d1f62c7ab9d3439d5ba44ec",
       "lib/types/workbench/tasks.d.ts": "d50dbd718b698d7eb6e8e1f4b33330aa9d3644102ac49dc85026493efbb5a4cc",
       "lib/types/workspace-title.d.ts": "e8535af7169800fc39d4628ca9dd93554183d3a1241481d2845dd7f26f2b19f8",
-      "lib/worlds-Y3bSxsq1.js": "ebaf2aa59ff27af19d7df11980088bfb9b8b546fecf95e513524a461d1fadf6f"
+      "lib/worlds-KUmFuP4j.js": "36aa9b9af99eddd178cf54035fd118f77254835b7a545805db11b51a4aec3add"
     }
   }
 }

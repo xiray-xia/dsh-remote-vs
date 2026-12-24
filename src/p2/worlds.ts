@@ -1016,9 +1016,18 @@ export class RemoteWorlds {
       return (ia === -1 ? Number.POSITIVE_INFINITY : ia) - (ib === -1 ? Number.POSITIVE_INFINITY : ib)
     })
     const mergedDirs = [...orderedDesired, ...preservedDirs.filter(path => !desired.some(candidate => this.samePath(candidate, path)))]
-    if (mergedDirs.length === currentDirs.length && mergedDirs.every((path, index) => this.samePath(path, currentDirs[index] as string))) return
+    // The stored first folder is the host's main directory: if the user
+    // promoted a preserved folder (or a loose dir) to main in the native
+    // dialog, keep it first instead of reverting to primary-first. The
+    // binding's own primary for routing is unaffected (roots are matched
+    // per-folder regardless of environment order).
+    const head = currentDirs[0]
+    const merged = head !== undefined && mergedDirs.some(path => this.samePath(path, head)) && !this.samePath(mergedDirs[0] as string, head)
+      ? [head, ...mergedDirs.filter(path => !this.samePath(path, head))]
+      : mergedDirs
+    if (merged.length === currentDirs.length && merged.every((path, index) => this.samePath(path, currentDirs[index] as string))) return
     await environments.setResources(envId, [
-      ...mergedDirs.map(path => ({ kind: 'dir' as const, path })),
+      ...merged.map(path => ({ kind: 'dir' as const, path })),
       ...(otherResources as { kind: 'dir'; path: string }[]),
     ])
   }

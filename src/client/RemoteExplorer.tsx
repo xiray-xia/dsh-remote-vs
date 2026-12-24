@@ -1255,8 +1255,11 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
    * the rest collapsed. An explicit set replaces the default wholesale.
    */
   const [openRoots, setOpenRoots] = useState<ReadonlySet<string> | undefined>(undefined)
+  /** Last section the user opened — the header actions' root (see headerRoot). */
+  const [activeRootId, setActiveRootId] = useState<string | undefined>(undefined)
   const sectionOpen = (rootId: string): boolean => openRoots === undefined ? rootId === 'main' : openRoots.has(rootId)
   const toggleRootSection = (rootId: string): void => {
+    if (!sectionOpen(rootId)) setActiveRootId(rootId)
     setOpenRoots(prev => {
       const next = new Set(prev ?? roots.filter(root => root.id === 'main').map(root => root.id))
       if (next.has(rootId)) next.delete(rootId)
@@ -1695,6 +1698,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     if (rebind) {
       setExpanded(new Set([root]))
       setOpenRoots(undefined)
+      setActiveRootId(undefined)
     }
     // Root plus every open directory, once each: `expanded` always holds the
     // root, and listing it separately on top of the loop listed it twice. They
@@ -3374,11 +3378,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     setCreating({ dir, kind })
   }, [root, expanded, loadDir])
 
-  /** Root the header actions target: the focused row's root, else primary. */
-  const headerRoot = roots.find(r => focusedPath !== undefined && focusedPath !== ''
-    && (focusedPath === r.path || focusedPath.startsWith(`${r.path.replace(/\/+$/, '')}/`)))?.path ?? root
-
-  const openMenu = (event: React.MouseEvent, entry: RemoteFileEntry | undefined): void => {
+  const openMenu = (event: React.MouseEvent, entry: RemoteFileEntry | undefined, opts?: { dirOverride?: string }): void => {
     event.preventDefault()
     event.stopPropagation()
     /** One write batch at a time (see `anyWriteBusy`). */
@@ -3393,7 +3393,7 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
     // a two-level conditional.
     const multi = entry !== undefined && selected.has(entry.path) && selected.size > 1
     const targets = entry === undefined ? [] : (multi ? selectedEntries : [entry])
-    let dir = root
+    let dir = opts?.dirOverride ?? root
     if (entry !== undefined) {
       dir = entry.isDir ? entry.path : (entry.path.split('/').slice(0, -1).join('/') || '/')
     }
@@ -3633,6 +3633,11 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
    * commit that follows that scroll.
    */
   const [focusedPath, setFocusedPath] = useState<string | undefined>(undefined)
+  /** Root the header actions target: last opened section, else the focused row's root, else primary. Derived AFTER focusedPath exists (TDZ). */
+  const headerRoot = roots.find(r => r.id === activeRootId)?.path
+    ?? roots.find(r => focusedPath !== undefined && focusedPath !== ''
+      && (focusedPath === r.path || focusedPath.startsWith(`${r.path.replace(/\/+$/, '')}/`)))?.path
+    ?? root
   const focusRow = (path: string | undefined): void => {
     // `undefined` means an arrow key hit an edge: keep the current stop instead
     // of blanking it (the visibility effect only re-homes a path that stopped
@@ -4053,10 +4058,8 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
                 }}
                 title={row.path}
                 onClick={() => toggleRootSection(row.rootId)}
-                onContextMenu={(e) => openMenu(e, { name: label, path: row.path, isDir: true, size: 0, mtime: 0, mode: 0, isSymlink: false })}
-                onDragOver={(e) => { e.preventDefault(); setDropTarget(row.path); setDropHint(row.path) }}
-                onDragLeave={(e) => { if (e.target !== e.currentTarget) return; setDropTarget(undefined); setDropHint(undefined) }}
-                onDrop={(e) => { e.preventDefault(); handleDrop(row.path, e) }}
+                data-rvs-path={row.path}
+                onContextMenu={(e) => openMenu(e, undefined, { dirOverride: row.path })}
                 style={{
                   ...TREE_ROW_BOX,
                   paddingLeft: 4,
