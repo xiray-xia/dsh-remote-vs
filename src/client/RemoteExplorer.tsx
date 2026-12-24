@@ -264,6 +264,7 @@ export function dropHintLabel(
 ): string {
   for (const root of roots) {
     const base = root.path.replace(/\/+$/, '')
+    if (base === '' && path === '/') return '/'
     if (path === base) {
       return roots.length > 1 && root.id !== 'main' ? base.split('/').pop() ?? base : relativeToRoot(primaryRoot, path)
     }
@@ -4158,7 +4159,8 @@ export function RemoteExplorer(props: { showHidden: boolean; onToggleHidden: () 
   const rootLabel = root === '' ? '' : root
   const sortTitle = `${t('files.sortBy')}: ${t(EXPLORER_SORT_TITLE_KEY[sortMode])}`
   return (
-    <div className="rvs-pane grow">
+    // position:relative makes THIS pane the offset parent for the drop hint (see .rvs-drop-hint): without it the hint anchors to the nearest positioned host ancestor (the sidebar panel), which only coincides with the pane bottom in the docked full-height layout and clips outside the pane in floating/short layouts.
+    <div className="rvs-pane grow" style={{ position: 'relative' }}>
       <div className="rvs-header">
         <span className="rvs-title">{t('tab.files')}</span>
         <IconButton title={t('files.newFile')} onClick={() => startCreate(headerRoot, 'file')} disabled={writeBusy}>

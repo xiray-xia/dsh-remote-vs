@@ -4,7 +4,7 @@
   "note": "Written by `pnpm run build`; `node build-manifest.mjs --check` verifies src/ and lib/ still match.",
   "inputs": {
     "algorithm": "sha256",
-    "digest": "26376dfffee7a073bb38487e2e2947eb5abde597cb88900561d3ff29a5f2a5b5",
+    "digest": "18e0c0923a1bdb5d01ad0f8a78913cf157dd137a3aba109d82f408a4997e1a7a",
     "count": 204,
     "files": {
       "build-manifest.mjs": "2735166590ef7d4de5c35fc0b2d678413d7c0294f080c2107776207d63ee7382",
@@ -32,7 +32,7 @@
       "src/client/QuickOpen.tsx": "1bcca87a3e1883c86a950b29d71b5d316aeb894a18953d75f6b5c9ff09bb674f",
       "src/client/RemoteDirectoryPicker.tsx": "7de6ed407918749fe4bc14cc504e77aa847ac9167fc9f9f15dd0fbd386488f11",
       "src/client/RemoteEditorView.tsx": "f5b9b09ef667cb0cd03f9693251fb8fceab1de76d3e9bc5f9fd41c409ceb2ae6",
-      "src/client/RemoteExplorer.tsx": "92f45c485c5bd65f6fc587842dc479087bde290424e8e33b10436bf5a794c15f",
+      "src/client/RemoteExplorer.tsx": "29fc1c5e7aeda4e2c57ecdf5a76ee9e98bcff99a97a5cb198c8e964d587463e9",
       "src/client/RemoteRoot.tsx": "026286f745059e837d4ab8f29440e0d9bab59a78347857648b8e7d5d72e2f8af",
       "src/client/RemoteTransferDialog.tsx": "a6fce7cb9bed63a8bd78ecedef6f89ece036dcff30132e05c170e55d4412d5a1",
       "src/client/SearchView.tsx": "6841be0aac9e599846ac04cd5911efe30927b57b1e7edd893815e122c5a409f5",
@@ -144,7 +144,7 @@
       "src/client/vsc/terminal-theme.ts": "4ba6160a12421bc3ed7cfd589fcbe4d92916c704e80488d4a7ab425282041cce",
       "src/client/vsc/terminal-writer.ts": "959ed23413c7966afea036a30fb2b172f1468915b583a679a1b9129114b20de1",
       "src/client/vsc/tokenize.ts": "82f0f4f0a8fd460b82f0a3a8e6de08834b3b0f0e91275e6c82ffb440d06ada13",
-      "src/client/vsc/vsc.css": "3a85e35d78f1b5f41a83ac07f8aada129983e4a13ddd2760b9a2651ca5edf444",
+      "src/client/vsc/vsc.css": "4749c7b81cfc9e027ce151955c0c592f323c24f3239a53ee06a5c82f10817751",
       "src/client/wb/WorkbenchPage.tsx": "1cbdc2f780b6169185dd3abd130b5abc89ccf0f8943629012aa303c6d407ed53",
       "src/client/wb/data.ts": "871cf3d907dd23e007b980b2bf0f0bf208d91b185828ffd88996e321a521cf4b",
       "src/client/wb/events.tsx": "2bddd1f7b86647a65c9b05d555b463027463f13640dceec6ab9636cdb4473f22",
@@ -215,14 +215,14 @@
   },
   "outputs": {
     "algorithm": "sha256",
-    "digest": "7bc2b834f977d78514a40f63c22440864d56fa3bdc4d083deab30f9e0cd25bd1",
+    "digest": "1424f9a84f440ca56b9946bf5a2fe02663826e136d51914deebcde17b55175ac",
     "count": 206,
     "excluded": [
       "lib/build-manifest.json",
       "lib/**/*.map"
     ],
     "files": {
-      "lib/client.js": "8f339eaa495834f7d147d41826ca77bb981b8624ee42f944a5519c6657b0723a",
+      "lib/client.js": "fbe477d671999e8f4ff735b6d15a92f0a5790581f4f2f0ada3882bf2eeca796e",
       "lib/index.js": "64c617961f08e99fe569e618a1e82d2aaab0c06053c731e478ea0a37138aaad4",
       "lib/p2-bridge-refs.js": "ad22b8c37cf801d7a4383047892eb494d15c95b3085b1c46dbafec03a0c54283",
       "lib/p2-bridge.js": "e110694b662fcf8e0440b95823db8f3470f6e048e331b3c6f9bfb8bdc8902bc6",
