@@ -22,7 +22,10 @@ type RemoteCallResult =
   | { ok: false; error: { code?: unknown; message?: unknown; details?: unknown } }
 
 interface WorkspaceFilesRemote {
-  readBytes?: (sessionId: string, path: string, options: Record<string, unknown>, signal?: AbortSignal) => Promise<RemoteCallResult>
+  // DSH 0.4.0-rc.1 addresses workspaceFiles by WorkspaceLocation
+  // (`{ path, hostId? }`); 0.4.0-alpha.1 hosts take the bare path string.
+  // `readWorkspaceBytes` tries the object shape first, then the string.
+  readBytes?: (sessionId: string, location: string | { path: string }, options: Record<string, unknown>, signal?: AbortSignal) => Promise<RemoteCallResult>
 }
 
 interface OfficeKitRemote {
@@ -92,7 +95,13 @@ export async function readWorkspaceBytes(
   }
   let outcome: RemoteCallResult
   try {
-    outcome = await service.readBytes(sessionId, path, {}, signal)
+    outcome = await service.readBytes(sessionId, { path }, {}, signal)
+    if (!outcome.ok && signal?.aborted !== true) {
+      // Legacy alpha.1 host: retry once with the bare path string. A real
+      // failure (missing file) fails both shapes; the first result stands.
+      const legacy = await service.readBytes(sessionId, path, {}, signal)
+      if (legacy.ok) outcome = legacy
+    }
   } catch (error) {
     return { ok: false, reason: 'failed', detail: error instanceof Error ? error.message : String(error) }
   }
