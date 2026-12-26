@@ -23,6 +23,9 @@
 2026-12-24 复核（DSH `0.4.0-alpha.1` 适配）：第 3 节 `dsh-ssh` / `dsh-fs-ssh` 与 §4 的
 `dsh-client-ui-primitives` 随 pin 升至 `0.4.0-alpha.1`，`schemastery` 升至 `3.20.2-alpha.3`
 （与 alpha.1 代宿主的精确版本一致）；其余条目不变。
+2026-12-27 复核（DSH `0.4.0-rc.1`）：第 3 节 `dsh-ssh` / `dsh-fs-ssh` 与 §4 的
+`dsh-client-ui-primitives` 随 pin 升至 `0.4.0-rc.1`，`schemastery` 升至 `3.20.2-alpha.4`
+（与 rc.1 代宿主的精确版本一致）；helper 两包 lib js 与 alpha.1 逐字节相同、未重编。
 
 ## 1. 内联进宿主产物（`lib/index.js`、`lib/p2-*.js`）
 
@@ -67,9 +70,9 @@
 |---|---|---|---|
 | ws | 8.22.0（`package.json` 声明 `^8.18.0`） | MIT | `Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>`、`Copyright (c) 2013 Arnout Kazemier and contributors`、`Copyright (c) 2016 Luigi Pinca and contributors` |
 | zod | 4.6.6（精确 pin） | MIT | `Copyright (c) 2025 Colin McDonnell` |
-| `@deepseek-ai/dsh-ssh` | 0.4.0-alpha.1（精确 pin） | MIT（DSH 项目） | 见 npm 包内 `LICENSE` |
-| `@deepseek-ai/dsh-fs-ssh` | 0.4.0-alpha.1（精确 pin） | MIT（DSH 项目） | 见 npm 包内 `LICENSE` |
-| `@deepseek-ai/schemastery` | 3.20.2-alpha.3（精确 pin） | MIT（DSH 项目） | 见 npm 包内 `LICENSE` |
+| `@deepseek-ai/dsh-ssh` | 0.4.0-rc.1（精确 pin） | MIT（DSH 项目） | 见 npm 包内 `LICENSE` |
+| `@deepseek-ai/dsh-fs-ssh` | 0.4.0-rc.1（精确 pin） | MIT（DSH 项目） | 见 npm 包内 `LICENSE` |
+| `@deepseek-ai/schemastery` | 3.20.2-alpha.4（精确 pin） | MIT（DSH 项目） | 见 npm 包内 `LICENSE` |
 
 ## 4. 由宿主提供的平台依赖（不随本包分发）
 
@@ -77,7 +80,7 @@
 （`cordis`、`dsh-*`；DSH 以 MIT 发布）由 DSH 宿主提供，本包只声明 peer、不打包其代码；§3 里的三个
 `@deepseek-ai/*` 是本包的**运行期依赖**（非 peer），由 npm 随包安装、同样不内联。
 
-`@deepseek-ai/dsh-client-ui-primitives`（`0.4.0-alpha.1`，MIT，`Copyright (c) 2026 DeepSeek`）是
+`@deepseek-ai/dsh-client-ui-primitives`（`0.4.0-rc.1`，MIT，`Copyright (c) 2026 DeepSeek`）是
 **客户端平台模块表提供的组件**（Markdown 预览使用其 `MarkdownText`）：本包只在 `devDependencies`
 声明它以便类型检查/构建，客户端构建按 external 解析，不内联、也不随本包安装；运行时由 DSH web shell
 的模块表提供。
