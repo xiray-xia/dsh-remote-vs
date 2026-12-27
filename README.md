@@ -5,7 +5,7 @@
   <p>
     <a href="https://www.npmjs.com/package/dsh-remote-vs"><img src="https://img.shields.io/npm/v/dsh-remote-vs" alt="npm 版本"></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
-    <img src="https://img.shields.io/badge/DSH-%3E%3D0.4.0--alpha.1%20%3C0.5.0-informational" alt="需要 DSH >=0.4.0-alpha.1 <0.5.0">
+    <img src="https://img.shields.io/badge/DSH-%3E%3D0.4.0--rc.1%20%3C0.5.0-informational" alt="需要 DSH >=0.4.0-rc.1 <0.5.0">
   </p>
   <p>多标签编辑器 · 悬浮窗 · 会话改动审阅 · 并排 Diff · 多终端 · 端口转发 · 跨主机发送 · 透明远端执行（P2）</p>
 </div>
@@ -42,7 +42,7 @@ P2 起原生工具在远端工作区里透明跑远端（见下）。
 dsh plugin --profile web add dsh-remote-vs
 ```
 
-**需要 DSH `0.4.0-alpha.1` 及以上、`0.5.0` 以下**（`engines.dsh` 门到底；已按 0.4.0-rc.1 核对适配，alpha.1 宿主同样可用）。Host 仍是 `0.3.0-rc.5` 或更早的请用插件 `0.44.0`——先升级宿主再装本版。
+**需要 DSH `0.4.0-rc.1` 及以上、`0.5.0` 以下**（`engines.dsh` 门到底；已按 0.4.0-rc.1 核对适配）。Host 仍是 `0.4.0-alpha.1` 的请用插件 `0.45.0`；仍是 `0.3.0-rc.5` 或更早的请用 `0.44.0`——先升级宿主再装本版。
 注意宿主自身要求 **Node `^24.22.3 || >=26.13.1`**，Node 更旧时先升级 Node 再升 DSH。
 
 > 包内含预编译的 helper（`vendor/dsh-remote-helpers/`，约 47 MB），所以首次安装下载量偏大 ——

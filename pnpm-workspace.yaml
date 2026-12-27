@@ -8,7 +8,7 @@ packages:
 # not reachable from here. Turning it off made every plugin entry fail to import
 # with ERR_MODULE_NOT_FOUND (2026-10-16).
 # The old-generation pollution it used to cause is fixed at the source instead:
-# peer ranges are narrowed to the CURRENT generation (0.4.0-alpha.1, including
+# peer ranges are narrowed to the CURRENT generation (0.4.0-rc.1, including
 # dsh-ssh / dsh-fs-ssh, which now ship the protocol-3 helper) and the unused
 # dsh-better-sidebar peer is gone, so auto-install stays within one generation
 # (see docs/MAINTENANCE.md §2.21 / §2.26 / §2.51).

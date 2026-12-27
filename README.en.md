@@ -5,7 +5,7 @@
   <p>
     <a href="https://www.npmjs.com/package/dsh-remote-vs"><img src="https://img.shields.io/npm/v/dsh-remote-vs" alt="npm version"></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
-    <img src="https://img.shields.io/badge/DSH-%3E%3D0.4.0--alpha.1%20%3C0.5.0-informational" alt="Requires DSH >=0.4.0-alpha.1 <0.5.0">
+    <img src="https://img.shields.io/badge/DSH-%3E%3D0.4.0--rc.1%20%3C0.5.0-informational" alt="Requires DSH >=0.4.0-rc.1 <0.5.0">
   </p>
   <p>Multi-tab editor · Floating window · Session-change review · Side-by-side diff · Multiple terminals · Port forwarding · Cross-host send · Transparent remote execution (P2)</p>
 </div>
@@ -44,8 +44,9 @@ tools inside remote workspaces transparently run remotely (see below).
 dsh plugin --profile web add dsh-remote-vs
 ```
 
-**Requires DSH `0.4.0-alpha.1` or newer and below `0.5.0`** (`engines.dsh` enforces the range;
-**verified against `0.4.0-rc.1`**; `0.4.0-alpha.1` Hosts remain supported). On a `0.3.0-rc.5` or older Host, use plugin `0.44.0` instead — upgrade the Host first. Note that the Host itself requires
+**Requires DSH `0.4.0-rc.1` or newer and below `0.5.0`** (`engines.dsh` enforces the range;
+**verified against `0.4.0-rc.1`**). On a `0.4.0-alpha.1` Host, use plugin `0.45.0`; on a
+`0.3.0-rc.5` or older Host, use plugin `0.44.0` instead — upgrade the Host first. Note that the Host itself requires
 **Node `^24.22.3 || >=26.13.1`** — upgrade Node before DSH when Node is older.
 
 > The package carries the prebuilt helper (`vendor/dsh-remote-helpers/`, ~47 MB), so the
