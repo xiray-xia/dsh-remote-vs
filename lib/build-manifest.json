@@ -4,12 +4,12 @@
   "note": "Written by `pnpm run build`; `node build-manifest.mjs --check` verifies src/ and lib/ still match.",
   "inputs": {
     "algorithm": "sha256",
-    "digest": "1466afbbed6a69085115e5b3ef3aa9d149c4fcbd82560ece4f88684e3212987a",
+    "digest": "61cc567e9d46d362273f9b784ff16cbb9b66734b8e6de6f2698ebfe885c4e848",
     "count": 204,
     "files": {
       "build-manifest.mjs": "2735166590ef7d4de5c35fc0b2d678413d7c0294f080c2107776207d63ee7382",
-      "package.json": "c7ca3d4527a89743aff0d5447b56ea04c89ccd36148c07de9c23a7a02273991f",
-      "pnpm-lock.yaml": "e10bfb85266a4c401dfd9bc3b8ced6561e5a3fd63becfc7249251e5d06b6de07",
+      "package.json": "ec307ddc5a80a65ff421dcb9d3afcbfa11f736fe54bde9d4184a95b5b5b5bbce",
+      "pnpm-lock.yaml": "b3202e69db80ceb1d1e94a0a1acb51e90e6e383f4e39193fcc73393fda50421d",
       "src/archive.ts": "9f43988b964449da91831bf6aa07c431ca1c74fbaf1d583615cca684987db028",
       "src/changes/recorder.ts": "b374c068627a57b172b7754fb4b9a9762345c6fe66bf89b2b48e73114f9372df",
       "src/changes/status.ts": "5fde292c17d29d242e946b3a624965d8d131ced8926f608b53d7243d4d58ee82",
@@ -215,14 +215,14 @@
   },
   "outputs": {
     "algorithm": "sha256",
-    "digest": "9f93adb325f593d932fbd8848b51097fc9c4c4036ff788acd0803ad2024c0350",
+    "digest": "f3a1116dc5daa5761f1dc04e5fb0d43097f4daa16297ed361b11bcb85c87fb37",
     "count": 206,
     "excluded": [
       "lib/build-manifest.json",
       "lib/**/*.map"
     ],
     "files": {
-      "lib/client.js": "58ef1c5c55a5c01dfefffd553e29abe396423cdccc4bb7c113a841887ecc4289",
+      "lib/client.js": "8f411f9023e49ab536e1a1f997f03e7c5510bb2b0694e58f286b1ac9ee7ac8e4",
       "lib/index.js": "64c617961f08e99fe569e618a1e82d2aaab0c06053c731e478ea0a37138aaad4",
       "lib/p2-bridge-refs.js": "ad22b8c37cf801d7a4383047892eb494d15c95b3085b1c46dbafec03a0c54283",
       "lib/p2-bridge.js": "e110694b662fcf8e0440b95823db8f3470f6e048e331b3c6f9bfb8bdc8902bc6",
