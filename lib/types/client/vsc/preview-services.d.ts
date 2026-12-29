@@ -10,9 +10,10 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 export type PreviewFailureReason = 'unavailable' | 'too-large' | 'not-found' | 'remote' | 'failed';
+export type PreviewBytesData = Uint8Array | Blob;
 export type PreviewBytesResult = {
     ok: true;
-    data: Uint8Array;
+    data: PreviewBytesData;
     size: number;
 } | {
     ok: false;

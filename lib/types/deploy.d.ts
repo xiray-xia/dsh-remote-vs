@@ -131,7 +131,7 @@ export declare function selfBuiltHelperAllowed(env?: NodeJS.ProcessEnv): boolean
  * hand-maintained `2`; the protocol-3 move (MAINTENANCE §2.51) is why it can no
  * longer be a second source of truth.
  */
-export declare const EXPECTED_HELPER_PROTOCOL = 3;
+export declare const EXPECTED_HELPER_PROTOCOL = 4;
 /** Absolute path of one cached helper tarball; throws when it is not inside the cache. */
 export declare function helperTarballPath(helper: HelperCacheEntry, dir?: string): string;
 /** Scan the local helper cache; invalid/incomplete entries are skipped. */

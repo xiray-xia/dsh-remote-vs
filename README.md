@@ -5,7 +5,7 @@
   <p>
     <a href="https://www.npmjs.com/package/dsh-remote-vs"><img src="https://img.shields.io/npm/v/dsh-remote-vs" alt="npm 版本"></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
-    <img src="https://img.shields.io/badge/DSH-%3E%3D0.4.0--rc.1%20%3C0.5.0-informational" alt="需要 DSH >=0.4.0-rc.1 <0.5.0">
+    <img src="https://img.shields.io/badge/DSH-%3E%3D0.4.1--alpha.1%20%3C0.5.0-informational" alt="需要 DSH >=0.4.1-alpha.1 <0.5.0">
   </p>
   <p>多标签编辑器 · 悬浮窗 · 会话改动审阅 · 并排 Diff · 多终端 · 端口转发 · 跨主机发送 · 透明远端执行（P2）</p>
 </div>
@@ -42,7 +42,7 @@ P2 起原生工具在远端工作区里透明跑远端（见下）。
 dsh plugin --profile web add dsh-remote-vs
 ```
 
-**需要 DSH `0.4.0-rc.1` 及以上、`0.5.0` 以下**（`engines.dsh` 门到底；已按 0.4.0-rc.2 核对适配）。Host 仍是 `0.4.0-alpha.1` 的请用插件 `0.45.0`；仍是 `0.3.0-rc.5` 或更早的请用 `0.44.0`——先升级宿主再装本版。
+**需要 DSH `0.4.1-alpha.1` 及以上、`0.5.0` 以下**（`engines.dsh` 门到底；已按 0.4.1-alpha.1 核对适配）。Host 仍是 `0.4.0-rc.1` / `0.4.0-rc.2` 的请用插件 `0.46.0`；仍是 `0.4.0-alpha.1` 的用 `0.45.0`；`0.3.0-rc.5` 或更早的用 `0.44.0`——先升级宿主再装本版。
 注意宿主自身要求 **Node `^24.22.3 || >=26.13.1`**，Node 更旧时先升级 Node 再升 DSH。
 
 > 包内含预编译的 helper（`vendor/dsh-remote-helpers/`，约 47 MB），所以首次安装下载量偏大 ——
@@ -277,7 +277,7 @@ helper RPC（fs）/ ssh2（进程），本地一切不变；两者同 Host、共
 - 预设：`Remote` 预设（bash 工具集）；enforce 下远端新会话自动切过去（默认预设才切，不践踏显式选择）。
   **`Remote-PTC` 预设**在 Remote 基础上启用远端 PTC（`run_code`）：程序内直接 Node fs/进程与嵌套 `tools.*` 都落在远端工作区；
   会话只直接暴露 `run_code`（bash 等工具在程序内通过 `tools.*` 调用）；新远端会话跟随本地默认预设自动落点（本地默认是 PTC 模式时落到 Remote-PTC，其余情况落到 Remote），手动选择不会被自动切换改掉。
-  PTC 使用独立 helper 连接，首次使用按需部署 `0.3.0-rc.2` helper；`workspace-write` 等受限沙箱要求远端有可用的沙箱后端
+  PTC 使用独立 helper 连接，首次使用按需部署 `0.4.1-alpha.1` helper；`workspace-write` 等受限沙箱要求远端有可用的沙箱后端
   （bubblewrap 或启用 Landlock 的内核），缺少时 fail-closed 报 `SANDBOX_UNAVAILABLE`，不会降级为无沙箱执行。
 - 顶层真相（实测结论，非假设）：
   - 远端 `grep/glob` 经路由调远端 `rg`（两台实测机自带 rg 13；远端无 rg 则查不到）
@@ -295,30 +295,26 @@ helper RPC（fs）/ ssh2（进程），本地一切不变；两者同 Host、共
 - 构建机：WSL2 Ubuntu-22.04（glibc 2.35，与目标远端一致），构建机 Node v24.21.0 + pnpm 11.28.5；
   pkg 内嵌的 node 是 **v24.24.0**（`helper.json` 的 `nodeVersion` 记它；pkg 6.21.0 在构建时从 nodejs.org
   取 24.x 的最新补丁版；2026-12-15 构建命中 v24.24.0）
-- 源码：`dsh-v0.3.0-rc.2` tag（commit `3c8592f5417a5cb74e52832ac656260f3a3b58ee`）—— **构建基线对齐的是 wire 协议号，不是 Host 版本号**；
-  这一代仍是**协议 3（G3 代）**：在 G2 的 `fs.patch` / `fs.delete` / `fs.move` 之外，新增 `fs.writeBytes`
-  （8 MiB/次，base64 传输），并内嵌 **PTC worker bootstrap 协议 6**（sidecar `ptcBootstrapProtocol: 6`，供 Remote-PTC 使用）。
-  **"协议 3"不等于这些方法都在**：G1 代（`dsh-v0.2.2-alpha.2`）自报的也是协议 3 但没有 patch/delete/move，
-  G2 代（`dsh-v0.2.2-rc.4`）没有 `fs.writeBytes`；早于本版的 G3 helper 没有协议 6 的 PTC worker，不能承担 Remote-PTC
+- 源码：`dsh-v0.4.1-alpha.1` tag（commit `c66d0951286d8351e85186dc50d660ae2703ba4c`）—— **wire 协议 4**：在协议 3（G3 代）的 `fs.patch` / `fs.delete` / `fs.move` / `fs.writeBytes` 之上，`writeText` / `writeBytes` 必须带 `FsWriteOptions.createMode`（新文件按它经 umask 创建；缺省报 `FS_INVALID_ARGUMENT`），并内嵌 **PTC worker bootstrap 协议 6**（sidecar `ptcBootstrapProtocol: 6`，供 Remote-PTC 使用）。协议 3 的旧 helper 与 0.4.1-alpha.1 的 client 互不兼容（必须同为协议 4）；更早的 G1/G2 代也没有完整的 patch / writeBytes 方法
 - 命令：官方原脚本 `pnpm exec tsx scripts/build-exe-for-ssh-helper.ts --target=node24-linux-x64`
 - 偏离一：无 docker 跑不了 manylinux 2.28 重编，加了 `DSH_GLIBC_CEILING`
   环境覆盖（默认仍 2.28），本次以 2.35 构建（见 `glibc-ceiling.patch`）
-- 偏离二：上游 rc.2 tag 的 helper 构建路径自身缺 **10 个** workspace 依赖（`@deepseek-ai/dsh-error`、`@deepseek-ai/dsh-fs-patch`、
-  `@deepseek-ai/dsh-attachment` 这 3 个既有缺口，加上 `dsh-session-*` / `dsh-storage-*` 7 个会话与存储拆包依赖），
-  不补就是闭包门中止 / 握手 `ERR_MODULE_NOT_FOUND`；补丁留档为 `ssh-helper-runtime-deps.patch`
+- 偏离二：上游 alpha.1 tag 的 helper 构建路径自身缺 **12 个** workspace 依赖（`@deepseek-ai/dsh-error`、`@deepseek-ai/dsh-fs-patch`、
+  `@deepseek-ai/dsh-attachment` 这 3 个既有缺口，`dsh-session-*` / `dsh-storage-*` 7 个会话与存储拆包依赖，
+  加上 `@deepseek-ai/dsh-util-file-operations` 与 `@deepseek-ai/dsh-util-bwrap`），不补就是闭包门中止 / 握手 `ERR_MODULE_NOT_FOUND`；补丁留档为 `ssh-helper-runtime-deps.patch`
 - 偏离三：`@yao-pkg/pkg` 6.21.0 的 SEA 对「从快照外的真实文件发起的裸包导入」从挂载点
   `/snapshot/node_modules` 开始找，而载荷实际在 `/snapshot/<project>/.../staging/node_modules`；
   alpha.3 的新 scoped-repl PTC 以真实文件执行程序，官方验证的 `native-flock` 会 `ERR_MODULE_NOT_FOUND`。
   `pkg-sea-bare-import.patch` 把查找起点改到打包入口目录（改的是依赖源码，`pnpm install` 后对
   `node_modules/@yao-pkg/pkg/prelude/sea-bootstrap.bundle.js` 应用）
-- 校验：官方 `verify-ssh-helper-artifact.ts --archive=<tarball> --sandbox=required` 8 项全绿
-- 体积与缓存：linux-x64 包 **47 MB**（47,542,351 B）；缓存 `$DSH_HOME/dsh-remote-helpers/`
+- 校验：官方 `verify-ssh-helper-artifact.ts --archive=<tarball> --sandbox=required` 9 项全绿（alpha.1 驱动在原 8 项外新增 scoped-repl-retention）
+- 体积与缓存：linux-x64 包 **47 MB**（47,523,871 B）；缓存 `$DSH_HOME/dsh-remote-helpers/`
   （`*.tar.gz` + `.sha256` + `.helper.json` 含 binarySha256，供 P2 的 helperHash）
 - 推送校验：缓存 tarball 的字节与 binary 哈希会和随包 vendored 身份按**内容**比对（不按文件名）；改名后的同内容副本仍放行，哈希不符拒绝。确需推送自建（未钉扎）helper 时，在启动 `dsh web` 的环境设 `DSH_REMOTE_VS_ALLOW_SELF_BUILT_HELPER=1`（每次推送读取；不设置时拒绝上传）
 
 ## 安全模型
 
-- **新文件默认权限**：DSH 0.4.0-rc.2 起，POSIX 上 `write` / `apply_patch`（以及经 `ctx.fs.writeText`）新建的文本文件默认 `0644`（受宿主 umask 约束），本地工作区立即生效。远程工作区经本插件的 helper 写入，helper 仍基于旧版构建，新建文本文件保持 `0600`（更严格，两者不一致）；要统一为 0644 需重编 helper（尚未做）。SFTP 上传 / 保存的权限行为不受影响（原子保存保留原文件权限位），插件自己的配置文件仍是 `0600`。
+- **新文件权限**：DSH 0.4.0-rc.2 起，POSIX 上 `write` / `apply_patch`（以及经 `ctx.fs.writeText`）新建的文本文件按显式 `createMode`（0644，受宿主 umask 约束）创建；DSH 0.4.1-alpha.1 起 `writeText` / `writeBytes` 必须显式带 `FsWriteOptions.createMode`（缺省报 `FS_INVALID_ARGUMENT`）。本插件的路由器原样透传宿主的 options，远程经协议 4 的 helper 按同一 `createMode` 落盘（受远端 umask 约束，`writeBytes` 也适用）。SFTP 上传 / 保存的权限行为不受影响（原子保存保留原文件权限位），插件自己的配置文件仍是 `0600`，远程 spill 文件用 `createMode: 0600`、目录 `chmod 700`。
 - 所有 `/api/dsh-remote/*` 路由仅限 loopback + 同源访问。
 - **远程 Web 访问（中继 / 隧道）下插件不可用**：上面的围栏只认 loopback socket + loopback `Host` + 同源 Origin，经 `ds-harness-remote` 或 cloudflared 等隧道从公网打开 GUI 时，这些路由一律返回 `403 forbidden: loopback-only`——客户端把它显示为「插件 API 仅限本机访问」的可读提示，而不是英文原文。这是围栏生效而非故障，请在本机浏览器打开 DSH；SSH 能力本身由本机 Host 发起，不受影响。
 - 密码 / 私钥口令以明文保存在 `dsh-remote.json`（0600），与现有 SSH 插件同一信任模型。
@@ -334,6 +330,6 @@ MIT © 2026 xiray-xia —— 见 [LICENSE](./LICENSE)。
 
 发行包内联/依赖的第三方组件与许可证见 [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md)。
 
-`vendor/` 里的 helper 种子由 DeepSeek Harness 源码（MIT）按 `dsh-v0.3.0-rc.2`
+`vendor/` 里的 helper 种子由 DeepSeek Harness 源码（MIT）按 `dsh-v0.4.1-alpha.1`
 tag 以官方原脚本构建，具体流程与三处有记录的偏离见上文"Helper 自编译"节
 （种子包里的 `glibc-ceiling.patch`、`ssh-helper-runtime-deps.patch` 与 `pkg-sea-bare-import.patch`）。

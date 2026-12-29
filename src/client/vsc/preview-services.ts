@@ -13,12 +13,17 @@ import { softGet } from '../ctx-soft-get.ts'
 
 export type PreviewFailureReason = 'unavailable' | 'too-large' | 'not-found' | 'remote' | 'failed'
 
+export type PreviewBytesData = Uint8Array | Blob
+
 export type PreviewBytesResult =
-  | { ok: true; data: Uint8Array; size: number }
+  | { ok: true; data: PreviewBytesData; size: number }
   | { ok: false; reason: PreviewFailureReason; detail: string }
 
+// DSH 0.4.1-alpha.1 delivers binary Remote results to browser plugins as a
+// Blob (nested fields included); older hosts and test doubles may still hand
+// back a Uint8Array. Both are accepted.
 type RemoteCallResult =
-  | { ok: true; value: { data: Uint8Array; bytes?: number } }
+  | { ok: true; value: { data: PreviewBytesData; bytes?: number } }
   | { ok: false; error: { code?: unknown; message?: unknown; details?: unknown } }
 
 interface WorkspaceFilesRemote {
@@ -64,10 +69,10 @@ function toBytesResult(outcome: RemoteCallResult | undefined, fallbackDetail: st
   if (outcome === undefined) return { ok: false, reason: 'unavailable', detail: fallbackDetail }
   if (outcome.ok) {
     const data = outcome.value.data
-    if (!(data instanceof Uint8Array) || data.byteLength === 0) {
-      return { ok: false, reason: 'failed', detail: 'empty payload' }
-    }
-    return { ok: true, data, size: typeof outcome.value.bytes === 'number' ? outcome.value.bytes : data.byteLength }
+    const size = data instanceof Blob ? data.size : data instanceof Uint8Array ? data.byteLength : -1
+    if (size < 0) return { ok: false, reason: 'failed', detail: 'unexpected payload' }
+    if (size === 0) return { ok: false, reason: 'failed', detail: 'empty payload' }
+    return { ok: true, data, size: typeof outcome.value.bytes === 'number' ? outcome.value.bytes : size }
   }
   const code = typeof outcome.error.code === 'string' ? outcome.error.code : ''
   const message = typeof outcome.error.message === 'string' ? outcome.error.message : ''

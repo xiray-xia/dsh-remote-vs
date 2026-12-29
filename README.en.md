@@ -5,7 +5,7 @@
   <p>
     <a href="https://www.npmjs.com/package/dsh-remote-vs"><img src="https://img.shields.io/npm/v/dsh-remote-vs" alt="npm version"></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
-    <img src="https://img.shields.io/badge/DSH-%3E%3D0.4.0--rc.1%20%3C0.5.0-informational" alt="Requires DSH >=0.4.0-rc.1 <0.5.0">
+    <img src="https://img.shields.io/badge/DSH-%3E%3D0.4.1--alpha.1%20%3C0.5.0-informational" alt="Requires DSH >=0.4.1-alpha.1 <0.5.0">
   </p>
   <p>Multi-tab editor · Floating window · Session-change review · Side-by-side diff · Multiple terminals · Port forwarding · Cross-host send · Transparent remote execution (P2)</p>
 </div>
@@ -44,9 +44,9 @@ tools inside remote workspaces transparently run remotely (see below).
 dsh plugin --profile web add dsh-remote-vs
 ```
 
-**Requires DSH `0.4.0-rc.1` or newer and below `0.5.0`** (`engines.dsh` enforces the range;
-**verified against `0.4.0-rc.2`**). On a `0.4.0-alpha.1` Host, use plugin `0.45.0`; on a
-`0.3.0-rc.5` or older Host, use plugin `0.44.0` instead — upgrade the Host first. Note that the Host itself requires
+**Requires DSH `0.4.1-alpha.1` or newer and below `0.5.0`** (`engines.dsh` enforces the range;
+**verified against `0.4.1-alpha.1`**). On a `0.4.0-rc.1` / `0.4.0-rc.2` Host, use plugin `0.46.0`; on
+`0.4.0-alpha.1`, use `0.45.0`; on `0.3.0-rc.5` or older, use `0.44.0` instead — upgrade the Host first. Note that the Host itself requires
 **Node `^24.22.3 || >=26.13.1`** — upgrade Node before DSH when Node is older.
 
 > The package carries the prebuilt helper (`vendor/dsh-remote-helpers/`, ~47 MB), so the
@@ -342,7 +342,7 @@ over helper RPC (fs) / ssh2 (processes), local stays untouched; both share one H
 - Presets: a `Remote` preset (bash toolset); under enforce, new remote sessions switch to it automatically (default preset only, never overrides an explicit choice).
   An explicit **`Remote-PTC`** preset adds remote PTC (`run_code`): direct Node fs/process access and nested `tools.*` both run in the same
   remote workspace; only `run_code` is directly exposed (bash and the other tools are called as `tools.*` inside programs). New remote sessions follow the local default preset automatically (a PTC-mode default lands on Remote-PTC, everything else on Remote); a manual choice is never overridden. PTC uses a separate helper connection,
-  deploying helper `0.3.0-rc.2` on demand; restricted `workspace-write` sandboxing requires a usable backend on the remote host (bubblewrap
+  deploying helper `0.4.1-alpha.1` on demand; restricted `workspace-write` sandboxing requires a usable backend on the remote host (bubblewrap
   or a Landlock-enabled kernel) and fails closed with `SANDBOX_UNAVAILABLE` instead of running unconfined.
 - Ground truths (measured, not assumed):
   - Remote `grep/glob` call remote `rg` through routing (both measured hosts ship rg 13; no remote rg means no hits)
@@ -359,33 +359,29 @@ Upstream never published helper binaries (all Release assets are empty), so this
 
 - Build machine: WSL2 Ubuntu-22.04 (glibc 2.35, matching the remote targets), build-host Node v24.21.0 + pnpm 11.28.5;
   the node **embedded by pkg is v24.24.0** (that is what `helper.json`'s `nodeVersion` records; pkg 6.21.0 resolves
-  the latest 24.x patch release from nodejs.org at build time — v24.24.0 on the 2026-12-15 build)
-- Sources: the `dsh-v0.3.0-rc.2` tag (commit `3c8592f5417a5cb74e52832ac656260f3a3b58ee`) — the **build baseline tracks the wire protocol version, not the Host version**;
-  this generation is still **protocol 3 (G3)**: on top of G2's `fs.patch` / `fs.delete` / `fs.move` it adds
-  `fs.writeBytes` (8 MiB per call, base64) and embeds the **PTC worker bootstrap protocol 6** (sidecar `ptcBootstrapProtocol: 6`, used by Remote-PTC).
-  **"Protocol 3" does not imply those methods are present**: the G1 generation (`dsh-v0.2.2-alpha.2`) also reports protocol 3 but lacks
-  patch/delete/move, and the G2 generation (`dsh-v0.2.2-rc.4`) lacks `fs.writeBytes`; a G3 helper older than this build lacks the
-  protocol-6 PTC worker and cannot serve Remote-PTC
+  the latest 24.x patch release from nodejs.org at build time — v24.24.0 on the 2026-12-29 build)
+- Sources: the `dsh-v0.4.1-alpha.1` tag (commit `c66d0951286d8351e85186dc50d660ae2703ba4c`) — **wire protocol 4**: on top of protocol 3 (G3)'s `fs.patch` / `fs.delete` / `fs.move` / `fs.writeBytes`, `writeText` / `writeBytes` require `FsWriteOptions.createMode` (new files are created with it through umask; omitting it fails with `FS_INVALID_ARGUMENT`), and the build embeds the **PTC worker bootstrap protocol 6** (sidecar `ptcBootstrapProtocol: 6`, used by Remote-PTC). Protocol-3 helpers are incompatible with the 0.4.1-alpha.1 client (both sides must speak protocol 4); older G1/G2 generations also lack the full patch / writeBytes methods
 - Command: stock script `pnpm exec tsx scripts/build-exe-for-ssh-helper.ts --target=node24-linux-x64`
 - Deviation 1: no docker for the manylinux 2.28 rebuild, so a `DSH_GLIBC_CEILING`
   env override was added (default stays 2.28); this build targets 2.35 (see `glibc-ceiling.patch`)
-- Deviation 2: the upstream rc.2 tag's own helper build path is missing **ten** workspace dependencies (the three existing
+- Deviation 2: the upstream alpha.1 tag's own helper build path is missing **twelve** workspace dependencies (the three existing
   `@deepseek-ai/dsh-error`, `@deepseek-ai/dsh-fs-patch` and `@deepseek-ai/dsh-attachment` gaps plus seven
-  `dsh-session-*` / `dsh-storage-*` session and storage split packages); without them the closure gate aborts / the handshake fails with
+  `dsh-session-*` / `dsh-storage-*` session and storage split packages, and `@deepseek-ai/dsh-util-file-operations` /
+  `@deepseek-ai/dsh-util-bwrap`); without them the closure gate aborts / the handshake fails with
   `ERR_MODULE_NOT_FOUND`. The patch is archived as `ssh-helper-runtime-deps.patch`
 - Deviation 3: `@yao-pkg/pkg` 6.21.0 SEA resolves a bare import made from a real file outside the snapshot starting at
   the mount point `/snapshot/node_modules`, while the payload lives at `/snapshot/<project>/.../staging/node_modules`;
   alpha.3's new scoped-repl PTC evaluates programs as real files, so the official `native-flock` check failed with
   `ERR_MODULE_NOT_FOUND`. `pkg-sea-bare-import.patch` starts the lookup at the packaged entrypoint's directory; it
   patches dependency sources (`node_modules/@yao-pkg/pkg/prelude/sea-bootstrap.bundle.js`) after `pnpm install`
-- Checks: stock `verify-ssh-helper-artifact.ts --archive=<tarball> --sandbox=required`, all 8 green
-- Size and cache: the linux-x64 archive is **47 MB** (47,542,351 B); cache `$DSH_HOME/dsh-remote-helpers/`
+- Checks: stock `verify-ssh-helper-artifact.ts --archive=<tarball> --sandbox=required`, all 9 green (the alpha.1 driver adds scoped-repl-retention to the previous 8)
+- Size and cache: the linux-x64 archive is **47 MB** (47,523,871 B); cache `$DSH_HOME/dsh-remote-helpers/`
   (`*.tar.gz` + `.sha256` + `.helper.json` with binarySha256, feeding P2's helperHash)
 - Push verification: a cached tarball's bytes and binary hash are compared with the vendored identity by **content**, not by file name — a renamed copy with matching content passes, while a hash mismatch is refused. To push a self-built (unpinned) helper, set `DSH_REMOTE_VS_ALLOW_SELF_BUILT_HELPER=1` in the environment that starts `dsh web` (read on each push; uploads are refused otherwise)
 
 ## Security model
 
-- **New-file permissions**: since DSH 0.4.0-rc.2, new POSIX text files from `write` / `apply_patch` (and via `ctx.fs.writeText`) default to `0644` (subject to the host umask) on local workspaces. Remote workspaces write through this plugin's helper, which is still built from the older source, so new text files stay `0600` there (stricter, not the same default); matching 0644 would need a helper rebuild (not done yet). SFTP uploads/saves are unaffected (atomic saves keep the existing file mode), and the plugin's own config files remain `0600`.
+- **New-file permissions**: since DSH 0.4.0-rc.2, new POSIX text files from `write` / `apply_patch` (and via `ctx.fs.writeText`) are created with an explicit `createMode` (0644, subject to the host umask); since DSH 0.4.1-alpha.1 `writeText` / `writeBytes` must carry `FsWriteOptions.createMode` (omitting it fails with `FS_INVALID_ARGUMENT`). This plugin's router passes the host's options through unchanged, and the protocol-4 helper creates remote files with the same `createMode` (subject to the remote umask; also for `writeBytes`). SFTP uploads/saves are unaffected (atomic saves keep the existing file mode), the plugin's own config files remain `0600`, and remote spill files use `createMode: 0600` in a `chmod 700` directory.
 - All `/api/dsh-remote/*` routes are loopback + same-origin only.
 - **Unavailable behind a remote Web UI (relay / tunnel)**: that fence only admits a loopback socket, a loopback `Host` header and a same-origin request, so opening the GUI through `ds-harness-remote` or a cloudflared tunnel makes every `/api/dsh-remote/*` route answer `403 forbidden: loopback-only` — the client shows a readable "plugin API is local-access-only" message instead of the raw phrase. This is the fence working, not a fault: open DSH in a browser on the local machine. SSH itself still works, because the Host dials out from there.
 - Passwords / key passphrases are stored in plaintext in `dsh-remote.json` (0600) — same trust model as the existing SSH plugin.
@@ -402,7 +398,7 @@ MIT © 2026 xiray-xia — see [LICENSE](./LICENSE).
 Third-party components bundled in or required by the published package are listed in
 [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md).
 
-The `vendor/` helper seed is built from DeepSeek Harness sources (MIT) at tag `dsh-v0.3.0-rc.2`
+The `vendor/` helper seed is built from DeepSeek Harness sources (MIT) at tag `dsh-v0.4.1-alpha.1`
 with the stock build script; see "Self-built helper" above for the exact procedure and the three
 documented deviations (`glibc-ceiling.patch`, `ssh-helper-runtime-deps.patch` and
 `pkg-sea-bare-import.patch` in the seed set).

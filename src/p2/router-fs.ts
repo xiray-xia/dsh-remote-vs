@@ -16,7 +16,7 @@ import type {
   FsTarget,
   FsVersion,
   FsWriteBytesOutcome,
-  FsWriteIntent,
+  FsWriteOptions,
   FsWriteOutcome,
 } from '@deepseek-ai/dsh-fs'
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
@@ -314,12 +314,12 @@ export class TransparentFileSystem extends FileSystem {
   async writeText(
     target: FsTarget,
     content: string,
-    expected?: FsWriteIntent,
+    options: FsWriteOptions,
     signal?: AbortSignal,
     sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsWriteOutcome> {
     const { fs, world } = await this.backendOf(target)
-    return fs.writeText(target, content, expected, signal, this.remote.rewritePolicy(sandboxPolicy, world))
+    return fs.writeText(target, content, options, signal, this.remote.rewritePolicy(sandboxPolicy, world))
   }
 
   /**
@@ -332,13 +332,13 @@ export class TransparentFileSystem extends FileSystem {
   async writeBytes(
     target: FsTarget,
     data: Uint8Array,
-    expected?: FsWriteIntent,
+    options: FsWriteOptions,
     signal?: AbortSignal,
     sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsWriteBytesOutcome> {
     const { fs, world } = await this.backendOf(target)
     if (typeof fs.writeBytes !== 'function') throw this.unsupportedRemote('writing bytes')
-    return fs.writeBytes(target, data, expected, signal, this.remote.rewritePolicy(sandboxPolicy, world))
+    return fs.writeBytes(target, data, options, signal, this.remote.rewritePolicy(sandboxPolicy, world))
   }
 
   async editText(

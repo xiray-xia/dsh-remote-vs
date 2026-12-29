@@ -183,7 +183,7 @@ export function BytePreview(props: {
         ? mediaTypeOf(props.path)?.mime ?? 'application/octet-stream'
         : 'application/pdf'
       url = URL.createObjectURL(new Blob([bytes], { type: mime }))
-      setState({ status: 'ready', url, size: bytes.byteLength })
+      setState({ status: 'ready', url, size: bytes instanceof Blob ? bytes.size : bytes.byteLength })
     }).catch((error: unknown) => {
       if (!alive) return
       const reason = typeof error === 'object' && error !== null && 'previewKind' in error

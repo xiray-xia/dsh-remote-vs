@@ -101,7 +101,7 @@ export class TransparentSpillStore extends SpillStore {
     const name = safeName(input.suggestedName ?? 'spill.txt')
     const fullPath = `${dir}/${name}`
     const target = await fs.resolve(fullPath, {})
-    await fs.writeText(target, input.content, { kind: 'createIfAbsent' }, undefined, spillWritePolicy(dir))
+    await fs.writeText(target, input.content, { createMode: 0o600, expected: { kind: 'createIfAbsent' } }, undefined, spillWritePolicy(dir))
     this.remember(String(input.owner.sessionId), route.alias, dir)
     const bytes = Buffer.byteLength(input.content, 'utf8')
     return {

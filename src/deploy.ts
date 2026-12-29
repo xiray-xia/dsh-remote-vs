@@ -152,9 +152,9 @@ export interface VendoredHelperIdentity {
 /** The vendored helper build(s) this package ships (values from `.tar.gz.sha256`). */
 export const VENDORED_HELPERS: readonly VendoredHelperIdentity[] = [
   {
-    name: 'dsh-ssh-helper-0.3.0-rc.2-linux-x64.tar.gz',
-    tarballSha256: '5872723934e49dc8dc72e809c08b5184c30705ffec7230ee0ae9a28180de9315',
-    binarySha256: '450f0e6c1131e48256912da72f8ec39d1f993433657497e6e350e84427a18553',
+    name: 'dsh-ssh-helper-0.4.1-alpha.1-linux-x64.tar.gz',
+    tarballSha256: '4cca2dcab9b8320df9203239b08fdceeb2314163b1cb5ab9f7856604e8b42d2c',
+    binarySha256: '8df02ff6e67747892a1f2f55aac735fb923fcd2a92737df79b3405ddf01f661b',
   },
 ]
 

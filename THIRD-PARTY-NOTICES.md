@@ -30,6 +30,10 @@
 `dsh-client-ui-primitives` 随 pin 升至 `0.4.0-rc.2`，`schemastery` 升至 `3.21.0`
 （cordis/cosmokit/schemastery 同代稳定版 4.3.0 / 1.11.0 / 3.21.0）；helper 两包 lib 与 rc.1
 逐字节相同、未重编。
+2026-12-29 复核（DSH `0.4.1-alpha.1`）：`dsh-ssh` / `dsh-fs-ssh` 与 §4 的 `dsh-client-ui-primitives`
+随 pin 升至 `0.4.1-alpha.1`，`schemastery` 升至 `3.21.1-alpha.1`（cordis 4.3.1-alpha.1 /
+cosmokit 1.11.1-alpha.1 同代）；helper 随 SSH 协议 4 重编为 0.4.1-alpha.1（tarball sha256 `4cca2dca…`、
+binary sha256 `8df02ff6…`，verify 9 项全绿；旧 0.3.0-rc.2 三件已移除）。
 
 ## 1. 内联进宿主产物（`lib/index.js`、`lib/p2-*.js`）
 
@@ -74,9 +78,9 @@
 |---|---|---|---|
 | ws | 8.22.0（`package.json` 声明 `^8.18.0`） | MIT | `Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>`、`Copyright (c) 2013 Arnout Kazemier and contributors`、`Copyright (c) 2016 Luigi Pinca and contributors` |
 | zod | 4.6.6（精确 pin） | MIT | `Copyright (c) 2025 Colin McDonnell` |
-| `@deepseek-ai/dsh-ssh` | 0.4.0-rc.2（精确 pin） | MIT（DSH 项目） | 见 npm 包内 `LICENSE` |
-| `@deepseek-ai/dsh-fs-ssh` | 0.4.0-rc.2（精确 pin） | MIT（DSH 项目） | 见 npm 包内 `LICENSE` |
-| `@deepseek-ai/schemastery` | 3.21.0（精确 pin） | MIT（DSH 项目） | 见 npm 包内 `LICENSE` |
+| `@deepseek-ai/dsh-ssh` | 0.4.1-alpha.1（精确 pin） | MIT（DSH 项目） | 见 npm 包内 `LICENSE` |
+| `@deepseek-ai/dsh-fs-ssh` | 0.4.1-alpha.1（精确 pin） | MIT（DSH 项目） | 见 npm 包内 `LICENSE` |
+| `@deepseek-ai/schemastery` | 3.21.1-alpha.1（精确 pin） | MIT（DSH 项目） | 见 npm 包内 `LICENSE` |
 
 ## 4. 由宿主提供的平台依赖（不随本包分发）
 
@@ -84,12 +88,12 @@
 （`cordis`、`dsh-*`；DSH 以 MIT 发布）由 DSH 宿主提供，本包只声明 peer、不打包其代码；§3 里的三个
 `@deepseek-ai/*` 是本包的**运行期依赖**（非 peer），由 npm 随包安装、同样不内联。
 
-`@deepseek-ai/dsh-client-ui-primitives`（`0.4.0-rc.2`，MIT，`Copyright (c) 2026 DeepSeek`）是
+`@deepseek-ai/dsh-client-ui-primitives`（`0.4.1-alpha.1`，MIT，`Copyright (c) 2026 DeepSeek`）是
 **客户端平台模块表提供的组件**（Markdown 预览使用其 `MarkdownText`）：本包只在 `devDependencies`
 声明它以便类型检查/构建，客户端构建按 external 解析，不内联、也不随本包安装；运行时由 DSH web shell
 的模块表提供。
 
-`vendor/` 下的 helper 种子由 DeepSeek Harness 源码（MIT）按 `dsh-v0.3.0-rc.2` tag 用官方脚本构建，并内嵌
+`vendor/` 下的 helper 种子由 DeepSeek Harness 源码（MIT）按 `dsh-v0.4.1-alpha.1` tag 用官方脚本构建，并内嵌
 Node.js 运行时（MIT）；构建流程与三处偏离见 README「Helper 自编译」。
 
 ## 5. 许可证正文与获取位置
