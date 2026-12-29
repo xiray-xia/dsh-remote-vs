@@ -318,6 +318,7 @@ helper RPC（fs）/ ssh2（进程），本地一切不变；两者同 Host、共
 
 ## 安全模型
 
+- **新文件默认权限**：DSH 0.4.0-rc.2 起，POSIX 上 `write` / `apply_patch`（以及经 `ctx.fs.writeText`）新建的文本文件默认 `0644`（受宿主 umask 约束），本地工作区立即生效。远程工作区经本插件的 helper 写入，helper 仍基于旧版构建，新建文本文件保持 `0600`（更严格，两者不一致）；要统一为 0644 需重编 helper（尚未做）。SFTP 上传 / 保存的权限行为不受影响（原子保存保留原文件权限位），插件自己的配置文件仍是 `0600`。
 - 所有 `/api/dsh-remote/*` 路由仅限 loopback + 同源访问。
 - **远程 Web 访问（中继 / 隧道）下插件不可用**：上面的围栏只认 loopback socket + loopback `Host` + 同源 Origin，经 `ds-harness-remote` 或 cloudflared 等隧道从公网打开 GUI 时，这些路由一律返回 `403 forbidden: loopback-only`——客户端把它显示为「插件 API 仅限本机访问」的可读提示，而不是英文原文。这是围栏生效而非故障，请在本机浏览器打开 DSH；SSH 能力本身由本机 Host 发起，不受影响。
 - 密码 / 私钥口令以明文保存在 `dsh-remote.json`（0600），与现有 SSH 插件同一信任模型。

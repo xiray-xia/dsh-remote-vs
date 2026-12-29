@@ -385,6 +385,7 @@ Upstream never published helper binaries (all Release assets are empty), so this
 
 ## Security model
 
+- **New-file permissions**: since DSH 0.4.0-rc.2, new POSIX text files from `write` / `apply_patch` (and via `ctx.fs.writeText`) default to `0644` (subject to the host umask) on local workspaces. Remote workspaces write through this plugin's helper, which is still built from the older source, so new text files stay `0600` there (stricter, not the same default); matching 0644 would need a helper rebuild (not done yet). SFTP uploads/saves are unaffected (atomic saves keep the existing file mode), and the plugin's own config files remain `0600`.
 - All `/api/dsh-remote/*` routes are loopback + same-origin only.
 - **Unavailable behind a remote Web UI (relay / tunnel)**: that fence only admits a loopback socket, a loopback `Host` header and a same-origin request, so opening the GUI through `ds-harness-remote` or a cloudflared tunnel makes every `/api/dsh-remote/*` route answer `403 forbidden: loopback-only` — the client shows a readable "plugin API is local-access-only" message instead of the raw phrase. This is the fence working, not a fault: open DSH in a browser on the local machine. SSH itself still works, because the Host dials out from there.
 - Passwords / key passphrases are stored in plaintext in `dsh-remote.json` (0600) — same trust model as the existing SSH plugin.
