@@ -100,7 +100,7 @@ export declare class TransparentFileSystem extends FileSystem {
     /**
      * alpha.3 added patch/delete/move to the FileSystem contract for the
      * apply_patch tool. As of 0.23.0 every provider this plugin mounts implements
-     * all three — fs-ssh 0.2.2 talks the protocol-3 helper, which serves
+     * all three — fs-ssh 0.4.1 talks the protocol-4 helper, which serves
      * `fs.patch`/`fs.delete`/`fs.move` — so the guards below are defensive: they
      * turn a thinner provider into a typed FsError instead of a TypeError.
      */

@@ -42,7 +42,7 @@ P2 起原生工具在远端工作区里透明跑远端（见下）。
 dsh plugin --profile web add dsh-remote-vs
 ```
 
-**需要 DSH `0.4.1-alpha.1` 及以上、`0.5.0` 以下**（`engines.dsh` 门到底；已按 0.4.1-alpha.1 核对适配）。Host 仍是 `0.4.0-rc.1` / `0.4.0-rc.2` 的请用插件 `0.46.0`；仍是 `0.4.0-alpha.1` 的用 `0.45.0`；`0.3.0-rc.5` 或更早的用 `0.44.0`——先升级宿主再装本版。
+**需要 DSH `0.4.1-alpha.1` 及以上、`0.5.0` 以下**（`engines.dsh` 门到底；已按 0.4.1-alpha.1 核对适配）。Host 仍是 `0.4.0-rc.1` / `0.4.0-rc.2` 的请用插件 `0.46.0`（best-effort：该版 peer 声明仍是上一代 cordis `~4.2.2-alpha.4` / schemastery `3.20.2-alpha.4`，与 rc 宿主的 4.3.0 / 3.21.0 会有 peer 警告）；仍是 `0.4.0-alpha.1` 的用 `0.45.0`；`0.3.0-rc.5` 或更早的用 `0.44.0`——先升级宿主再装本版。
 注意宿主自身要求 **Node `^24.22.3 || >=26.13.1`**，Node 更旧时先升级 Node 再升 DSH。
 
 > 包内含预编译的 helper（`vendor/dsh-remote-helpers/`，约 47 MB），所以首次安装下载量偏大 ——
@@ -136,7 +136,7 @@ dsh plugin --profile web add dsh-remote-vs
 | --- | --- |
 | Agent 工具 | `remote_hosts` / `remote_exec` / `remote_read` / `remote_write` / `remote_ls` |
 | **P2 透明远端执行** | 远端工作区里原生 `read/write/edit/bash/glob/grep/jobs` 直接跑在远端 |
-| **P2 远端 apply_patch** | Remote 预设启用 `apply_patch`（`applyPatch` 缺省跟随 `edit`、与 stock 同值；远端 provider 支持 patch/delete/move，故可直接启用）：它的 Update/Delete/Move 走 `fs.patchText` / `deleteFile` / `moveFile`，再路由到 helper 的 `fs.patch` / `fs.delete` / `fs.move`（wire 协议 3），远端文件真的能打补丁、删除、移动，而不是只回一句 "不支持" |
+| **P2 远端 apply_patch** | Remote 预设启用 `apply_patch`（`applyPatch` 缺省跟随 `edit`、与 stock 同值；远端 provider 支持 patch/delete/move，故可直接启用）：它的 Update/Delete/Move 走 `fs.patchText` / `deleteFile` / `moveFile`，再路由到 helper 的 `fs.patch` / `fs.delete` / `fs.move`（wire 协议 4），远端文件真的能打补丁、删除、移动，而不是只回一句 "不支持" |
 | **P3 远端 @ 引用** | 远端会话 `@` 出远端文件候选（路由 fileReferences，scoped 实时/bare 走远端 rg 索引） |
 
 ## 远端工作台（VS Code 式）
@@ -294,7 +294,7 @@ helper RPC（fs）/ ssh2（进程），本地一切不变；两者同 Host、共
 
 - 构建机：WSL2 Ubuntu-22.04（glibc 2.35，与目标远端一致），构建机 Node v24.21.0 + pnpm 11.28.5；
   pkg 内嵌的 node 是 **v24.24.0**（`helper.json` 的 `nodeVersion` 记它；pkg 6.21.0 在构建时从 nodejs.org
-  取 24.x 的最新补丁版；2026-12-15 构建命中 v24.24.0）
+  取 24.x 的最新补丁版；2026-12-29 构建命中 v24.24.0）
 - 源码：`dsh-v0.4.1-alpha.1` tag（commit `c66d0951286d8351e85186dc50d660ae2703ba4c`）—— **wire 协议 4**：在协议 3（G3 代）的 `fs.patch` / `fs.delete` / `fs.move` / `fs.writeBytes` 之上，`writeText` / `writeBytes` 必须带 `FsWriteOptions.createMode`（新文件按它经 umask 创建；缺省报 `FS_INVALID_ARGUMENT`），并内嵌 **PTC worker bootstrap 协议 6**（sidecar `ptcBootstrapProtocol: 6`，供 Remote-PTC 使用）。协议 3 的旧 helper 与 0.4.1-alpha.1 的 client 互不兼容（必须同为协议 4）；更早的 G1/G2 代也没有完整的 patch / writeBytes 方法
 - 命令：官方原脚本 `pnpm exec tsx scripts/build-exe-for-ssh-helper.ts --target=node24-linux-x64`
 - 偏离一：无 docker 跑不了 manylinux 2.28 重编，加了 `DSH_GLIBC_CEILING`
@@ -314,7 +314,7 @@ helper RPC（fs）/ ssh2（进程），本地一切不变；两者同 Host、共
 
 ## 安全模型
 
-- **新文件权限**：DSH 0.4.0-rc.2 起，POSIX 上 `write` / `apply_patch`（以及经 `ctx.fs.writeText`）新建的文本文件按显式 `createMode`（0644，受宿主 umask 约束）创建；DSH 0.4.1-alpha.1 起 `writeText` / `writeBytes` 必须显式带 `FsWriteOptions.createMode`（缺省报 `FS_INVALID_ARGUMENT`）。本插件的路由器原样透传宿主的 options，远程经协议 4 的 helper 按同一 `createMode` 落盘（受远端 umask 约束，`writeBytes` 也适用）。SFTP 上传 / 保存的权限行为不受影响（原子保存保留原文件权限位），插件自己的配置文件仍是 `0600`，远程 spill 文件用 `createMode: 0600`、目录 `chmod 700`。
+- **新文件权限**：DSH 0.4.0-rc.2 起，POSIX 上 `write` / `apply_patch`（以及经 `ctx.fs.writeText`）新建的文本文件默认 `0644`（受宿主 umask 约束）；DSH 0.4.1-alpha.1 起 `writeText` / `writeBytes` 必须显式带 `FsWriteOptions.createMode`（缺省报 `FS_INVALID_ARGUMENT`）。本插件的路由器原样透传宿主的 options，远程经协议 4 的 helper 按同一 `createMode` 落盘（受远端 umask 约束，`writeBytes` 也适用）。SFTP 上传 / 保存的权限行为不受影响（原子保存保留原文件权限位），插件自己的配置文件仍是 `0600`，远程 spill 文件用 `createMode: 0600`、目录 `chmod 700`。
 - 所有 `/api/dsh-remote/*` 路由仅限 loopback + 同源访问。
 - **远程 Web 访问（中继 / 隧道）下插件不可用**：上面的围栏只认 loopback socket + loopback `Host` + 同源 Origin，经 `ds-harness-remote` 或 cloudflared 等隧道从公网打开 GUI 时，这些路由一律返回 `403 forbidden: loopback-only`——客户端把它显示为「插件 API 仅限本机访问」的可读提示，而不是英文原文。这是围栏生效而非故障，请在本机浏览器打开 DSH；SSH 能力本身由本机 Host 发起，不受影响。
 - 密码 / 私钥口令以明文保存在 `dsh-remote.json`（0600），与现有 SSH 插件同一信任模型。

@@ -45,7 +45,7 @@ dsh plugin --profile web add dsh-remote-vs
 ```
 
 **Requires DSH `0.4.1-alpha.1` or newer and below `0.5.0`** (`engines.dsh` enforces the range;
-**verified against `0.4.1-alpha.1`**). On a `0.4.0-rc.1` / `0.4.0-rc.2` Host, use plugin `0.46.0`; on
+**verified against `0.4.1-alpha.1`**). On a `0.4.0-rc.1` / `0.4.0-rc.2` Host, use plugin `0.46.0` (best-effort: its peer declaration still names the older cordis `~4.2.2-alpha.4` / schemastery `3.20.2-alpha.4`, so rc Hosts on 4.3.0 / 3.21.0 get a peer warning); on
 `0.4.0-alpha.1`, use `0.45.0`; on `0.3.0-rc.5` or older, use `0.44.0` instead — upgrade the Host first. Note that the Host itself requires
 **Node `^24.22.3 || >=26.13.1`** — upgrade Node before DSH when Node is older.
 
@@ -150,7 +150,7 @@ it (see above). For an independent check, look at three machines:
 | --- | --- |
 | Agent tools | `remote_hosts` / `remote_exec` / `remote_read` / `remote_write` / `remote_ls` |
 | **P2 transparent remote execution** | Native `read/write/edit/bash/glob/grep/jobs` inside remote workspaces run directly on the far end |
-| **P2 remote apply_patch** | The Remote preset enables `apply_patch` (`applyPatch` defaults to the resolved `edit` value here, the same as stock; the remote provider implements patch/delete/move, so the preset can offer it as-is): its Update/Delete/Move operations call `fs.patchText` / `deleteFile` / `moveFile`, which route to the helper's `fs.patch` / `fs.delete` / `fs.move` (wire protocol 3), so remote files really can be patched, deleted and moved instead of answering "not supported" |
+| **P2 remote apply_patch** | The Remote preset enables `apply_patch` (`applyPatch` defaults to the resolved `edit` value here, the same as stock; the remote provider implements patch/delete/move, so the preset can offer it as-is): its Update/Delete/Move operations call `fs.patchText` / `deleteFile` / `moveFile`, which route to the helper's `fs.patch` / `fs.delete` / `fs.move` (wire protocol 4), so remote files really can be patched, deleted and moved instead of answering "not supported" |
 | **P3 remote @ references** | `@` in remote sessions completes remote files (fileReferences router: scoped live listings / bare queries via a remote rg index) |
 
 ## Remote workbench (VS Code style)
@@ -381,7 +381,7 @@ Upstream never published helper binaries (all Release assets are empty), so this
 
 ## Security model
 
-- **New-file permissions**: since DSH 0.4.0-rc.2, new POSIX text files from `write` / `apply_patch` (and via `ctx.fs.writeText`) are created with an explicit `createMode` (0644, subject to the host umask); since DSH 0.4.1-alpha.1 `writeText` / `writeBytes` must carry `FsWriteOptions.createMode` (omitting it fails with `FS_INVALID_ARGUMENT`). This plugin's router passes the host's options through unchanged, and the protocol-4 helper creates remote files with the same `createMode` (subject to the remote umask; also for `writeBytes`). SFTP uploads/saves are unaffected (atomic saves keep the existing file mode), the plugin's own config files remain `0600`, and remote spill files use `createMode: 0600` in a `chmod 700` directory.
+- **New-file permissions**: since DSH 0.4.0-rc.2, new POSIX text files from `write` / `apply_patch` (and via `ctx.fs.writeText`) default to `0644` (subject to the host umask); since DSH 0.4.1-alpha.1 `writeText` / `writeBytes` must carry an explicit `FsWriteOptions.createMode` (omitting it fails with `FS_INVALID_ARGUMENT`). This plugin's router passes the host's options through unchanged, and the protocol-4 helper creates remote files with the same `createMode` (subject to the remote umask; also for `writeBytes`). SFTP uploads/saves are unaffected (atomic saves keep the existing file mode), the plugin's own config files remain `0600`, and remote spill files use `createMode: 0600` in a `chmod 700` directory.
 - All `/api/dsh-remote/*` routes are loopback + same-origin only.
 - **Unavailable behind a remote Web UI (relay / tunnel)**: that fence only admits a loopback socket, a loopback `Host` header and a same-origin request, so opening the GUI through `ds-harness-remote` or a cloudflared tunnel makes every `/api/dsh-remote/*` route answer `403 forbidden: loopback-only` — the client shows a readable "plugin API is local-access-only" message instead of the raw phrase. This is the fence working, not a fault: open DSH in a browser on the local machine. SSH itself still works, because the Host dials out from there.
 - Passwords / key passphrases are stored in plaintext in `dsh-remote.json` (0600) — same trust model as the existing SSH plugin.
